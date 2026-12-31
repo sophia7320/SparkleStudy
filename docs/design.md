@@ -1,0 +1,246 @@
+# SparkelStudy 最小设计定稿 (v1)
+
+## 1. 范围与非目标
+
+**v1 交付**：通用文件 + 资源模型、可编程面板（含读回与截图）、通用子代理、根文件（AGENTS.md / SOUL.md / preferences.md）、掌握度（事件层 + 判断层）、资料摄入（图片 / 文本 / PDF）、工作区选择与 git 初始化（宿主 `git init` + 默认 `.gitignore`）、git 工具（提交由 AI 决定）、Provider 可切换的单用户桌面应用。
+
+**非目标 / 后置**：多用户、登录、家长 / 教师角色；系统级教学流程或规则引擎；代码沙箱（执行用户/AI 代码）；定时 / 提醒 / 时间触发；跨平台打包（仅验证 Linux WebKitGTK）；面板外部资源代理白名单（仅预留接口）；OCR（扫描版 PDF 暂不抽取）；掌握度历史快照；自动保存；git 远端与推送同步。
+
+## 2. 架构总览
+
+```
+┌─────────────────────────── Tauri 2 (Rust 壳) ───────────────────────────┐
+│  spawn node sidecar → 读 stdout: PORT=<n> TOKEN=<hex>                    │
+│  command: sidecar_info() → { port, token, pid }                          │
+│  ┌──────────────────────── WebView (React 19 + Vite) ────────────────┐  │
+│  │  固定外壳：顶栏 / 文件窄栏 / 根文件查看编辑 / 面板 tabs / 聊天抽屉  │  │
+│  │  iframe sandbox="allow-scripts" srcdoc ← postMessage ↔ 宿主前端    │  │
+│  └─────────────────────────────┬──────────────────────────────────────┘  │
+└────────────────────────────────┼─────────────────────────────────────────┘
+                 HTTP RPC (127.0.0.1:<port>) + WS /ws?token=<hex>
+                                 │
+┌───────────────────────────────▼── sidecar (Node, 单进程) ────────────────┐
+│  pi 适配层：pi-ai（provider 可换）· pi-durable Harness（GenerationTask/   │
+│             ToolTask 驱动 agent loop，JSONL 持久化，精确锁版）            │
+│  宿主服务：ResourceStore（锁/租约/原子提交/版本）· Workspace（根文件/科目）│
+│           PanelHost（草稿/热重载/保存闸门/截图协调）· Ingest（上传/抽取）  │
+│           EventLog（append-only）· SubagentManager（task 子会话包装）      │
+│           Git（init/.gitignore/提交，串行）· Config（provider/模型/路径）  │
+│           EventBus（归一化事件 → WS）                                     │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+- 单 sidecar 进程是唯一写入者（pi 为单进程单 writer）。所有工具调用经适配层中间件：路径边界检查 → 资源锁（git 工具走宿主串行队列）→ 审计事件 → 执行。
+- 前端 ↔ sidecar：`POST /rpc/<method>`（JSON，返回 `{ok:true,result}` 或 `{ok:false,error:{code,message,data?}}`）；`GET /ws?token=` 单向推送 agent 归一化事件、面板指令、子代理状态。
+- iframe 不直接接触 sidecar；所有面板消息由前端 `PanelBridge` 经 WS 转发。
+
+## 3. 目录与数据位置
+
+**应用数据目录 (appdata)**：Linux `~/.local/share/com.sparkelstudy.app/`（sidecar 使用；`SPARKEL_APPDATA` 可覆盖）
+```
+config.json                 # provider、模型、workspace_dir、theme、limits
+secrets.json                # API key，chmod 0600（默认方案；细节见 §14）
+sessions/                   # pi-durable JSONL 会话存储（openNodeJsonlStorage + fsync）
+logs/sidecar.log
+```
+
+**工作区 (workspace_dir)**：无默认位置。`config.json` 未设置 `workspace_dir` 时，首次启动进入工作区选择界面（选择已有文件夹或新建文件夹，指定路径）；选定后写入 `config.json`，未选定前不创建任何工作区。以后可在顶栏“切换工作区”更改（最小实现）。选定/创建时宿主执行 `git init`（已是 git 仓库则复用；非空目录允许使用但需确认），并在工作区根写入默认 `.gitignore`（已存在则不覆盖）。
+```
+<workspace>/
+  .git/                                # 宿主 git init；提交由 AI（git 工具）或用户终端发起
+  .gitignore                           # 宿主写入默认规则
+  .sparkel/                            # 根级宿主保留数据（根文件 meta；subject 缺省的 events/uploads/extracts）
+    meta/<sha256(rel)>.json            # 根文件资源元数据（git 忽略）
+  AGENTS.md  SOUL.md  preferences.md   # 根文件，AI 维护，用户可改
+  <subject>/                           # 科目目录，AI 创建命名
+    STRUCTURE.md                       # 固定文件名，AI 维护，用户只读
+    ...                                # 其余全部由 AI 组织：笔记/题目/掌握度/panel 代码等
+    .sparkel/                          # 宿主保留的本机数据（固定内部结构）
+      events.jsonl                     # 宿主 + AI append-only 事件日志（git 忽略）
+      meta/<relpath_hash>.json         # 资源元数据（writing/version/updated_at/writer）（git 忽略）
+      uploads/<asset_id>.<ext>         # 上传原始素材（git 跟踪）
+      extracts/<asset_id>/meta.json    # 抽取缓存：kind/page_count/status（git 忽略）
+      extracts/<asset_id>/p<NNN>.txt
+```
+- 资源元数据按顶层路径归属：根文件写 `<workspace>/.sparkel/meta/<sha256(relpath)>.json`，科目内文件写 `<subject>/.sparkel/meta/<sha256(relpath)>.json`。
+- 默认 `.gitignore`：`**/.sparkel/events.jsonl`、`**/.sparkel/meta/`、`**/.sparkel/extracts/`（带 `**/` 前缀，匹配根及各级科目目录下的 `.sparkel/`）；跟踪所有 AI/用户文件与 `.sparkel/uploads/`。
+- 张力解决：**宿主硬编码的保留目录仅为根及科目目录下的 `.sparkel/`**（系统产生的事实数据：自动事件、上传原件、抽取缓存、资源元数据）；其余一律 AI 自组织，并在每个科目 `STRUCTURE.md` 中说明（含 `.sparkel/` 用途、panel 代码路径、掌握度判断文件位置）。
+- 面板代码存放在工作区内 AI 选定路径（STRUCTURE.md 说明布局；清单以工作区 `*.html` 扫描为准），不走 `.sparkel/`。
+- 掌握度判断层是普通文件（AI 用通用文件工具写），无宿主专用接口。
+- 端口发现：Rust `spawn node` 后读取 stdout 首行 `PORT=<n> TOKEN=<hex>`，存入 `SidecarState`，前端启动时 `invoke("sidecar_info")` 取得；开发模式可用 `VITE_SIDECAR_PORT/TOKEN`。sidecar 异常退出时 Rust 回报 `error` 给顶栏。
+
+- 鉴权传递：sidecar 全部 HTTP 业务路由（CORS 预检 OPTIONS 除外）校验启动 token（定时安全比较）：请求头 `Authorization: Bearer <hex>` 或 `x-sparkel-token`；SSE 与隐藏截图页面用 query `?token=<hex>`；缺失或错误返回 401 JSON。
+
+## 4. 工具面（AI 可用工具，全部经适配层）
+
+所有工具返回 `{ ok: true, ... }` 或 `{ ok:false, error:{ code, message, data? } }`；错误码：`E_PATH_OUTSIDE`、`E_NOT_FOUND`、`E_LOCK_TIMEOUT`、`E_LEASE_LOST`、`E_CONFLICT`、`E_INVALID_ARG`、`E_LIMIT`、`E_CANCELLED`、`E_NO_ASSET`、`E_GIT`（`data.stderr` 附 stderr 摘要）、`E_CONFIRM_REQUIRED`（非空目录初始化需确认）、`E_INTERNAL`（未归类异常）。
+
+**路径边界**：所有 path 相对 `workspace_dir`，规范化后必须落在工作区内（拒绝 `..`、绝对路径、symlink 逃逸）；`.sparkel/`、`.git/` 对文件工具禁止访问（`fs_*` 返回 `E_PATH_OUTSIDE`），`.sparkel/` 仅允许工具内经专用接口访问。
+
+| 工具 | 参数 | 返回关键字段 |
+|---|---|---|
+| `fs_read` | `path`, `mode?: "live"\|"committed"`(默认 committed), `range?:{start,end}` | `content`, `version`, `writing:{writer,expires_at}\|null`, `truncated` |
+| `fs_write` | `path`, `content`, `mode?: "create"\|"replace"`, `wait_ms?: 30000` | `version`, `updated_at`（内部：拿租约→写 `.tmp`→fsync→rename→提交） |
+| `fs_edit` | `path`, `edits:[{old,new}\|{hashline,lines}]`, `wait_ms?` | `version`, `applied` |
+| `fs_grep` | `pattern`(regex), `glob?`, `path?`, `max_results?: 50` | `matches:[{path,line,text}]` |
+| `fs_list` | `path`, `recursive?: false` | `entries:[{name,type,size}]` |
+| `fs_delete` | `path`（仅工作区普通文件，需租约） | `deleted:true` |
+| `res_lock` | `path`, `wait_ms?: 30000` | `lease_id`, `expires_at`（长写任务手动续期用） |
+| `res_renew` | `lease_id` | `expires_at` |
+| `res_release` | `lease_id` | `released:true` |
+| `res_status` | `path?` | `{path, version, writing, writer, updated_at}` |
+| `panel_edit` | `panel_path`, `edits:[{old,new}\|{hashline,lines}]` | `draft_id`, `bytes`（即时热重载，不落盘） |
+| `panel_get` | `panel_path` | `draft_id`, `code`, `dirty`, `committed_version` |
+| `panel_save` | `panel_path` | `version`, `updated_at`（走资源模型提交） |
+| `panel_reload` | `panel_path`, `discard_draft:true` | `committed_version` |
+| `panel_capture` | `panel_path`, `reason?` | `{ image: base64_png, width, height }`（平台原生截图，失败按 §6 回落；工具结果图片回传模型；无图时返回 `state` 并带 `image_unavailable:true`） |
+| `task` | `prompt`, `name?`, `context_files?:[path]`, `grants?:[lease_id]`, `wait?: true` | `subagent_id`, `status`, `result?`, `events?` |
+| `task_status` / `task_wait` / `task_cancel` | `subagent_id` / `ids, timeout_ms` | `status`, `result`, `error?` |
+| `event_append` | `subject`, `kind`, `payload` | `id`, `ts`（actor 固定 `"ai"`） |
+| `event_query` | `subject`, `since_id?`, `kind?`, `from_ts?`, `to_ts?`, `limit?: 100` | `events:[...]` |
+| `asset_list` | `subject?` | `assets:[{asset_id, name, mime, kind, size, extract_status, page_count?, subject?}]`（`extract_status`：`ok\|partial\|no_text\|missing\|none`） |
+| `asset_read` | `asset_id`, `page?: n`, `page_range?:[a,b]` | 文本/图片内容块 + 引用标记 `[asset:<id>#pN]`；`kind:"pdf"` 返回对应页文本 |
+| `git_status` | 无 | `staged:[path]`, `modified:[path]`, `untracked:[path]` |
+| `git_diff` | `paths?: string[]`, `commit?: string`（缺省为工作区 vs HEAD；指定 `commit` 返回该提交的 patch） | `diff`(unified diff 文本), `truncated` |
+| `git_log` | `limit?: 20`, `path?` | `entries:[{sha, message, ts, author}]` |
+| `git_commit` | `message`, `paths?: string[]`（默认全部已跟踪变更 + 未跟踪非忽略文件） | `commit`, `sha`, `files:[path]` |
+
+**面板与子代理工具**：`panel_*` 工具操作 §6 的 PanelHost（草稿/保存/截图）；面板清单由宿主 RPC `panel_list` 递归扫描工作区 `*.html` 生成（排除 `.sparkel/`、`.git/`）；面板桥的 `state`/`event`/`error` 追加写入对应 `events.jsonl`（§5）。子代理工具集为 `task`/`task_status`/`task_wait`/`task_cancel`（§7）。
+
+**宿主 RPC**（`POST /rpc/<method>`，请求/响应信封见 §2；参数与返回同 §4 同名工具，除非另注）：
+- 配置与密钥：`config.get`、`config.update`、`secrets.set {provider, api_key}` → `{provider, stored:true}`、`providers.list`（形状见 §11）。
+- 会话：`chat.run {message, subject?, conversation_id?}`、`run.cancel {run_id}`、`chat.reset`、`chat.history` → `{conversation_id, messages:[{message_id, role, blocks}]}`。
+- 工作区：`workspace.get`、`workspace.inspect {path}`、`workspace.use {path, confirm?}`。
+- 文件/资源：`fs_read`、`fs_write`、`fs_edit`、`fs_grep`、`fs_list`、`fs_delete`、`res_lock`、`res_renew`、`res_release`、`res_status`。
+- 面板：`panel_list`、`panel_get`、`panel_edit`、`panel_save`、`panel_reload`、`panel_render`、`panel_theme`、`panel_bridge`、`panel_events`、`panel_capture`、`panel_capture_reply`。
+- 素材：`asset.upload`、`asset_list`、`asset_read`。
+- git：`git_status`、`git_diff`、`git_log`、`git_commit`。
+- 事件：`events.query`（复用 `event_query` 逻辑，参数 `subject?`、`kind?`、`limit?` 默认 100、`since_id?`、`from_ts?`、`to_ts?`）→ `{events:[{id,ts,subject,kind,actor,source,payload}]}`；`subject` 缺省查根事件日志。
+
+**资源语义**：
+- 写独占：租约带心跳（宿主每 10s 续期），**60s 无续期自动释放**；持有者崩溃/取消时租约随 run 结束释放。`writer` 取值：主 run 为 `run-<task_id>`（run 级），子代理为 `subagent_id`。
+- 获取失败（有他人租约）：FIFO 排队，超 `wait_ms` 返回 `E_LOCK_TIMEOUT`（默认 30000ms）。
+- 提交：写 `<path>.tmp` → fsync → `rename(path.tmp, path)` → version+1、`updated_at=now`、清 `writing`。中断/崩溃遗留 `.tmp` 重命名为 `<path>.tmp.orphan-<ts>`（不删数据）。
+- 读不持锁，始终成功；`mode` 决定读 committed 还是 live 临时内容，`writing` 字段告知写入进行中，由读方决定处理。
+- 掌握度判断只保留最新状态（覆盖写）；资源 `version` 仍递增。
+- **git 语义**：提交由 AI 决定，宿主不自动提交（`fs_*`/`panel_save`/事件写入都不触发 git commit），用户也可在终端自行 git 操作；所有 git 操作在 sidecar 宿主进程内单队列串行执行；无 git 仓库或命令失败返回 `E_GIT`（`data.stderr` 摘要）；`paths`/`path` 受同一路径边界约束且仅操作工作区仓库；仓库与全局未配置 identity 时宿主以 `SparkelStudy <sparkel@localhost>` 兜底；不强制远端、不推送。
+- git 与资源模型是两层：资源模型的锁/临时文件/原子提交/version 照旧；git commit 是 AI 主动发起的额外历史层，二者互不替代。
+
+## 5. 掌握度两层
+
+**事件层**：`<subject>/.sparkel/events.jsonl`（subject 缺省时为 `<workspace>/.sparkel/events.jsonl`），append-only，每行：
+```json
+{"id":"evt_<ulid>","ts":"<iso8601>","subject":"math","kind":"...","actor":"user|ai|system","source":"panel|chat|ui|ai|host","payload":{...}}
+```
+- 宿主自动记录范围与 kind：`panel.state`、`panel.event`、`panel.error`（面板桥 `state`/`event`/`error` 消息，payload 含 panel_path/type/payload，actor=`user`、source=`panel`，写入面板所属 subject 的 `events.jsonl`，根级面板写根 `.sparkel/events.jsonl`）、`chat.message`（用户/助手消息落盘后摘要）、`system.upload`（上传；subject 缺省写根 `.sparkel/events.jsonl`）、`system.save`（文件写入/删除，payload 含 path/version/actor，删除附 `deleted:true`；写入对应 subject 或根日志）、`system.preference_edit`、`system.root_file_edit`、`system.panel_saved`（`panel_save` 成功，payload 含 panel_path/version/actor；写面板所属 subject 或根日志）、`system.event_deleted`。
+- AI 补记：`event_append`（actor=`ai`）。同一日志，追加锁由单进程内存串行保证。
+- 查询：`event_query`（返回上述结构）；日志轮转不做（v1 追加即可），单文件达到 64MB 后提示。
+- 用户查看/修改/删除：UI 事件浏览（只读列表）仅提供查看；单条删除写 `system.event_deleted` 墓碑行（删除语义与分页见 §14）。判断层文件在文件导航中可直接编辑/删除（因是普通文件）。
+
+**判断层**：AI 自组织文件（位置写入 STRUCTURE.md；默认建议 `<subject>/mastery.json`，仅为默认示例非固定约定）。结构由 AI 自定；宿主仅约定读取工具的通用能力就是 `fs_read/fs_write`。建议字段（非强制）：`{ "knowledge_points": [{ "id", "path":["函数","导数"], "level":0-100, "confidence":0-1, "label?", "notes?", "evidence":["evt_..."], "updated_at" }] }`。覆盖写 = 仅最新状态；git 历史自然保留旧版本文件，但掌握度接口与读取只看最新状态（无历史查询）。用户删除/修改直接改文件；宿主不解释其语义，仅在下一次 AI `fs_read` 时可见。
+
+## 6. 可编程面板
+
+- **存放与清单**：面板为单文件 HTML（内联 CSS/JS），存放在工作区内 AI 选定路径，STRUCTURE.md 说明布局；宿主递归扫描工作区全部 `*.html` 生成面板清单（排除 `.sparkel/`、`.git/`，按相对路径排序，经 RPC `panel_list` 提供 tabs）。
+- **运行**：`<iframe sandbox="allow-scripts" srcdoc="...">`（无 `allow-same-origin`、无 `allow-top-navigation`），`srcdoc` 头部注入 `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'">`（已实测阻断外网）。外部资源仅经宿主白名单代理（后置；预留 bridge 消息 `proxy.fetch`，v1 不实现并返回 `proxy_disabled`）。
+- **桥消息**（postMessage，统一 `{ "v":1, "ns":"ss", "type":"...", "id?":"...", "payload":{...} }`，iframe↔前端；前端再经 WS 转发给 sidecar）：
+  - iframe→宿主：`ready`、`state`（`{state:{...}}` 任意 JSON，宿主落事件）、`event`（`{kind,data}` 用户操作，落 `panel.event`）、`error`（`{message,stack?}`）、`capture.reply`（`{id,mime,png_base64?}` 或 `{error}`）。
+  - 宿主→iframe：`init`（`{panelId, theme, data:{}|null}`，仅代码初始状态，不注入上次界面状态）、`state.request`、`capture`（`{id}`）、`theme.change`（`{theme}`）。
+- **截图方案（选定：platform_native）**：主路线 `platform_native` 使用平台原生 WebView 截图 API：macOS WKWebView、Windows WebView2，返回 PNG base64；不改变侧栏 iframe 状态。Linux WebKitGTK 下隐藏窗口快照不可用，直接进入回落 1。
+  - `panel_capture` 流程：请求 → 宿主渲染当前面板代码与界面状态（等待 ready/渲染完成）→ 平台原生截图 → 限额校验（宽 ≤1280，base64 <2MB，超限按 1280→960→720 逐级重试；单次超时上限 3s）→ 返回 `{image,width,height}`。
+  - 回落 1（rasterizer）：平台原生截图不可用或失败时，宿主向 iframe 发 `capture`；iframe 内由面板模板注入（宿主在 srcdoc 前部统一注入，不依赖 AI 编写）自包含 rasterizer：遍历 DOM 计算样式盒模型 → Canvas 2D 绘制文本/背景/边框/渐变 → 克隆 canvas 内容及 data/blob 图片 → 返回 PNG base64。覆盖普通布局、文本、图片、`<canvas>`、表单；不覆盖阴影、滤镜、3D 变换、SVG、异步加载图片；仅绘制当前视口。
+  - 回落 2（无图像）：返回 `state` JSON 语义快照并在工具结果注明 `image_unavailable:true`。
+- **编辑**：`panel_edit` 支持 `str_replace`（`old` 必须唯一匹配，否则 `E_CONFLICT`）与 `hashline`（`{hashline:"12-3f", lines:[...]}`，格式同 hashline 约定：行号 + 内容哈希前 2 位）；AI 先用 `fs_grep/panel_get` 查影响。
+- **即时生效 vs 保存**：`panel_edit` 只改内存草稿并立即热重载 iframe 预览（draft 标记 `dirty=true`）；**不落盘**。`panel_save`（AI）或 UI 保存按钮调用资源模型提交（拿租约→tmp→rename→version+1）。`panel_reload(discard)` 丢弃草稿回到 committed 版本并重载。
+- **草稿生命周期**：仅存在于 sidecar 内存；丢失条件 = 下次保存、显式 reload、sidecar 退出/崩溃（UI 保存前提示“未保存”）；重开应用从 committed 代码启动（不恢复界面状态，也不恢复草稿）。
+- **与 pi-durable 提交协调**：pi-durable 每步 commit 只持久化会话/事件状态，**不等于**工作区保存；工作区唯一变更入口是工具提交（`panel_save`/`fs_write`/`fs_edit`），draft 永远不随 step commit 落盘。未保存 draft 在 run 结束时保留在内存，直到下次保存、显式 reload 或 sidecar 退出。
+
+## 7. 子代理
+
+- 通用子代理，无固定角色；每个子代理是一个 pi-durable **task-owned 子会话**，由宿主包装为 `task` 工具。不继承父对话/消息历史；上下文只能经参数传入（`prompt`、`context_files` 文件内容或路径、`grants`）。
+- 接口：
+  - `task({prompt, name?, context_files?, grants?, wait?=true, model?, max_steps?})`：`wait=true` 时阻塞至完成并把结果作为工具结果返回父（`{subagent_id,status:"completed",result,usage}`）；`wait=false` 立即返回 `subagent_id`，父随后用 `task_wait({ids,timeout_ms})` 汇聚，可并发多个实现并行生成。
+  - `task_status({subagent_id})`：`{status:"queued|running|completed|failed|cancelled",progress?}`。
+  - `task_cancel({subagent_id})`：取消 run、中止工具、释放其全部租约；面板草稿保留；状态 `cancelled`。
+- 嵌套：允许，最大深度 3；全局并发上限 4（排队）；单子代理 `max_steps` 固定默认 50（`limits.max_subagent_steps` 未写入 config；单次 `task` 可传 `max_steps` 覆盖）。
+- 结果回收：子代理最终输出作为父 tool result（纯文本/Markdown）；子会话只推 `subagent.status` 给 UI（`{subagent_id, parent_run_id, name, status, last_event?}`），不推送子会话的 run/message/tool 事件流。子代理失败把 `{error}` 作为工具结果返回父，不废掉父 run。
+- 资源授予：子代理启动时**不持有**任何父租约。读 committed 文件无需授权（工作区路径边界内均可读）。写入需要 `grants`：父传入 `lease_id` 列表；宿主只校验 lease 活跃即把 `writer` 转给子代理（不校验父是否持有）；子代理结束后未归还租约自动回滚给父（取消时释放）。父工具写入使用 run 级 writer `run-<task_id>`，子代理写入使用 `subagent_id`。直接写未授予的路径 → `E_CONFLICT`（提示先 `res_lock` 或由父授予）。
+- 取消/回收：父取消或退出 → 级联 `task_cancel`（`harness.abortTask` 中止锚任务及其子 run）；租约释放、面板草稿保留、子会话保留（可查不续跑）。`task` 工具非 replay-safe；`subagent_id → 子会话` 映射仅在 sidecar 内存，重启后旧 `subagent_id` 不可查（子会话仍在 durable 会话存储中）。
+
+## 8. pi 集成与系统提示词组装
+
+- **依赖**：`@earendil-works/pi-ai`（模型/流式/provider 抽象）、`@earendil-works/pi-agent-core`（已安装，未直接实例化以避免双 loop）、`@earendil-works/pi-durable`（Harness 的 `GenerationTask`/`ToolTask` 驱动 agent loop，会话/事件持久化）。**不使用** `pi-coding-agent` 作内核主体。`package.json` 对三者用精确版本（`--save-exact`，无 `^`）。
+- **适配层** `sidecar/pi-adapter/`：唯一 import pi 包的地方；负责 provider 解析与注册（pi-ai provider 注册表，含 faux 测试 provider）、Harness 会话打开/恢复与事件归一化、工作区工具与子代理任务定义（`defineExtension`/`defineTool`/`defineTask`）。pi-durable 升级只需改这一层（其标记 Experimental 且周更 breaking）。
+- **provider 可换**：所有模型调用经 pi-ai；宿主配置 `{provider, model, baseUrl?, apiKeyRef}` 映射到 pi-ai 对应 provider，不硬编码任何厂商。切换 UI 在顶栏（读写 `config.json`）。
+- **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（如 `fs_delete`、覆盖 `AGENTS.md/SOUL.md/preferences.md`）是否启用见 §14（v1 默认不弹窗，靠事件日志可追溯）。
+- **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
+- **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
+- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。提示词每次运行前重建。
+- **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`）：
+  - `run.started {run_id, subject, model}`
+  - `message.delta {role, text_delta}` / `message.completed {message_id, role, blocks:[...]}`
+  - `reasoning.delta {text}`（可选折叠）
+  - `tool.started {tool_call_id, name, args_summary}` / `tool.ended {tool_call_id, name, status:"ok|error", result_summary, error?}`
+  - `tool.image {tool_call_id, mime, data_base64, width, height}`（截图/图片结果）
+  - `panel.draft {panel_path, draft_id, version_preview}` / `panel.saved {panel_path, version}`
+  - `subagent.status {subagent_id, parent_run_id, name, status, last_event?}`
+  - `run.ended {run_id, status:"completed|cancelled|error", error?}`
+  - 子代理子会话不推 run/message/tool 事件，仅推 `subagent.status`（§7）。
+- **显式保存闸门**：面板只有 `panel_save`/UI 保存按钮触发资源提交；durable step commit 不写工作区。`fs_write/fs_edit` 为立即提交（非面板文件无草稿），并在事件中记为 `system.save`。
+- **工具集**：§4 全部工具（文件/资源/面板/子代理/事件/素材/git）用 `defineTool` 定义并注册进 Harness 扩展（`defineExtension`）；git 工具在宿主内串行执行（§4 git 语义）。
+
+## 9. 资料摄入 v1
+
+- **上传**：输入框附件或拖入；前端 `POST /rpc/asset.upload {subject?, name, mime, data_base64}`（RPC HTTP body 上限 72MB；素材上限 config `upload_max_mb` 默认 50MB）。`subject` 可缺省：缺省时存入根 `<workspace>/.sparkel/`，否则 `<subject>/.sparkel/`。宿主按 mime 分类：`text`（txt/md/js/json/csv 等）、`image`（png/jpeg/webp/gif）、`pdf`；生成 `asset_id = ast_<ulid>`，存 `.sparkel/uploads/<asset_id>.<ext>`，记事件 `system.upload {asset_id, name, mime, size, subject}`，返回 `{asset_id, kind, name, mime, size, subject, page_count?, extract_status?, extract_preview?}`。`extract_status`：PDF `ok|partial|no_text`、文本 `ok`、图片 `none`。
+- **抽取**（上传时同步完成，不做异步状态；OCR 不做）：文本 = 直接读取（UTF-8，失败替换字符）；PDF = 用 `pdfjs-dist` 6.5.438 legacy build（`pdfjs-dist/legacy/build/pdf.mjs`，设置 `GlobalWorkerOptions.workerSrc` 指向同目录 `pdf.worker.mjs`，`standardFontDataUrl` 指向 `pdfjs-dist/standard_fonts/`；纯 Node，不依赖本机）逐页抽文本，写 `extracts/<asset_id>/meta.json {asset_id, kind:"pdf", page_count, status:"ok|partial|no_text"}` + `p<NNN>.txt`（页号从 `p001` 起，每页一文件；`ok`=全页有文本、`partial`=部分页有文本、`no_text`=全无文本）。PDF 解析失败返回 `E_INVALID_ARG` 并删除已写上传文件。图片 = 不抽取，原图留存。
+- **AI 读取**：`asset_list` 返回 `extract_status` 与 PDF `page_count`；`asset_read({asset_id, page?|page_range?})`：文本 → 文本块（标记 `[asset:<id>#p001]`）；PDF → 指定页，缺省返回前 3 页（页数 >3 时附 `hint` 提示按需再取）拼接文本块；`status:"no_text"` 时附 `notice:"no_text"` 与不支持 OCR 的说明；图片 → 模型支持视觉时（`model.input.includes('image')`）返回 image content block（`data_base64`）+ 说明，否则返回 `{kind:"image", notice:"model_no_vision"}`，宿主不报错。
+- **引用方式（最小）**：文本块首尾附标记 `[asset:<asset_id>#p<NNN>]`；AI 在笔记/回答里引用该标记即可；UI 渲染识别 `[asset:...]` 并链接回原件（如上页懒加载，可后置）。上传事件、抽取结果与 AI 引用共享 asset_id，无需额外索引。
+
+## 10. 前端外壳与关键交互
+
+- **布局**：顶栏（当前科目选择下拉、provider/模型显示与切换、agent 运行状态点 + “停止”按钮、主题切换）；左侧可折叠窄栏（宽 240px，可收起；根文件入口 + 事件入口 + 科目列表 + 文件树）；主区（面板 tabs：每 tab 面板名 + 版本号 + 脏标记；工具栏：保存、重载、全屏；无面板时显示欢迎/选择提示）；聊天为右侧抽屉/浮层（宽 ~380px，默认展开；输入框：文本 + 上传附件按钮/拖放区固定在抽屉底部）。
+- **根文件**：AGENTS.md / SOUL.md / preferences.md 可查看可编辑（编辑区 + 保存按钮 → `fs_write` 提交并记 `system.preference_edit` / `system.root_file_edit`）；STRUCTURE.md 只读展示。
+- **工作区选择**：启动时 `workspace_dir` 未设置 → 整页选择界面：选择已有文件夹 / 新建文件夹（输入路径）；非空目录确认；已有 git 仓库复用（宿主初始化见 §3）；顶栏提供“切换工作区”入口（最小实现）。
+- **保存/版本**：保存按钮调 `panel_save`；成功后 tab 版本号刷新、脏标记清除；失败显示错误码与原因（`E_LOCK_TIMEOUT` 提示“面板正被 AI 写入”）。
+- **停止**：顶栏“停止”调 `POST /rpc/run.cancel {run_id}`；正在流的消息标注“已取消”，子代理级联取消，未保存草稿保留。
+- **聊天**：自写消息流；消息气泡、可折叠工具调用块（name/args 摘要/状态/结果摘要，图片结果内联缩略图）、附件卡片、错误行内展示可重试。
+- **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
+- **当前实现现状**：单会话（仅根会话，`chat.history` 读取该会话历史；无会话切换 UI）；聊天抽屉默认展开，可由顶栏隐藏；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；`.sparkel/`、`.git/` 在文件列表与路径校验中隐藏/禁止访问；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
+
+## 11. 配置与密钥
+
+- `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入 config（固定默认 50，§7）。`asset.upload` RPC 的 HTTP body 上限 72MB。
+- 密钥：v1 默认 `secrets.json`（0600，不入手工 git，工作区外）；`api_key_env` 支持从环境变量读取优先。OS keyring 作为增强候选（细节见 §14）。
+- 主题：Catppuccin Mocha（深）/ Latte（浅）CSS 变量，`<html data-theme>` 切换，iframe `theme.change` 同步；面板模板注入 `--ctp-*` 变量。
+- `providers.list` RPC 返回 `[{ id, name, models: [{ id, name }] }]`（pi-ai 内置 provider/model 目录，过滤无模型的 provider）。
+
+## 12. 错误处理、并发与边界
+
+- 锁竞争：FIFO 队列 + 超时失败（`E_LOCK_TIMEOUT` 带当前 writer 与 `expires_at`），AI 可重试或先读 live。
+- git：所有 git 操作在宿主进程内单队列串行；无仓库/命令失败返回 `E_GIT`（`data.stderr` 摘要）；git 工具受路径边界约束，仅操作工作区仓库。
+- 租约心跳 10s，TTL 60s；进程崩溃后 meta 中残留 `writing` 在下次启动清理为 `null`，`.tmp` 转 orphan。
+- 取消：run 取消信号经 Harness abort（`harness.abortTask` / `root.abort`）→ 中断工具、释放租约（未保存面板草稿保留）；已完成的原子提交不回滚。
+- 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；事件单文件 64MB。
+- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；工具只能访问工作区（`.sparkel` 仅系统工具）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB。
+- 无系统级沙箱执行 AI 代码：面板只跑在 iframe 内；其他代码执行留待后置工具箱。
+
+## 13. POC 验证项与验收点（按风险排序）
+
+POC 1–6 已跑通。
+
+1. **pi 接入**（已通过）：三包精确锁版跑通带工具调用的对话；provider 切换（mock/faux 与至少一个真实 provider）成功；pi-durable 重启后恢复会话并跳过已完成工具；`openNodeJsonlStorage`（JSONL + fsync）与 `harness.resume()` 生效。
+2. **资源模型**（已通过）：两 writer 争同一路径 → 第二者排队超时 `E_LOCK_TIMEOUT`；租约心跳超 60s 自动释放；`fs_read(mode:"live")` 在写入中读到临时内容；崩溃后 orphan 处理；版本号递增正确。
+3. **面板读写与截图**（已通过）：AI 写 HTML→iframe 实时渲染；`panel_edit` 热重载；`state`/`event` 桥接消息与 `events.jsonl` 落盘；CSP 确认阻断外网；保存→版本+1、重载回 committed；面板清单扫描工作区 `*.html`；`panel_capture`：Linux WebKitGTK 隐藏窗口快照不可用（已验证），回落注入式 rasterizer 出图（含 canvas/表单/滚动），超限重试 1280→960→720、base64 <2MB，失败回落 state JSON + `image_unavailable`。
+4. **子代理**（已通过）：`task` 并行 2 个子代理、嵌套 1 层；取消父级联取消；租约授予后子代理写、归还；结果回收为父工具结果；子会话仅推 `subagent.status`。
+5. **摄入**（已通过）：上传 PDF 用 pdfjs-dist legacy build 抽取分页文本（`p001` 起，状态 `ok|partial|no_text`）；上传图片作为 image tool result（含 `model_no_vision` 分支）；文本直读；引用标记显示；`asset_list` 含 `extract_status`/`page_count`；subject 缺省落根 `.sparkel`。
+6. **工作区与 git**（已通过）：首次启动选/建工作区 → `config.workspace_dir` 写入；非空目录返回 `E_CONFIRM_REQUIRED` 需确认；宿主 `git init` + 默认 `.gitignore`（`**/.sparkel/{events.jsonl,meta/,extracts/}` 被忽略，`.sparkel/uploads/` 与内容文件被跟踪）；已有仓库复用；AI 调 `git_commit` 成功、`git_status`/`git_diff`（指定 `commit` 返回该提交 patch）/`git_log` 可见；无 identity 时兜底生效；路径越界/无仓库返回 `E_GIT`；appdata 位于 `~/.local/share/com.sparkelstudy.app/`。
+- **未验证风险**：Linux 隐藏 WebView 路径（WebKitGTK 隐藏窗口快照不可用，rasterizer 回落已验证）；macOS WKWebView / Windows WebView2 平台原生截图；真实 provider 的视觉与子代理（POC 以 faux provider 覆盖）；Tauri 文件选择器真实点选；`externalBin` 打包 Node sidecar。
+
+## 14. 待定 / 需用户确认（开放问题；POC 验证项见 §13）
+
+1. 默认 `provider`/模型与密钥细节（文件 vs keyring vs 纯环境变量）。
+2. 单条事件删除语义（墓碑行 vs 禁止删除）与 `event_query` 是否需要分页游标。
+3. 扫描版 PDF 是否需要 OCR（v1 后置，依赖本机工具属“缺依赖”风险）。
+4. 面板外部资源代理白名单是否进入 v1 之后第一个版本。
+5. git 远端与推送是否需要（v1 仅本地仓库、由 AI 决定提交）。
+6. 高危确认是否启用（`fs_delete`、覆盖 `AGENTS.md`/`SOUL.md`/`preferences.md` 是否要求用户确认；v1 默认不弹窗，靠事件日志可追溯）。

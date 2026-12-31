@@ -1,0 +1,312 @@
+export const PANEL_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'";
+
+export const PANEL_THEMES = {
+  mocha: {
+    base: '#1e1e2e',
+    mantle: '#181825',
+    crust: '#11111b',
+    surface0: '#313244',
+    surface1: '#45475a',
+    surface2: '#585b70',
+    text: '#cdd6f4',
+    subtext1: '#bac2de',
+    subtext0: '#a6adc8',
+    overlay0: '#6c7086',
+    mauve: '#cba6f7',
+    blue: '#89b4fa',
+    red: '#f38ba8',
+    green: '#a6e3a1',
+    yellow: '#f9e2af',
+    peach: '#fab387',
+  },
+  latte: {
+    base: '#eff1f5',
+    mantle: '#e6e9ef',
+    crust: '#dce0e8',
+    surface0: '#ccd0da',
+    surface1: '#bcc0cc',
+    surface2: '#acb0be',
+    text: '#4c4f69',
+    subtext1: '#5c5f77',
+    subtext0: '#6c6f85',
+    overlay0: '#9ca0b0',
+    mauve: '#8839ef',
+    blue: '#1e66f5',
+    red: '#d20f39',
+    green: '#40a02b',
+    yellow: '#df8e1d',
+    peach: '#fe640b',
+  },
+};
+
+function safeJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function themeStyle() {
+  const vars = (theme) =>
+    Object.entries(theme)
+      .map(([key, value]) => `--ctp-${key}:${value};`)
+      .join('');
+  return `:root,:root[data-theme='mocha']{${vars(PANEL_THEMES.mocha)}}:root[data-theme='latte']{${vars(PANEL_THEMES.latte)}}html,body{caret-color:transparent;}`;
+}
+
+const BRIDGE_SCRIPT = `(function () {
+  'use strict';
+  var BOOT = "__BOOT__";
+  var THEMES = "__THEMES__";
+  function applyTheme(theme) {
+    var t = theme === 'latte' ? 'latte' : 'mocha';
+    var vars = THEMES[t];
+    if (document.documentElement) document.documentElement.dataset.theme = t;
+    for (var k in vars) {
+      if (document.documentElement && document.documentElement.style) {
+        document.documentElement.style.setProperty('--ctp-' + k, vars[k]);
+      }
+    }
+    if (window.ss) window.ss.theme = t;
+  }
+  function parentTarget() {
+    return window.parent && window.parent !== window ? window.parent : window;
+  }
+  function post(msg) {
+    try { parentTarget().postMessage(msg, '*'); } catch (e) {}
+  }
+  function bridgeMsg(type, payload, id) {
+    var m = { v: 1, ns: 'ss', type: type, payload: payload === undefined ? {} : payload };
+    if (id !== undefined && id !== null) m.id = id;
+    return m;
+  }
+  window.ss = {
+    theme: BOOT.theme,
+    post: function (type, payload, id) { post(bridgeMsg(type, payload, id)); },
+    ready: function () { post(bridgeMsg('ready', {})); },
+    state: function (state) { post(bridgeMsg('state', { state: state })); },
+    event: function (kind, data) {
+      post(bridgeMsg('event', { kind: kind, data: data === undefined ? {} : data }));
+    },
+    error: function (message, stack) {
+      post(bridgeMsg('error', { message: String(message), stack: stack ? String(stack) : undefined }));
+    },
+    getState: null,
+    onInit: null,
+    onTheme: null
+  };
+  function visibleColor(c) {
+    return c && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)' ? c : null;
+  }
+  function gradientColors(bg) {
+    if (!bg || bg.indexOf('gradient') < 0) return null;
+    var found = bg.match(/rgba?\\([^)]*\\)|#[0-9a-fA-F]{3,8}/g);
+    return found && found.length >= 2 ? found : null;
+  }
+  function paintBox(ctx, cs, r) {
+    var grad = gradientColors(cs.backgroundImage);
+    if (grad) {
+      var g = ctx.createLinearGradient(r.left, r.top, r.right, r.bottom);
+      for (var i = 0; i < grad.length; i++) {
+        try { g.addColorStop(i / (grad.length - 1), grad[i]); } catch (e) {}
+      }
+      ctx.fillStyle = g;
+      ctx.fillRect(r.left, r.top, r.width, r.height);
+    } else {
+      var bg = visibleColor(cs.backgroundColor);
+      if (bg) {
+        ctx.fillStyle = bg;
+        ctx.fillRect(r.left, r.top, r.width, r.height);
+      }
+    }
+    var bw = parseFloat(cs.borderTopWidth) || 0;
+    if (bw > 0) {
+      var bc = visibleColor(cs.borderTopColor);
+      if (bc) {
+        ctx.strokeStyle = bc;
+        ctx.lineWidth = bw;
+        ctx.strokeRect(r.left + bw / 2, r.top + bw / 2, Math.max(0, r.width - bw), Math.max(0, r.height - bw));
+      }
+    }
+  }
+  function drawWords(ctx, node, cs, vw, vh) {
+    var text = node.nodeValue || '';
+    var re = /\\S+/g;
+    var m;
+    while ((m = re.exec(text))) {
+      var range = document.createRange();
+      range.setStart(node, m.index);
+      range.setEnd(node, m.index + m[0].length);
+      var rr = range.getBoundingClientRect();
+      if (rr.width <= 0 || rr.height <= 0) continue;
+      if (rr.right < 0 || rr.bottom < 0 || rr.left > vw || rr.top > vh) continue;
+      ctx.font = cs.font;
+      ctx.fillStyle = cs.color;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m[0], rr.left, rr.top + rr.height / 2);
+    }
+  }
+  function drawElement(ctx, el, vw, vh) {
+    if (!el || el.nodeType !== 1) return;
+    var tag = el.tagName;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'META' || tag === 'LINK') return;
+    var cs = window.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return;
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) return;
+    paintBox(ctx, cs, r);
+    if (tag === 'CANVAS') {
+      try { ctx.drawImage(el, r.left, r.top, r.width, r.height); } catch (e) {}
+      return;
+    }
+    if (tag === 'IMG') {
+      if (el.complete && el.naturalWidth > 0) {
+        try { ctx.drawImage(el, r.left, r.top, r.width, r.height); } catch (e) {}
+      }
+      return;
+    }
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      var val;
+      if (tag === 'SELECT') {
+        val = el.selectedOptions && el.selectedOptions[0] ? el.selectedOptions[0].textContent : '';
+      } else if (el.type === 'checkbox' || el.type === 'radio') {
+        val = '';
+      } else {
+        val = el.value;
+      }
+      ctx.font = cs.font;
+      ctx.fillStyle = cs.color;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(val || el.placeholder || ''), r.left + (parseFloat(cs.paddingLeft) || 2), r.top + r.height / 2);
+      return;
+    }
+    var child = el.firstChild;
+    while (child) {
+      if (child.nodeType === 3) drawWords(ctx, child, cs, vw, vh);
+      else if (child.nodeType === 1) drawElement(ctx, child, vw, vh);
+      child = child.nextSibling;
+    }
+  }
+  function rasterize() {
+    return new Promise(function (resolve, reject) {
+      try {
+        var vw = Math.max(1, Math.min(Math.round(window.innerWidth || 1280), 1280));
+        var vh = Math.max(1, Math.round(window.innerHeight || 800));
+        var canvas = document.createElement('canvas');
+        canvas.width = vw;
+        canvas.height = vh;
+        var ctx = canvas.getContext('2d');
+        var rootStyle = window.getComputedStyle(document.documentElement);
+        var bodyStyle = document.body ? window.getComputedStyle(document.body) : rootStyle;
+        var bg = visibleColor(bodyStyle.backgroundColor) || visibleColor(rootStyle.backgroundColor) || '#ffffff';
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, vw, vh);
+        if (document.body) drawElement(ctx, document.body, vw, vh);
+        var dataUrl = canvas.toDataURL('image/png');
+        resolve({
+          png_base64: dataUrl.slice(dataUrl.indexOf(',') + 1),
+          width: vw,
+          height: vh
+        });
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+  window.addEventListener('message', function (ev) {
+    var data = ev.data;
+    if (!data || data.v !== 1 || data.ns !== 'ss') return;
+    if (data.type === 'init') {
+      var p = data.payload || {};
+      if (p.theme) applyTheme(p.theme);
+      window.ss.lastInit = p;
+      window.ss.data = p.data === undefined ? null : p.data;
+      if (typeof window.ss.onInit === 'function') {
+        try { window.ss.onInit(p); } catch (e) { window.ss.error(e && e.message || e, e && e.stack); }
+      }
+    } else if (data.type === 'theme.change') {
+      applyTheme(data.payload && data.payload.theme);
+      if (typeof window.ss.onTheme === 'function') {
+        try { window.ss.onTheme(window.ss.theme); } catch (e) { window.ss.error(e && e.message || e, e && e.stack); }
+      }
+    } else if (data.type === 'state.request') {
+      if (typeof window.ss.getState === 'function') {
+        try { window.ss.state(window.ss.getState()); } catch (e) { window.ss.error(e && e.message || e, e && e.stack); }
+      }
+    } else if (data.type === 'capture') {
+      var id = data.id || (data.payload && data.payload.id);
+      rasterize().then(function (r) {
+        post({
+          v: 1,
+          ns: 'ss',
+          type: 'capture.reply',
+          id: id,
+          payload: { id: id, mime: 'image/png', png_base64: r.png_base64, width: r.width, height: r.height }
+        });
+      }).catch(function (e) {
+        post({ v: 1, ns: 'ss', type: 'capture.reply', id: id, payload: { id: id, error: String(e && e.message || e) } });
+      });
+    }
+  }, false);
+  applyTheme(BOOT.theme);
+  if (BOOT.captureMode === 'hidden') {
+    var bootHidden = function () {
+      applyTheme(BOOT.theme);
+      var initPayload = { panelId: BOOT.panelId, theme: BOOT.theme, data: BOOT.state === undefined ? null : BOOT.state };
+      var initMsg = bridgeMsg('init', initPayload);
+      if (typeof window.ss.onInit === 'function') {
+        try { window.ss.onInit(initPayload); } catch (e) { window.ss.error(e && e.message || e, e && e.stack); }
+      }
+      window.ss.lastInit = initPayload;
+      window.ss.data = initPayload.data;
+      try { window.postMessage(initMsg, '*'); } catch (e) {}
+      window.ss.ready();
+    };
+    if (document.readyState === 'complete') setTimeout(bootHidden, 0);
+    else window.addEventListener('load', function () { setTimeout(bootHidden, 0); });
+  } else {
+    var announce = function () { window.ss.ready(); };
+    if (document.readyState === 'complete') setTimeout(announce, 0);
+    else window.addEventListener('load', function () { setTimeout(announce, 0); });
+  }
+})();`;
+
+function injectIntoHead(html, snippet) {
+  const headMatch = /<head\b[^>]*>/i.exec(html);
+  if (headMatch) {
+    const at = headMatch.index + headMatch[0].length;
+    return html.slice(0, at) + snippet + html.slice(at);
+  }
+  const htmlMatch = /<html\b[^>]*>/i.exec(html);
+  if (htmlMatch) {
+    const at = htmlMatch.index + htmlMatch[0].length;
+    return html.slice(0, at) + `<head>${snippet}</head>` + html.slice(at);
+  }
+  return `<!doctype html><html><head>${snippet}</head><body>${html}</body></html>`;
+}
+
+export function buildPanelDocument({
+  code,
+  panelId,
+  theme = 'mocha',
+  state = null,
+  captureMode = 'iframe',
+} = {}) {
+  const boot = {
+    panelId: panelId ?? null,
+    theme: theme === 'latte' ? 'latte' : 'mocha',
+    state: state === undefined ? null : state,
+    captureMode,
+  };
+  const script = BRIDGE_SCRIPT.replace('"__BOOT__"', () => safeJson(boot)).replace(
+    '"__THEMES__"',
+    () => safeJson(PANEL_THEMES),
+  );
+  const snippet =
+    `<meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}">` +
+    `<style id="ss-theme">${themeStyle()}</style>` +
+    `<script id="ss-bridge">${script}</script>`;
+  return injectIntoHead(typeof code === 'string' ? code : '', snippet);
+}

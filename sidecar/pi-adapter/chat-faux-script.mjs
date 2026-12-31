@@ -1,0 +1,115 @@
+import fs from 'node:fs';
+import { fauxAssistantMessage, fauxToolCall, getSystemMessageText } from '@earendil-works/pi-ai';
+
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((block) => block && block.type === 'text')
+    .map((block) => block.text ?? '')
+    .join('');
+}
+
+function turn(context) {
+  const messages = context.messages ?? [];
+  let userIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user') {
+      userIndex = i;
+      break;
+    }
+  }
+  const userMessage = userIndex >= 0 ? messages[userIndex] : null;
+  const userText = textOf(userMessage?.content).trim();
+  const results =
+    userIndex >= 0
+      ? messages
+          .slice(userIndex + 1)
+          .filter((message) => message.role === 'toolResult')
+          .map((message) => ({ toolName: message.toolName, text: textOf(message.content).trim(), isError: message.isError === true }))
+      : [];
+  return { messages, userText, results };
+}
+
+function trace(record) {
+  const file = process.env.MVP1_TRACE;
+  if (!file) return;
+  try {
+    fs.appendFileSync(file, `${JSON.stringify({ ts: Date.now(), ...record })}\n`);
+  } catch {
+    // trace is best-effort test instrumentation
+  }
+}
+
+function toolUse(...calls) {
+  return fauxAssistantMessage(calls, { stopReason: 'toolUse' });
+}
+
+function stop(text) {
+  return fauxAssistantMessage(text, { stopReason: 'stop' });
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => resolve(true), ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resolve(false);
+      },
+      { once: true },
+    );
+  });
+}
+
+export function installChatFauxScript(faux) {
+  const step = async (context, options) => {
+    const { messages, userText, results } = turn(context);
+    const systemText = messages
+      .filter((message) => message.role === 'system')
+      .map((message) => getSystemMessageText(message))
+      .join('\n');
+    trace({ userText, systemText, roles: messages.map((message) => message.role), resultCount: results.length });
+
+    if (userText.startsWith('MVP1_HOLD:')) {
+      const match = /^MVP1_HOLD:(\d+)/.exec(userText);
+      const ms = match ? Number(match[1]) : 200;
+      const completed = await sleep(ms, options?.signal);
+      if (!completed || options?.signal?.aborted) {
+        return fauxAssistantMessage('', { stopReason: 'aborted', errorMessage: 'hold aborted' });
+      }
+      return stop(`held:${ms}`);
+    }
+
+    if (userText.startsWith('MVP1_EVENT_TOOLS')) {
+      if (results.length === 0) {
+        return toolUse(fauxToolCall('event_append', { subject: 'math', kind: 'note.test', payload: { value: 42, note: 'from ai' } }));
+      }
+      if (results.length === 1) {
+        return toolUse(fauxToolCall('event_append', { kind: 'root.test', payload: { root: true } }));
+      }
+      if (results.length === 2) {
+        return toolUse(fauxToolCall('event_query', { subject: 'math', kind: 'note.test', limit: 10 }));
+      }
+      return stop(`EVENT_QUERY_RESULT:${results[2]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('MVP1_ROOT_EDIT')) {
+      if (results.length === 0) {
+        return toolUse(
+          fauxToolCall('fs_write', { path: 'AGENTS.md', content: '# AGENTS\nAI_UPDATED_AGENTS_MARKER\n' }),
+          fauxToolCall('fs_write', { path: 'preferences.md', content: '# Preferences\nAI_UPDATED_PREFS_MARKER\n' }),
+        );
+      }
+      return stop('root files updated');
+    }
+
+    return stop(`MVP1 faux reply: ${userText}`);
+  };
+  faux.setResponses(Array.from({ length: 5000 }, () => step));
+}

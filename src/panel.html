@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Workspace Panel</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(circle at 15% 0%, #1e293b 0%, #0b1020 55%, #070b16 100%);
+    color: #e2e8f0;
+    padding: 16px;
+    overflow: hidden;
+  }
+  .wrap { display: flex; flex-direction: column; gap: 10px; height: 100%; }
+  header { display: flex; align-items: center; gap: 12px; }
+  .badge { flex: 0 0 auto; display: block; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: 0.02em; }
+  .sub { color: #94a3b8; font-size: 12px; margin-top: 2px; }
+  .chip { margin-left: auto; font: 11px ui-monospace, monospace; color: #7dd3fc; border: 1px solid #164e63; background: #082f49; padding: 4px 8px; border-radius: 999px; white-space: nowrap; }
+  .viz-box { border: 1px solid #1e293b; border-radius: 12px; overflow: hidden; background: #0b1224; }
+  canvas#viz { display: block; width: 100%; height: auto; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: #cbd5e1; }
+  .legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--dot); }
+  footer { margin-top: auto; color: #64748b; font: 11px ui-monospace, monospace; display: flex; justify-content: space-between; gap: 8px; }
+  #status { color: #86efac; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <svg id="badge" class="badge" width="44" height="44" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="spark">
+      <defs>
+        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#38bdf8"/>
+          <stop offset="1" stop-color="#a78bfa"/>
+        </linearGradient>
+      </defs>
+      <circle cx="32" cy="32" r="28" fill="#0f172a" stroke="url(#g1)" stroke-width="3"/>
+      <path d="M32 10 L37 26 L54 32 L37 38 L32 54 L27 38 L10 32 L27 26 Z" fill="url(#g1)"/>
+      <circle cx="32" cy="32" r="4" fill="#e0f2fe"/>
+    </svg>
+    <div>
+      <h1>AI Workspace Panel</h1>
+      <div class="sub">sandboxed iframe · inline HTML/CSS/JS · canvas + SVG</div>
+    </div>
+    <div class="chip">sandbox="allow-scripts"</div>
+  </header>
+  <div class="viz-box">
+    <canvas id="viz" width="720" height="360"></canvas>
+  </div>
+  <div class="legend">
+    <span style="--dot:#38bdf8">signal</span>
+    <span style="--dot:#a78bfa">attention</span>
+    <span style="--dot:#f472b6">memory</span>
+  </div>
+  <footer>
+    <span id="status">booting…</span>
+    <span>opaque origin · CSP connect-src 'none'</span>
+  </footer>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  const violations = [];
+  document.addEventListener('securitypolicyviolation', (e) => {
+    violations.push({
+      effectiveDirective: e.effectiveDirective,
+      violatedDirective: e.violatedDirective,
+      blockedURI: e.blockedURI,
+      originalPolicy: e.originalPolicy,
+      disposition: e.disposition,
+      ts: Date.now()
+    });
+  });
+
+  function drawViz() {
+    const c = document.getElementById('viz');
+    const g = c.getContext('2d');
+    const W = c.width, H = c.height;
+
+    const bg = g.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#0b1224');
+    bg.addColorStop(1, '#101b36');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+
+    g.strokeStyle = 'rgba(148,163,184,0.12)';
+    g.lineWidth = 1;
+    for (let x = 0; x <= W; x += 40) {
+      g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, H); g.stroke();
+    }
+    for (let y = 0; y <= H; y += 40) {
+      g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke();
+    }
+
+    const bars = [0.35, 0.55, 0.42, 0.78, 0.6, 0.9, 0.68, 0.48];
+    bars.forEach((v, i) => {
+      const x = 48 + i * 80;
+      const h = v * 120;
+      const grad = g.createLinearGradient(0, H - 40 - h, 0, H - 40);
+      grad.addColorStop(0, 'rgba(167,139,250,0.95)');
+      grad.addColorStop(1, 'rgba(167,139,250,0.15)');
+      g.fillStyle = grad;
+      g.fillRect(x, H - 40 - h, 46, h);
+    });
+
+    const drawWave = (color, amp, freq, phase, width) => {
+      g.beginPath();
+      for (let x = 0; x <= W; x += 4) {
+        const y = H * 0.42 + Math.sin((x / W) * Math.PI * freq + phase) * amp + Math.sin(x * 0.03 + phase) * amp * 0.25;
+        if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.strokeStyle = color;
+      g.lineWidth = width;
+      g.stroke();
+    };
+    drawWave('#38bdf8', 42, 3.2, 0.2, 2.5);
+    drawWave('#f472b6', 28, 5.0, 1.4, 2);
+
+    const nodes = [[96, 86], [190, 64], [300, 110], [410, 78], [520, 120], [620, 84], [150, 170], [340, 170], [520, 180]];
+    g.strokeStyle = 'rgba(125,211,252,0.35)';
+    g.lineWidth = 1.5;
+    for (let i = 0; i < nodes.length - 1; i++) {
+      if (i % 2 === 0) {
+        g.beginPath();
+        g.moveTo(nodes[i][0], nodes[i][1]);
+        g.lineTo(nodes[i + 1][0], nodes[i + 1][1]);
+        g.stroke();
+      }
+    }
+    nodes.forEach(([x, y], i) => {
+      g.beginPath();
+      g.arc(x, y, i % 3 === 0 ? 6 : 4, 0, Math.PI * 2);
+      g.fillStyle = i % 3 === 0 ? '#38bdf8' : '#a78bfa';
+      g.shadowColor = '#38bdf8';
+      g.shadowBlur = 12;
+      g.fill();
+      g.shadowBlur = 0;
+    });
+
+    g.fillStyle = '#94a3b8';
+    g.font = '13px sans-serif';
+    g.fillText('latent signal · live canvas rendering', 20, 26);
+  }
+
+  function canvasStats(canvas) {
+    const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    let nonTransparentPixels = 0;
+    const colors = new Set();
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 0) nonTransparentPixels++;
+      if ((i / 4) % 97 === 0) colors.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+    }
+    return { nonTransparentPixels, distinctColorsSampled: colors.size };
+  }
+
+  function drawBadge(g, cx, cy, r) {
+    g.save();
+    const grad = g.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    grad.addColorStop(0, '#38bdf8');
+    grad.addColorStop(1, '#a78bfa');
+    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fillStyle = '#0f172a'; g.fill();
+    g.lineWidth = 2; g.strokeStyle = grad; g.stroke();
+    g.beginPath();
+    g.moveTo(cx, cy - r * 0.75);
+    g.lineTo(cx + r * 0.18, cy - r * 0.18);
+    g.lineTo(cx + r * 0.75, cy);
+    g.lineTo(cx + r * 0.18, cy + r * 0.18);
+    g.lineTo(cx, cy + r * 0.75);
+    g.lineTo(cx - r * 0.18, cy + r * 0.18);
+    g.lineTo(cx - r * 0.75, cy);
+    g.lineTo(cx - r * 0.18, cy - r * 0.18);
+    g.closePath();
+    g.fillStyle = grad; g.fill();
+    g.beginPath(); g.arc(cx, cy, r * 0.14, 0, Math.PI * 2); g.fillStyle = '#e0f2fe'; g.fill();
+    g.restore();
+  }
+
+  // Renders the panel's live visual content (canvas bitmap + header/badge/footer)
+  // into a fresh canvas and returns a PNG data URL.
+  function capturePng() {
+    const W = 800, H = 600;
+    const out = document.createElement('canvas');
+    out.width = W; out.height = H;
+    const g = out.getContext('2d');
+
+    const bg = g.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#0b1020');
+    bg.addColorStop(1, '#111a33');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+
+    g.fillStyle = '#7dd3fc';
+    g.font = 'bold 30px sans-serif';
+    g.fillText('AI Workspace Panel', 40, 52);
+    g.fillStyle = '#94a3b8';
+    g.font = '16px sans-serif';
+    g.fillText('sandboxed iframe · canvas + SVG · live content capture', 40, 78);
+
+    drawBadge(g, 740, 42, 26);
+
+    const viz = document.getElementById('viz');
+    g.drawImage(viz, 40, 96, 720, 360);
+    g.strokeStyle = '#1e293b';
+    g.lineWidth = 2;
+    g.strokeRect(40, 96, 720, 360);
+
+    const legend = [
+      ['#38bdf8', 'signal'],
+      ['#a78bfa', 'attention'],
+      ['#f472b6', 'memory']
+    ];
+    let lx = 48;
+    g.font = '15px sans-serif';
+    legend.forEach(([color, label]) => {
+      g.beginPath(); g.arc(lx, 486, 6, 0, Math.PI * 2); g.fillStyle = color; g.fill();
+      g.fillStyle = '#cbd5e1';
+      g.fillText(label, lx + 14, 491);
+      lx += 110;
+    });
+
+    const statusText = (document.getElementById('status') || {}).textContent || '';
+    g.fillStyle = '#86efac';
+    g.font = '15px ui-monospace, monospace';
+    g.fillText('status: ' + statusText, 40, 530);
+    g.fillStyle = '#64748b';
+    g.font = '13px ui-monospace, monospace';
+    g.fillText('captured from sandboxed panel at ' + new Date().toISOString(), 40, 560);
+
+    const stats = canvasStats(out);
+    return {
+      dataUrl: out.toDataURL('image/png'),
+      width: W,
+      height: H,
+      method: 'panel-canvas-composite (live viz canvas + header/badge/legend/footer redrawn)',
+      distinctColors: stats.distinctColorsSampled,
+      nonTransparentPixels: stats.nonTransparentPixels
+    };
+  }
+
+  function buildReady() {
+    const viz = document.getElementById('viz');
+    const svg = document.getElementById('badge');
+    const cspMeta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+    return {
+      type: 'ready',
+      inlineScriptExecuted: true,
+      canvas: { width: viz.width, height: viz.height, ...canvasStats(viz) },
+      svg: {
+        present: !!svg,
+        shapeCount: svg ? svg.querySelectorAll('path,circle,rect,line,polygon').length : 0,
+        outerHTMLLength: svg ? svg.outerHTML.length : 0
+      },
+      csp: cspMeta ? cspMeta.getAttribute('content') : null,
+      origin: window.origin,
+      href: location.href,
+      panelTs: Date.now()
+    };
+  }
+
+  async function securityChecks() {
+    const out = {};
+
+    try {
+      out.parentDom = { blocked: false, value: parent.document.title };
+    } catch (e) {
+      out.parentDom = { blocked: true, name: e.name, message: String(e.message || e) };
+    }
+
+    try {
+      out.parentLocation = { blocked: false, value: parent.location.href };
+    } catch (e) {
+      out.parentLocation = { blocked: true, name: e.name, message: String(e.message || e) };
+    }
+
+    const globalTauriType = typeof window.__TAURI__;
+    const internalsType = typeof window.__TAURI_INTERNALS__;
+    let invokeAttempt;
+    if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function') {
+      try {
+        const r = await window.__TAURI_INTERNALS__.invoke('sidecar_info');
+        invokeAttempt = { available: true, ok: true, result: r };
+      } catch (e) {
+        invokeAttempt = { available: true, ok: false, name: e.name, message: String(e.message || e) };
+      }
+    } else {
+      invokeAttempt = { available: false, ok: false, reason: 'window.__TAURI_INTERNALS__.invoke is not available' };
+    }
+    out.tauriGlobals = { globalTauriType, internalsType, invokeAttempt };
+
+    const before = violations.length;
+    const t0 = performance.now();
+    let network;
+    try {
+      const res = await fetch('https://example.com/', { cache: 'no-store' });
+      network = { url: 'https://example.com/', rejected: false, status: res.status, type: res.type, latencyMs: +(performance.now() - t0).toFixed(2) };
+    } catch (e) {
+      network = { url: 'https://example.com/', rejected: true, name: e.name, message: String(e.message || e), latencyMs: +(performance.now() - t0).toFixed(2) };
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    network.cspViolations = violations.slice(before);
+    out.network = network;
+
+    return out;
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== parent) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.type === 'ping') {
+      parent.postMessage({ type: 'pong', replyTo: data.id, echo: data.payload, panelTs: Date.now() }, '*');
+    } else if (data.type === 'get-ready') {
+      parent.postMessage(buildReady(), '*');
+    } else if (data.type === 'security-checks') {
+      securityChecks().then((r) => parent.postMessage({ type: 'security-result', replyTo: data.id, ...r }, '*'));
+    } else if (data.type === 'screenshot') {
+      try {
+        const shot = capturePng();
+        parent.postMessage({ type: 'screenshot-result', replyTo: data.id, ok: true, ...shot }, '*');
+      } catch (e) {
+        parent.postMessage({ type: 'screenshot-result', replyTo: data.id, ok: false, error: String((e && e.stack) || e) }, '*');
+      }
+    }
+  });
+
+  drawViz();
+  const viz = document.getElementById('viz');
+  const svg = document.getElementById('badge');
+  const status = document.getElementById('status');
+  if (status) {
+    status.textContent = 'ready · canvas ' + viz.width + 'x' + viz.height + ' · svg shapes ' + svg.querySelectorAll('path,circle,rect,line,polygon').length;
+  }
+  parent.postMessage(buildReady(), '*');
+})();
+</script>
+</body>
+</html>

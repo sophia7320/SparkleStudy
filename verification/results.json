@@ -1,0 +1,177 @@
+{
+  "startedAt": "2026-12-31T23:12:03.120Z",
+  "finishedAt": "2026-12-31T23:12:03.360Z",
+  "allPass": true,
+  "runtime": {
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+    "location": "http://localhost:1420/",
+    "origin": "http://localhost:1420",
+    "isTauri": true,
+    "tauriGlobalTypeOnHost": "undefined",
+    "tauriInternalsTypeOnHost": "object"
+  },
+  "items": {
+    "iframeSandboxPanel": {
+      "pass": true,
+      "checks": {
+        "iframeSandbox": {
+          "pass": true,
+          "sandboxAttr": "allow-scripts",
+          "srcdocChars": 13055,
+          "inlineScriptExecuted": true,
+          "panelOrigin": "null",
+          "panelHref": "about:srcdoc"
+        },
+        "panelRenders": {
+          "pass": true,
+          "canvas": {
+            "pass": true,
+            "width": 720,
+            "height": 360,
+            "nonTransparentPixels": 259200,
+            "distinctColorsSampled": 419
+          },
+          "svg": {
+            "pass": true,
+            "present": true,
+            "shapeCount": 3,
+            "outerHTMLLength": 631
+          }
+        },
+        "postMessageBridge": {
+          "pass": true,
+          "hostToPanel": {
+            "type": "ping",
+            "payload": {
+              "nonce": "oz60k5goxg-myc6i1ip",
+              "message": "hello from host"
+            }
+          },
+          "panelToHost": {
+            "type": "pong",
+            "replyTo": "w440pnt4ufs-myc6i1ip",
+            "echo": {
+              "nonce": "oz60k5goxg-myc6i1ip",
+              "message": "hello from host"
+            },
+            "panelTs": 1798758723152
+          },
+          "roundTripMs": 36
+        },
+        "parentDomIsolation": {
+          "pass": true,
+          "parentDocument": {
+            "blocked": true,
+            "name": "SecurityError",
+            "message": "Sandbox access violation: Blocked a frame at \"null\" from accessing a cross-origin frame.  The frame requesting access is sandboxed and lacks the \"allow-same-origin\" flag."
+          },
+          "parentLocation": {
+            "blocked": true,
+            "name": "SecurityError",
+            "message": "Sandbox access violation: Blocked a frame at \"null\" from accessing a cross-origin frame.  The frame requesting access is sandboxed and lacks the \"allow-same-origin\" flag."
+          }
+        },
+        "tauriGlobalsIsolation": {
+          "pass": true,
+          "globalTauriType": "undefined",
+          "internalsType": "undefined",
+          "invokeAttempt": {
+            "available": false,
+            "ok": false,
+            "reason": "window.__TAURI_INTERNALS__.invoke is not available"
+          }
+        },
+        "externalNetworkBlocked": {
+          "pass": true,
+          "url": "https://example.com/",
+          "rejected": true,
+          "name": "TypeError",
+          "message": "Load failed",
+          "latencyMs": 2,
+          "cspViolations": [
+            {
+              "effectiveDirective": "connect-src",
+              "violatedDirective": "connect-src",
+              "blockedURI": "https://example.com/",
+              "originalPolicy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'",
+              "disposition": "enforce",
+              "ts": 1798758723160
+            }
+          ],
+          "panelCsp": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+        }
+      }
+    },
+    "screenshotReadback": {
+      "pass": true,
+      "evidence": {
+        "method": "panel-canvas-composite (live viz canvas + header/badge/legend/footer redrawn)",
+        "dataUrlPrefix": "data:image/png;base64",
+        "dataUrlChars": 117086,
+        "pngSignatureHex": "89 50 4e 47 0d 0a 1a 0a",
+        "pngWidth": 800,
+        "pngHeight": 600,
+        "pngBytes": 87796,
+        "panelReported": {
+          "requestedWidth": 800,
+          "requestedHeight": 600,
+          "distinctColors": 556,
+          "nonTransparentPixels": 480000
+        },
+        "latencyMs": 40,
+        "saved": {
+          "bytes": 87796,
+          "path": "/home/sophia/Desktop/my-project/SparkelStudy/verification/panel-screenshot.png"
+        },
+        "saveError": null
+      }
+    },
+    "sidecarConnection": {
+      "pass": true,
+      "evidence": {
+        "launchedBy": "Tauri Rust setup() spawns node sidecar/server.mjs",
+        "pid": 96079,
+        "port": 35643,
+        "health": {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "service": "sparkelstudy-sidecar",
+            "pid": 96079,
+            "node": "v26.15.1",
+            "uptimeMs": 828,
+            "ts": 1798758723356
+          },
+          "latencyMs": 2
+        },
+        "echo": {
+          "status": 200,
+          "sent": {
+            "message": "hello from Tauri WebView",
+            "nonce": "6u0ovjgohel-myc6i1p9"
+          },
+          "received": {
+            "echo": {
+              "message": "hello from Tauri WebView",
+              "nonce": "6u0ovjgohel-myc6i1p9"
+            },
+            "pid": 96079,
+            "ts": 1798758723359
+          },
+          "latencyMs": 1
+        },
+        "event": {
+          "endpoint": "http://127.0.0.1:35643/events",
+          "received": {
+            "type": "hello",
+            "seq": 1,
+            "source": "sparkelstudy-sidecar",
+            "pid": 96079,
+            "ts": 1798758723359
+          },
+          "latencyMs": 1
+        }
+      }
+    }
+  }
+}

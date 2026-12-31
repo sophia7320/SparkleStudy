@@ -1,0 +1,387 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ConfigStore, SecretStore } from './config.mjs';
+import { fail } from './errors.mjs';
+import { appendEvent, queryEvents, resolveSubject } from './events.mjs';
+import { buildSystemPrompt } from './prompt.mjs';
+import {
+  fsDelete,
+  fsEdit,
+  fsGrep,
+  fsList,
+  fsRead,
+  fsWrite,
+} from './files.mjs';
+import { GitService } from './git.mjs';
+import { PanelHost } from './panels.mjs';
+import { resolveWorkspacePath } from './paths.mjs';
+import { ResourceStore } from './resources.mjs';
+import { assetList, assetRead, assetUpload } from './ingest.mjs';
+
+function expandFolderPath(raw) {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    fail('E_INVALID_ARG', 'path must be a non-empty string');
+  }
+  let p = raw.trim();
+  if (p === '~') p = os.homedir();
+  else if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
+  if (!path.isAbsolute(p)) fail('E_INVALID_ARG', 'path must be an absolute path');
+  return path.resolve(p);
+}
+
+function isDirectory(dir) {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function dirIsNonEmpty(dir) {
+  try {
+    return fs.readdirSync(dir).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+export class Host {
+  constructor({ configDir } = {}) {
+    this.config = new ConfigStore(configDir);
+    this.secrets = new SecretStore(this.config.dir);
+    this.root = null;
+    this.resources = null;
+    this.git = new GitService();
+    this.panels = new PanelHost(this);
+    this.visionSupport = null;
+  }
+
+  setModelVision(supported) {
+    this.visionSupport = typeof supported === 'boolean' ? supported : null;
+  }
+
+  async init() {
+    const cfg = this.config.load();
+    const stored = cfg.workspace_dir;
+    if (stored && isDirectory(stored)) {
+      const realRoot = fs.realpathSync(stored);
+      this.root = realRoot;
+      this.git.setRoot(realRoot);
+      this.resources = new ResourceStore({ root: realRoot });
+      this.resources.initCleanup();
+    }
+  }
+
+  requireRoot() {
+    if (!this.root || !this.resources) {
+      fail('E_INVALID_ARG', 'workspace_dir is not configured');
+    }
+    return { root: this.root, store: this.resources };
+  }
+
+  // ---------- config / secrets ----------
+  configGet() {
+    return JSON.parse(JSON.stringify(this.config.load()));
+  }
+
+  configUpdate(args = {}) {
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+      fail('E_INVALID_ARG', 'config patch must be an object');
+    }
+    const patch = { ...args };
+    const secretUpdates = [];
+    if (patch.providers && typeof patch.providers === 'object' && !Array.isArray(patch.providers)) {
+      patch.providers = { ...patch.providers };
+      for (const [id, raw] of Object.entries(patch.providers)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.hasOwn(raw, 'api_key')) continue;
+        const { api_key, ...rest } = raw;
+        patch.providers[id] = rest;
+        secretUpdates.push([id, api_key]);
+      }
+    }
+    const updated = this.config.update(patch);
+    for (const [id, key] of secretUpdates) {
+      if (typeof key === 'string') this.secrets.set(id, key);
+      else if (key === null) this.secrets.set(id, '');
+    }
+    return updated;
+  }
+
+  secretSet(args = {}) {
+    const provider = typeof args.provider === 'string' ? args.provider.trim() : '';
+    if (!provider) fail('E_INVALID_ARG', 'provider must be a non-empty string');
+    if (typeof args.api_key !== 'string' || args.api_key.length === 0) {
+      fail('E_INVALID_ARG', 'api_key must be a non-empty string');
+    }
+    this.secrets.set(provider, args.api_key);
+    return { provider, stored: true };
+  }
+
+  // ---------- events ----------
+  eventAppend(args = {}) {
+    const { root } = this.requireRoot();
+    const subject = resolveSubject(root, args.subject);
+    if (typeof args.kind !== 'string' || args.kind.trim().length === 0) {
+      fail('E_INVALID_ARG', 'kind must be a non-empty string');
+    }
+    const payload = args.payload === undefined ? {} : args.payload;
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      fail('E_INVALID_ARG', 'payload must be an object');
+    }
+    const entry = appendEvent(root, subject, args.kind, payload, { actor: 'ai', source: 'ai' });
+    return { id: entry.id, ts: entry.ts };
+  }
+
+  eventQuery(args = {}) {
+    const { root } = this.requireRoot();
+    return { events: queryEvents(root, args) };
+  }
+
+  appendHostEvent(subject, kind, payload, options) {
+    const { root } = this.requireRoot();
+    return appendEvent(root, subject, kind, payload, options);
+  }
+
+  buildSystemPrompt(rawSubject) {
+    const { root } = this.requireRoot();
+    return buildSystemPrompt(root, rawSubject);
+  }
+
+  // ---------- workspace ----------
+  workspaceGet() {
+    const stored = this.config.load().workspace_dir ?? null;
+    return {
+      workspace_dir: this.root,
+      configured: Boolean(this.root),
+      stored,
+    };
+  }
+
+  workspaceInspect(args = {}) {
+    const target = expandFolderPath(args.path);
+    const exists = fs.existsSync(target);
+    if (!exists) {
+      return { path: target, exists: false, is_dir: false, non_empty: false, is_git_repo: false };
+    }
+    const isDir = isDirectory(target);
+    return {
+      path: target,
+      exists: true,
+      is_dir: isDir,
+      non_empty: isDir ? dirIsNonEmpty(target) : false,
+      is_git_repo: isDir && fs.existsSync(path.join(target, '.git')),
+    };
+  }
+
+  async workspaceUse(args = {}) {
+    const target = expandFolderPath(args.path);
+    const exists = fs.existsSync(target);
+    let nonEmpty = false;
+    let created = false;
+    if (exists) {
+      if (!isDirectory(target)) fail('E_INVALID_ARG', 'path exists and is not a directory', { path: target });
+      nonEmpty = dirIsNonEmpty(target);
+      if (nonEmpty && args.confirm !== true) {
+        fail('E_CONFIRM_REQUIRED', 'directory is not empty; confirmation required', {
+          path: target,
+          non_empty: true,
+          is_git_repo: fs.existsSync(path.join(target, '.git')),
+        });
+      }
+    } else {
+      fs.mkdirSync(target, { recursive: true });
+      created = true;
+    }
+    const realRoot = fs.realpathSync(target);
+    const gitInfo = await this.git.initRepo(realRoot);
+    this.resources?.shutdown();
+    this.panels.reset();
+    this.root = realRoot;
+    this.resources = new ResourceStore({ root: realRoot });
+    const cleanup = this.resources.initCleanup();
+    this.config.setWorkspaceDir(realRoot);
+    return {
+      workspace_dir: realRoot,
+      created,
+      non_empty: nonEmpty,
+      git: { reused: gitInfo.reused, initialized: gitInfo.initialized },
+      gitignore: { created: gitInfo.gitignore_created },
+      cleanup,
+    };
+  }
+
+  // ---------- fs tools ----------
+  fsRead(args) {
+    return fsRead(this, args);
+  }
+  async fsWrite(args) {
+    const result = await fsWrite(this, args);
+    this.recordFsChange(args, result);
+    return result;
+  }
+  async fsEdit(args) {
+    const result = await fsEdit(this, args);
+    this.recordFsChange(args, result, result.applied);
+    return result;
+  }
+
+  recordFsChange(args, result, applied) {
+    const { root } = this.requireRoot();
+    const { rel } = resolveWorkspacePath(root, args.path);
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : null;
+    const actor = writer ? 'ai' : 'user';
+    let kind = 'system.save';
+    let subject = null;
+    if (rel === 'preferences.md') kind = 'system.preference_edit';
+    else if (rel === 'AGENTS.md' || rel === 'SOUL.md') kind = 'system.root_file_edit';
+    else if (rel.includes('/')) subject = rel.split('/')[0];
+    const payload = { path: rel, version: result.version, actor };
+    if (writer) payload.writer = writer;
+    if (applied !== undefined) payload.applied = applied;
+    appendEvent(root, subject, kind, payload, { actor, source: 'host' });
+  }
+  fsGrep(args) {
+    return fsGrep(this, args);
+  }
+  fsList(args) {
+    return fsList(this, args);
+  }
+  async fsDelete(args) {
+    const result = await fsDelete(this, args);
+    const { root } = this.requireRoot();
+    const { rel } = resolveWorkspacePath(root, args.path);
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : null;
+    const actor = writer ? 'ai' : 'user';
+    const subject = rel.includes('/') ? rel.split('/')[0] : null;
+    const payload = { path: rel, version: result.version, actor, deleted: true };
+    if (writer) payload.writer = writer;
+    appendEvent(root, subject, 'system.save', payload, { actor, source: 'host' });
+    return result;
+  }
+
+  // ---------- resource tools ----------
+  async resLock(args = {}) {
+    const { root, store } = this.requireRoot();
+    const { rel } = resolveWorkspacePath(root, args.path);
+    const lease = await store.acquire(rel, {
+      writer: typeof args.writer === 'string' && args.writer ? args.writer : 'ai',
+      waitMs: args.wait_ms,
+    });
+    return { lease_id: lease.lease_id, expires_at: lease.expires_at };
+  }
+
+  async resRenew(args = {}) {
+    const { store } = this.requireRoot();
+    if (typeof args.lease_id !== 'string' || args.lease_id.length === 0) {
+      fail('E_INVALID_ARG', 'lease_id must be a non-empty string');
+    }
+    return store.renew(args.lease_id);
+  }
+
+  async resRelease(args = {}) {
+    const { store } = this.requireRoot();
+    if (typeof args.lease_id !== 'string' || args.lease_id.length === 0) {
+      fail('E_INVALID_ARG', 'lease_id must be a non-empty string');
+    }
+    const options =
+      args.caller?.kind === 'subagent' && typeof args.writer === 'string' && args.writer
+        ? { writer: args.writer }
+        : {};
+    return store.release(args.lease_id, options);
+  }
+
+  resStatus(args = {}) {
+    const { root, store } = this.requireRoot();
+    if (args.path !== undefined && args.path !== null) {
+      const { rel } = resolveWorkspacePath(root, args.path);
+      return store.status(rel);
+    }
+    return {
+      path: null,
+      version: null,
+      writing: null,
+      writer: null,
+      updated_at: null,
+      leases: store.listLeases(),
+    };
+  }
+
+  releaseByOwner(owner) {
+    if (!this.resources || !owner) return { released: 0 };
+    return this.resources.releaseByOwner(owner);
+  }
+
+  // ---------- asset tools ----------
+  assetUpload(args) {
+    return assetUpload(this, args);
+  }
+  assetList(args) {
+    return assetList(this, args);
+  }
+  assetRead(args) {
+    return assetRead(this, args);
+  }
+
+  // ---------- panel tools ----------
+  panelList() {
+    return this.panels.list();
+  }
+  panelGet(args) {
+    return this.panels.get(args ?? {});
+  }
+  panelEdit(args) {
+    return this.panels.edit(args ?? {});
+  }
+  panelSave(args) {
+    return this.panels.save(args ?? {});
+  }
+  panelReload(args) {
+    return this.panels.reload(args ?? {});
+  }
+  panelRender(args) {
+    return this.panels.render(args ?? {});
+  }
+  panelTheme(args) {
+    return this.panels.setTheme(args ?? {});
+  }
+  panelBridge(args) {
+    return this.panels.bridge(args ?? {});
+  }
+  panelEvents() {
+    return this.panels.events();
+  }
+  panelCapture(args) {
+    return this.panels.capture(args ?? {});
+  }
+  panelCaptureReply(args) {
+    return this.panels.captureReply(args ?? {});
+  }
+  panelCaptureDocument(requestId) {
+    return this.panels.captureDocument(requestId);
+  }
+  setSidecarPort(port, token) {
+    this.panels.setBaseUrl(`http://127.0.0.1:${port}`, token);
+  }
+
+  // ---------- git tools ----------
+  gitStatus() {
+    return this.git.status();
+  }
+  gitDiff(args) {
+    return this.git.diff(args ?? {});
+  }
+  gitLog(args) {
+    return this.git.log(args ?? {});
+  }
+  gitCommit(args) {
+    return this.git.commit(args ?? {});
+  }
+
+  shutdown() {
+    this.panels.shutdown();
+    this.resources?.shutdown();
+    this.resources = null;
+    this.root = null;
+  }
+}

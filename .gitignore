@@ -1,0 +1,17 @@
+# dependencies
+node_modules/
+
+# build outputs
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+
+# staged sidecar runtime & bundled node binary (scripts/stage-sidecar.mjs)
+src-tauri/binaries/
+src-tauri/sidecar-runtime/
+
+# temp & logs
+.tmp*/
+*.log
+.DS_Store

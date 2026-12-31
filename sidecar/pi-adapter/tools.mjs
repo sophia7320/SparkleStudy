@@ -1,0 +1,530 @@
+import { LiveDoc, defineTool } from '@earendil-works/pi-durable';
+import { toErrorPayload } from '../host/errors.mjs';
+
+function okResult(result) {
+  const body = { ok: true, ...result };
+  return {
+    output: [{ type: 'text', text: JSON.stringify(body) }],
+    details: body,
+  };
+}
+
+function errorResult(err) {
+  const body = { ok: false, error: toErrorPayload(err) };
+  return {
+    output: [{ type: 'text', text: JSON.stringify(body) }],
+    isError: true,
+    details: body,
+  };
+}
+
+function makeHostTool(host, { name, label, description, parameters, method, replay, mutating }, subagents) {
+  return defineTool({
+    name,
+    label,
+    description,
+    parameters,
+    ...(replay ? { replay } : {}),
+    execute: async (args, api, context) => {
+      try {
+        const sub = subagents && api?.conversationId ? subagents.forConversation(api.conversationId) : null;
+        let writer;
+        if (sub) {
+          writer = sub.subagent_id;
+        } else if (api && api.taskId !== undefined) {
+          let runTaskId;
+          try {
+            const live = await api.snapshot(LiveDoc, api.conversationId, context);
+            runTaskId = live?.run?.taskId;
+          } catch {
+            runTaskId = undefined;
+          }
+          if (runTaskId === undefined) {
+            try {
+              runTaskId = (await api.getTask(api.taskId, context))?.owner;
+            } catch {
+              runTaskId = undefined;
+            }
+          }
+          writer = runTaskId !== undefined ? `run-${runTaskId}` : `run-${api.taskId}`;
+        } else if (mutating) {
+          writer = 'ai';
+        }
+        const payload = mutating
+          ? {
+              ...(args ?? {}),
+              writer,
+              ...(sub ? { caller: { kind: 'subagent', subagent_id: sub.subagent_id } } : {}),
+            }
+          : (args ?? {});
+        const result = await host[method](payload);
+        return okResult(result ?? {});
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  });
+}
+
+function createPanelCaptureTool(host) {
+  return defineTool({
+    name: 'panel_capture',
+    label: 'Panel Capture',
+    description:
+      'Capture a PNG of the panel (hidden WebView first, rasterizer/state fallback). Returns the image as a tool image content block plus metadata; when no image is possible returns state JSON with image_unavailable:true.',
+    parameters: {
+      type: 'object',
+      properties: {
+        panel_path: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['panel_path'],
+      additionalProperties: false,
+    },
+    execute: async (args) => {
+      try {
+        const result = await host.panelCapture({ ...(args ?? {}) });
+        const meta = { ok: true, panel_path: args?.panel_path ?? null };
+        if (result.image) {
+          meta.width = result.width;
+          meta.height = result.height;
+          meta.mode = result.mode ?? 'hidden';
+          meta.bytes = result.bytes;
+          meta.base64_bytes = result.base64_bytes;
+          meta.duration_ms = result.duration_ms;
+          meta.attempts = result.attempts ?? [];
+          return {
+            output: [
+              { type: 'text', text: JSON.stringify(meta) },
+              { type: 'image', data: result.image, mimeType: 'image/png' },
+            ],
+            details: meta,
+          };
+        }
+        meta.image_unavailable = true;
+        meta.mode = result.mode ?? 'state';
+        meta.state = result.state ?? null;
+        meta.reason = result.reason ?? 'capture_unavailable';
+        meta.attempts = result.attempts ?? [];
+        meta.duration_ms = result.duration_ms;
+        return {
+          output: [{ type: 'text', text: JSON.stringify(meta) }],
+          details: meta,
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  });
+}
+
+function createAssetReadTool(host, getVisionSupport) {
+  return defineTool({
+    name: 'asset_read',
+    label: 'Asset Read',
+    description:
+      'Read an uploaded asset by asset_id. Text returns text with citation marker [asset:<id>#pNNN]; PDF returns selected pages (default first 3, with a page-count hint when longer); image returns an image content block when the model supports vision, otherwise notice model_no_vision.',
+    parameters: {
+      type: 'object',
+      properties: {
+        asset_id: { type: 'string' },
+        page: { type: 'integer' },
+        page_range: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 2 },
+      },
+      required: ['asset_id'],
+      additionalProperties: false,
+    },
+    replay: 'safe',
+    execute: async (args) => {
+      try {
+        const supportsVision = getVisionSupport();
+        const result = await host.assetRead(args ?? {});
+        if (result.kind === 'image') {
+          const { data_base64, ...meta } = result;
+          if (data_base64 && supportsVision !== false) {
+            const body = { ok: true, ...meta };
+            return {
+              output: [
+                { type: 'text', text: JSON.stringify(body) },
+                { type: 'image', data: data_base64, mimeType: result.mimeType },
+              ],
+              details: body,
+            };
+          }
+          const body = {
+            ok: true,
+            ...meta,
+            ...(supportsVision === false ? { notice: 'model_no_vision' } : {}),
+          };
+          return { output: [{ type: 'text', text: JSON.stringify(body) }], details: body };
+        }
+        const body = { ok: true, ...result };
+        return { output: [{ type: 'text', text: JSON.stringify(body) }], details: body };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  });
+}
+
+export function createWorkspaceTools(host, { subagents = null, model = null } = {}) {
+  const makeTool = (h, definition) => makeHostTool(h, definition, subagents);
+  const getModel = typeof model === 'function' ? model : () => model;
+  const getVisionSupport = () => {
+    const current = getModel();
+    return current && Array.isArray(current.input) ? current.input.includes('image') : undefined;
+  };
+  return [
+    makeTool(host, {
+      name: 'fs_read',
+      label: 'FS Read',
+      description:
+        'Read a workspace file. mode=committed (default) reads committed content, mode=live reads in-progress temp content. Returns content, version, writing and truncated.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Workspace-relative path' },
+          mode: { type: 'string', enum: ['committed', 'live'] },
+          range: {
+            type: 'object',
+            properties: { start: { type: 'integer' }, end: { type: 'integer' } },
+            additionalProperties: false,
+          },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      method: 'fsRead',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'fs_write',
+      label: 'FS Write',
+      description:
+        'Atomically write a workspace file (lease -> temp -> fsync -> rename -> version+1). mode=create fails if file exists; mode=replace requires an existing file.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          content: { type: 'string' },
+          mode: { type: 'string', enum: ['create', 'replace'] },
+          wait_ms: { type: 'integer' },
+        },
+        required: ['path', 'content'],
+        additionalProperties: false,
+      },
+      method: 'fsWrite',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'fs_edit',
+      label: 'FS Edit',
+      description:
+        'Edit a workspace file. str_replace edits ({old,new}) require old to match uniquely or fail with E_CONFLICT; hashline edits ({hashline:"LINE-HH",lines:[...]}) replace one line.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                old: { type: 'string' },
+                new: { type: 'string' },
+                hashline: { type: 'string' },
+                lines: { type: 'array', items: { type: 'string' } },
+              },
+              additionalProperties: false,
+            },
+          },
+          wait_ms: { type: 'integer' },
+        },
+        required: ['path', 'edits'],
+        additionalProperties: false,
+      },
+      method: 'fsEdit',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'fs_grep',
+      label: 'FS Grep',
+      description: 'Search workspace files with a regular expression.',
+      parameters: {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string' },
+          glob: { type: 'string' },
+          path: { type: 'string' },
+          max_results: { type: 'integer' },
+        },
+        required: ['pattern'],
+        additionalProperties: false,
+      },
+      method: 'fsGrep',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'fs_list',
+      label: 'FS List',
+      description: 'List a workspace directory (non-recursive unless recursive=true).',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          recursive: { type: 'boolean' },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      method: 'fsList',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'fs_delete',
+      label: 'FS Delete',
+      description: 'Delete a regular workspace file (requires an exclusive lease).',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      method: 'fsDelete',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'asset_list',
+      label: 'Asset List',
+      description: 'List uploaded assets (metadata: asset_id, name, mime, kind, size), optionally filtered by subject.',
+      parameters: {
+        type: 'object',
+        properties: { subject: { type: 'string' } },
+        additionalProperties: false,
+      },
+      method: 'assetList',
+      replay: 'safe',
+    }),
+    createAssetReadTool(host, getVisionSupport),
+    makeTool(host, {
+      name: 'event_append',
+      label: 'Event Append',
+      description:
+        'Append an event to the subject event log (.sparkel/events.jsonl; workspace root when subject is omitted). actor and source are fixed to "ai".',
+      parameters: {
+        type: 'object',
+        properties: {
+          subject: { type: 'string' },
+          kind: { type: 'string' },
+          payload: { type: 'object' },
+        },
+        required: ['kind'],
+        additionalProperties: false,
+      },
+      method: 'eventAppend',
+    }),
+    makeTool(host, {
+      name: 'event_query',
+      label: 'Event Query',
+      description:
+        'Query events from the subject event log (.sparkel/events.jsonl; workspace root when subject is omitted), optionally filtered by kind, since_id, from_ts, to_ts and limit (default 100).',
+      parameters: {
+        type: 'object',
+        properties: {
+          subject: { type: 'string' },
+          kind: { type: 'string' },
+          since_id: { type: 'string' },
+          from_ts: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+          to_ts: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+          limit: { type: 'integer' },
+        },
+        additionalProperties: false,
+      },
+      method: 'eventQuery',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'res_lock',
+      label: 'Resource Lock',
+      description: 'Acquire an exclusive write lease for a path; queues FIFO and times out with E_LOCK_TIMEOUT.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          wait_ms: { type: 'integer' },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      method: 'resLock',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'res_renew',
+      label: 'Resource Renew',
+      description: 'Renew a held lease.',
+      parameters: {
+        type: 'object',
+        properties: { lease_id: { type: 'string' } },
+        required: ['lease_id'],
+        additionalProperties: false,
+      },
+      method: 'resRenew',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'res_release',
+      label: 'Resource Release',
+      description: 'Release a held lease.',
+      parameters: {
+        type: 'object',
+        properties: { lease_id: { type: 'string' } },
+        required: ['lease_id'],
+        additionalProperties: false,
+      },
+      method: 'resRelease',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'res_status',
+      label: 'Resource Status',
+      description: 'Show resource version, updated_at and current writing lease (all leases when path omitted).',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        additionalProperties: false,
+      },
+      method: 'resStatus',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'panel_get',
+      label: 'Panel Get',
+      description:
+        'Read a panel HTML draft: returns draft_id, code, dirty and committed_version. panel_path is workspace-relative.',
+      parameters: {
+        type: 'object',
+        properties: { panel_path: { type: 'string' } },
+        required: ['panel_path'],
+        additionalProperties: false,
+      },
+      method: 'panelGet',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'panel_edit',
+      label: 'Panel Edit',
+      description:
+        'Edit the in-memory panel draft (str_replace {old,new} must match uniquely or E_CONFLICT; hashline {hashline:"LINE-HH",lines:[...]}). Does not write to disk; the frontend hot-reloads the iframe.',
+      parameters: {
+        type: 'object',
+        properties: {
+          panel_path: { type: 'string' },
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                old: { type: 'string' },
+                new: { type: 'string' },
+                hashline: { type: 'string' },
+                lines: { type: 'array', items: { type: 'string' } },
+              },
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['panel_path', 'edits'],
+        additionalProperties: false,
+      },
+      method: 'panelEdit',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'panel_save',
+      label: 'Panel Save',
+      description: 'Atomically commit the panel draft through the resource model (lease -> tmp -> rename -> version+1).',
+      parameters: {
+        type: 'object',
+        properties: {
+          panel_path: { type: 'string' },
+          wait_ms: { type: 'integer' },
+        },
+        required: ['panel_path'],
+        additionalProperties: false,
+      },
+      method: 'panelSave',
+      mutating: true,
+    }),
+    makeTool(host, {
+      name: 'panel_reload',
+      label: 'Panel Reload',
+      description: 'Discard the in-memory draft and reload the committed panel code (requires discard_draft:true).',
+      parameters: {
+        type: 'object',
+        properties: {
+          panel_path: { type: 'string' },
+          discard_draft: { type: 'boolean' },
+        },
+        required: ['panel_path'],
+        additionalProperties: false,
+      },
+      method: 'panelReload',
+    }),
+    createPanelCaptureTool(host),
+    makeTool(host, {
+      name: 'git_status',
+      label: 'Git Status',
+      description: 'Show staged, modified and untracked files in the workspace repository.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      method: 'gitStatus',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'git_diff',
+      label: 'Git Diff',
+      description: 'Show unified diff: working tree vs HEAD by default, or the patch of a commit.',
+      parameters: {
+        type: 'object',
+        properties: {
+          paths: { type: 'array', items: { type: 'string' } },
+          commit: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      method: 'gitDiff',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'git_log',
+      label: 'Git Log',
+      description: 'List recent commits.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer' },
+          path: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      method: 'gitLog',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'git_commit',
+      label: 'Git Commit',
+      description:
+        'Stage (all changes by default, or given paths) and commit. Uses SparkelStudy <sparkel@localhost> when no identity is configured.',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['message'],
+        additionalProperties: false,
+      },
+      method: 'gitCommit',
+    }),
+  ];
+}
