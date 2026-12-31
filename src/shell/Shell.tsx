@@ -5,7 +5,7 @@ import { resolveSidecarBase, rpc, SidecarRpcError } from '../sidecar-rpc';
 import { Sidebar } from './Sidebar';
 import { FileView } from './FileView';
 import { EventView } from './EventView';
-import { ChatDrawer } from './ChatDrawer';
+import { ChatPage } from './ChatPage';
 import { SettingsModal, type AppConfig } from './SettingsModal';
 
 export type Theme = 'mocha' | 'latte';
@@ -30,7 +30,7 @@ export function Shell() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [chatOpen, setChatOpen] = useState(true);
+  const [page, setPage] = useState<'panel' | 'chat'>('panel');
   const [running, setRunning] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const chatControl = useRef<{ stop?: () => void }>({});
@@ -170,14 +170,6 @@ export function Shell() {
           >
             停止
           </button>
-          <button
-            type="button"
-            className="ws-secondary shell-small-btn"
-            onClick={() => setChatOpen((v) => !v)}
-            aria-pressed={chatOpen}
-          >
-            {chatOpen ? '隐藏聊天' : '聊天'}
-          </button>
           <button type="button" className="ws-secondary shell-small-btn" onClick={toggleTheme}>
             {theme === 'mocha' ? '浅色' : '深色'}
           </button>
@@ -218,35 +210,72 @@ export function Shell() {
           />
         )}
         <div className="shell-main">
-          {eventsOpen ? (
-            <EventView
+          <div className="shell-page-tabs" role="tablist" aria-label="主区页面">
+            <button
+              type="button"
+              role="tab"
+              id="page-tab-panel"
+              aria-selected={page === 'panel'}
+              aria-controls="page-panel"
+              className={`shell-page-tab${page === 'panel' ? ' active' : ''}`}
+              onClick={() => setPage('panel')}
+            >
+              面板
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="page-tab-chat"
+              aria-selected={page === 'chat'}
+              aria-controls="page-chat"
+              className={`shell-page-tab${page === 'chat' ? ' active' : ''}`}
+              onClick={() => setPage('chat')}
+            >
+              聊天
+            </button>
+          </div>
+          <div
+            id="page-panel"
+            role="tabpanel"
+            aria-labelledby="page-tab-panel"
+            className="shell-page shell-page-panel"
+            hidden={page !== 'panel'}
+          >
+            {eventsOpen ? (
+              <EventView
+                base={base}
+                workspaceDir={workspaceDir}
+                subject={subject}
+                onBack={() => setEventsOpen(false)}
+                onError={setBanner}
+              />
+            ) : filePath ? (
+              <FileView
+                base={base}
+                path={filePath}
+                onBack={() => setFilePath(null)}
+                onError={setBanner}
+              />
+            ) : (
+              <PanelWorkspace theme={theme} workspaceDir={workspaceDir} />
+            )}
+          </div>
+          <div
+            id="page-chat"
+            role="tabpanel"
+            aria-labelledby="page-tab-chat"
+            className="shell-page shell-page-chat"
+            hidden={page !== 'chat'}
+          >
+            <ChatPage
               base={base}
               workspaceDir={workspaceDir}
               subject={subject}
-              onBack={() => setEventsOpen(false)}
-              onError={setBanner}
+              control={chatControl}
+              onRunningChange={setRunning}
             />
-          ) : filePath ? (
-            <FileView
-              base={base}
-              path={filePath}
-              onBack={() => setFilePath(null)}
-              onError={setBanner}
-            />
-          ) : (
-            <PanelWorkspace theme={theme} workspaceDir={workspaceDir} />
-          )}
+          </div>
         </div>
-
-        {chatOpen && (
-          <ChatDrawer
-            base={base}
-            workspaceDir={workspaceDir}
-            subject={subject}
-            control={chatControl}
-            onRunningChange={setRunning}
-          />
-        )}
       </div>
 
       {settingsOpen && base && (

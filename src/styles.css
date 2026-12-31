@@ -904,8 +904,58 @@ iframe {
 .shell-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-page-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px 0;
+  background: var(--mantle);
+  border-bottom: 1px solid var(--surface0);
+  flex-shrink: 0;
+}
+
+.shell-page-tab {
+  background: transparent;
+  color: var(--subtext0);
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+
+.shell-page-tab:hover {
+  color: var(--text);
+}
+
+.shell-page-tab.active {
+  background: var(--base);
+  color: var(--text);
+  border-color: var(--surface0);
+  margin-bottom: -1px;
+}
+
+.shell-page {
+  flex: 1;
+  min-height: 0;
+}
+
+.shell-page[hidden] {
+  display: none !important;
+}
+
+.shell-page-panel {
   overflow: auto;
   padding: 12px;
+}
+
+.shell-page-chat {
+  display: flex;
 }
 
 .shell-main .panel-workspace {
@@ -917,7 +967,7 @@ iframe {
 }
 
 .shell-main .panel-frame {
-  height: calc(100vh - 200px);
+  height: calc(100vh - 245px);
   min-height: 360px;
 }
 
@@ -1023,21 +1073,15 @@ iframe {
   word-break: break-word;
 }
 
-/* ---------- chat drawer ---------- */
+/* ---------- chat page ---------- */
 
-.chat-drawer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 380px;
-  max-width: 100%;
-  z-index: 20;
+.chat-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--base);
-  border-left: 1px solid var(--surface0);
-  box-shadow: -12px 0 28px rgba(0, 0, 0, 0.25);
 }
 
 .chat-head {

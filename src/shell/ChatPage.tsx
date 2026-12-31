@@ -134,7 +134,7 @@ function ToolBlock({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
   );
 }
 
-export function ChatDrawer({ base, workspaceDir, subject, control, onRunningChange }: Props) {
+export function ChatPage({ base, workspaceDir, subject, control, onRunningChange }: Props) {
   const [items, setItems] = useState<Item[]>([]);
   const [input, setInput] = useState('');
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -525,7 +525,7 @@ export function ChatDrawer({ base, workspaceDir, subject, control, onRunningChan
   };
 
   return (
-    <aside className="chat-drawer" aria-label="聊天">
+    <section className="chat-page" aria-label="聊天">
       <header className="chat-head">
         <span className="chat-title">聊天</span>
         <span className="chat-subject">{subject ?? '根（无科目）'}</span>
@@ -679,6 +679,6 @@ export function ChatDrawer({ base, workspaceDir, subject, control, onRunningChan
           )}
         </div>
       </form>
-    </aside>
+    </section>
   );
 }
