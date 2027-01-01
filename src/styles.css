@@ -1632,6 +1632,10 @@ iframe {
   align-items: flex-end;
 }
 
+.chat-stream > .chat-user {
+  max-width: none;
+}
+
 .chat-bubble {
   padding: 8px 12px;
   border-radius: 10px;
@@ -2513,7 +2517,7 @@ iframe {
 
 .chat-composer > * {
   width: 100%;
-  max-width: var(--measure);
+  max-width: none;
   margin-inline: 0;
 }
 
