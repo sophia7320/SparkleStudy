@@ -74,6 +74,7 @@ interface SessionInfo {
   title: string;
   created_at: string;
   updated_at: string;
+  knowledge?: { id: string; statement: string };
 }
 
 interface SessionsResult {
@@ -130,6 +131,11 @@ interface Props {
   onWorkspaceChanged?: () => void;
   queuedPrompt?: string | null;
   onQueuedPromptConsumed?: () => void;
+  chatTask?: {
+    seq: number;
+    subject: string | null;
+    knowledge: { id: string; statement: string };
+  } | null;
 }
 
 function emptyThread(): Thread {
@@ -280,9 +286,11 @@ export function ChatPage({
   onWorkspaceChanged,
   queuedPrompt,
   onQueuedPromptConsumed,
+  chatTask = null,
 }: Props) {
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessionsLoadedKey, setSessionsLoadedKey] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -298,6 +306,7 @@ export function ChatPage({
   const subjectRef = useRef<string | null>(subject);
   const keySeqRef = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
+  const handledChatTaskRef = useRef(0);
 
   subjectRef.current = subject;
 
@@ -677,6 +686,7 @@ export function ChatPage({
     conversationIdRef.current = null;
     setConversationId(null);
     setSessions([]);
+    setSessionsLoadedKey(null);
     setSessionError(null);
     setPendingAssets([]);
     const params = subject ? { subject } : {};
@@ -689,6 +699,7 @@ export function ChatPage({
         const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
         conversationIdRef.current = active;
         setConversationId(active);
+        setSessionsLoadedKey(subject ?? '');
         if (active) await loadHistory(active, params, isAlive);
       })
       .catch((e) => {
@@ -750,13 +761,13 @@ export function ChatPage({
     }
   };
 
-  const send = async (raw?: string) => {
+  const send = async (raw?: string, attachOverride?: AssetItem[]) => {
     const text = (raw ?? input).trim();
     const cid = conversationIdRef.current;
     if (!text || !cid || !base || !workspaceDir) return;
     const thread = threadsRef.current[cid];
     if (thread?.running || thread?.pending) return;
-    const attached = pendingAssets;
+    const attached = attachOverride ?? pendingAssets;
     setPendingAssets([]);
     if (raw === undefined) setInput('');
     const refs = attached.map((a) => `[asset:${a.asset_id}#p001] ${a.name}`);
@@ -820,6 +831,40 @@ export function ChatPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queuedPrompt, base, workspaceDir, conversationId, threads, onQueuedPromptConsumed]);
 
+  useEffect(() => {
+    if (!chatTask || !base || !workspaceDir) return;
+    if (chatTask.seq === handledChatTaskRef.current) return;
+    const key = chatTask.subject ?? '';
+    if ((subject ?? '') !== key) return;
+    if (sessionsLoadedKey !== key) return;
+    handledChatTaskRef.current = chatTask.seq;
+    const prompt = `请解释这个知识点（id=${chatTask.knowledge.id}）：${chatTask.knowledge.statement}`;
+    void (async () => {
+      setSessionError(null);
+      try {
+        const res = await rpc<SessionsResult>(base, 'chat.sessions.create', {
+          ...(chatTask.subject ? { subject: chatTask.subject } : {}),
+          knowledge: chatTask.knowledge,
+        });
+        setSessions((res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
+        const rawActive = res.active_conversation_id;
+        const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
+        if (!active) return;
+        conversationIdRef.current = active;
+        setConversationId(active);
+        patchThread(active, () => ({ ...emptyThread(), loaded: true }));
+        setInput('');
+        setPendingAssets([]);
+        await send(prompt, []);
+      } catch (e) {
+        const message =
+          e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
+        setSessionError(`新建会话失败：${message}`);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatTask, subject, sessionsLoadedKey, base, workspaceDir]);
+
   const stop = () => {
     const cid = conversationIdRef.current;
     if (!cid || !base) return;
@@ -857,10 +902,21 @@ export function ChatPage({
     }
   };
 
+  const activeKnowledge = sessions.find((s) => s.conversation_id === conversationId)?.knowledge;
+
   return (
     <section className="chat-page" aria-label="聊天">
       <header className="chat-head">
         <span className="chat-subject">{subject ?? '根（无科目）'}</span>
+        {activeKnowledge && (
+          <span
+            className="chat-knowledge-chip"
+            data-knowledge-id={activeKnowledge.id}
+            title={`知识点 ${activeKnowledge.id}：${activeKnowledge.statement}`}
+          >
+            知识点：{activeKnowledge.statement.length > 24 ? `${activeKnowledge.statement.slice(0, 24)}…` : activeKnowledge.statement}
+          </span>
+        )}
         <span className="chat-title">会话</span>
         <select
           className="shell-select chat-session-select"

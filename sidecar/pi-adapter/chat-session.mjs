@@ -39,6 +39,26 @@ function defaultMeta() {
   return { schema_version: 1, subjects: {} };
 }
 
+function normalizeKnowledgeArg(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    fail('E_INVALID_ARG', 'knowledge must be an object with id and statement');
+  }
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) fail('E_INVALID_ARG', 'knowledge.id must be a non-empty string');
+  if (typeof raw.statement !== 'string' || raw.statement.trim().length === 0) {
+    fail('E_INVALID_ARG', 'knowledge.statement must be a non-empty string');
+  }
+  return { id, statement: raw.statement };
+}
+
+function publicKnowledge(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || typeof raw.statement !== 'string' || raw.statement.trim().length === 0) return null;
+  return { id, statement: raw.statement };
+}
+
 export async function openChatSession({ dataDir, host, onEvent, onReport } = {}) {
   if (!dataDir) throw new Error('openChatSession requires dataDir');
   if (!host) throw new Error('openChatSession requires host');
@@ -361,7 +381,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   });
   harness.resume();
 
-  async function createConversationFor(subject, bucket) {
+  async function createConversationFor(subject, bucket, knowledge = null) {
     const created = await harness.createConversation(
       {
         ownership: { kind: 'ownerless' },
@@ -375,6 +395,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       title: `会话 ${bucket.conversations.length + 1}`,
       created_at: now,
       updated_at: now,
+      ...(knowledge ? { knowledge } : {}),
     };
     bucket.conversations.push(record);
     bucket.active_conversation_id = record.conversation_id;
@@ -427,12 +448,16 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     return {
       subject: subject ?? null,
       active_conversation_id: bucket.active_conversation_id,
-      sessions: bucket.conversations.map((c) => ({
-        conversation_id: c.conversation_id,
-        title: c.title,
-        created_at: c.created_at,
-        updated_at: c.updated_at,
-      })),
+      sessions: bucket.conversations.map((c) => {
+        const knowledge = publicKnowledge(c.knowledge);
+        return {
+          conversation_id: c.conversation_id,
+          title: c.title,
+          created_at: c.created_at,
+          updated_at: c.updated_at,
+          ...(knowledge ? { knowledge } : {}),
+        };
+      }),
     };
   }
 
@@ -596,8 +621,9 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   const sessionsCreate = async (args = {}) => {
     const subject = resolveSubjectArg(args);
+    const knowledge = normalizeKnowledgeArg(args.knowledge);
     const bucket = await ensureBucket(subject);
-    await createConversationFor(subject, bucket);
+    await createConversationFor(subject, bucket, knowledge);
     return listView(subject, bucket);
   };
 

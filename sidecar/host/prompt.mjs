@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSubject } from './events.mjs';
+import { knowledgeFilePath, knowledgeRelPath } from './knowledge.mjs';
 
 export const DEFAULT_PROMPT_MAX_FILE_CHARS = 16000;
 
@@ -56,14 +57,28 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 事件日志：event_append / event_query，读写对应科目或根目录的 .sparkel/events.jsonl。',
     '- 根文件 AGENTS.md、SOUL.md、preferences.md 由你维护，用户也可以直接编辑。',
     '- 其余工具（资源锁、面板、子代理、素材、git）按其说明使用。',
+    '',
+    '知识点记录：',
+    '- 知识点保存在固定文件 KNOWLEDGE.jsonl（根为 <工作区>/KNOWLEDGE.jsonl，科目为 <科目>/KNOWLEDGE.jsonl），由你用 fs_read / fs_write / fs_edit 维护；宿主只读解析该文件，不提供写接口。',
+    '- 每行一个 JSON 对象：必填 id（同科目内唯一的字符串）与 statement（高信息密度的语句）；可选 detail（工作区相对路径的详细解释文件）、panel（工作区相对路径的 .html 展示页）、tags（字符串数组）、links（同科目知识点引用数组，元素 {to, type?, label?}，to 为同科目知识点 id）、created_at、updated_at。',
+    '- 无效行、缺必填字段的行与重复 id 的行会被宿主跳过；指向不存在 id 的 links 保留并标记为 unresolved；越出工作区或无效的路径字段会被忽略。',
+    '- 可在合适的时机把高信息密度知识点写入对应科目的 KNOWLEDGE.jsonl；是否记录与何时记录由你判断。',
   ];
   const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);
   const subjectDirs = listSubjectDirs(root);
+  const knowledgeRel = knowledgeRelPath(subject);
+  let knowledgeExists = false;
+  try {
+    knowledgeExists = fs.statSync(knowledgeFilePath(root, subject)).isFile();
+  } catch {
+    knowledgeExists = false;
+  }
   lines.push(
     '',
     '工作区现状（宿主检测）：',
     `- 根文件：${missingRoot.length > 0 ? `缺少 ${missingRoot.join('、')}` : `${ROOT_FILES.join('、')} 均已存在`}`,
     `- 科目目录：${subjectDirs.length > 0 ? subjectDirs.join('、') : '暂无'}`,
+    `- 当前知识点文件：${knowledgeRel}（${knowledgeExists ? '已存在' : '不存在'}）`,
   );
   for (const name of ROOT_FILES) {
     const content = injectContent(path.join(root, name), name, maxFileChars);

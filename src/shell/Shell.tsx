@@ -6,6 +6,7 @@ import { Sidebar } from './Sidebar';
 import { FileView } from './FileView';
 import { EventView } from './EventView';
 import { ChatPage } from './ChatPage';
+import { KnowledgePage } from './KnowledgePage';
 import { SettingsModal, type AppConfig } from './SettingsModal';
 
 export type Theme = 'mocha' | 'latte';
@@ -43,10 +44,17 @@ export function Shell() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [page, setPage] = useState<'panel' | 'chat'>('panel');
+  const [page, setPage] = useState<'panel' | 'chat' | 'knowledge'>('panel');
   const [running, setRunning] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const [panelOpenRequest, setPanelOpenRequest] = useState<{ path: string; seq: number } | null>(null);
+  const [chatTask, setChatTask] = useState<{
+    seq: number;
+    subject: string | null;
+    knowledge: { id: string; statement: string };
+  } | null>(null);
   const chatControl = useRef<{ stop?: () => void }>({});
+  const taskSeq = useRef(0);
   const autoSelectSubject = useRef(true);
   const subjects = rootInfo.subjects;
   const refreshWorkspace = useCallback(() => setRefreshToken((t) => t + 1), []);
@@ -193,6 +201,32 @@ export function Shell() {
     setQueuedPrompt(message);
   };
 
+  const openKnowledgeDetail = (targetPath: string) => {
+    setEventsOpen(false);
+    setFilePath(targetPath);
+    setPage('panel');
+  };
+
+  const openKnowledgePanel = (panelPath: string) => {
+    const owner = panelPath.includes('/') ? panelPath.split('/')[0] : null;
+    autoSelectSubject.current = false;
+    setSubject(owner);
+    setFilePath(null);
+    setEventsOpen(false);
+    setPage('panel');
+    setPanelOpenRequest((prev) => ({ path: panelPath, seq: (prev?.seq ?? 0) + 1 }));
+  };
+
+  const askKnowledge = (taskSubject: string | null, knowledge: { id: string; statement: string }) => {
+    autoSelectSubject.current = false;
+    setSubject(taskSubject);
+    setFilePath(null);
+    setEventsOpen(false);
+    setPage('chat');
+    taskSeq.current += 1;
+    setChatTask({ seq: taskSeq.current, subject: taskSubject, knowledge });
+  };
+
   return (
     <div className="app-shell">
       <header className="shell-topbar">
@@ -324,6 +358,17 @@ export function Shell() {
             >
               聊天
             </button>
+            <button
+              type="button"
+              role="tab"
+              id="page-tab-knowledge"
+              aria-selected={page === 'knowledge'}
+              aria-controls="page-knowledge"
+              className={`shell-page-tab${page === 'knowledge' ? ' active' : ''}`}
+              onClick={() => setPage('knowledge')}
+            >
+              知识点
+            </button>
           </div>
           <div
             id="page-panel"
@@ -384,6 +429,7 @@ export function Shell() {
                 workspaceDir={workspaceDir}
                 subject={subject}
                 refreshToken={refreshToken}
+                openRequest={panelOpenRequest}
               />
             )}
           </div>
@@ -403,6 +449,26 @@ export function Shell() {
               onWorkspaceChanged={refreshWorkspace}
               queuedPrompt={queuedPrompt}
               onQueuedPromptConsumed={consumeQueuedPrompt}
+              chatTask={chatTask}
+            />
+          </div>
+          <div
+            id="page-knowledge"
+            role="tabpanel"
+            aria-labelledby="page-tab-knowledge"
+            className="shell-page shell-page-knowledge"
+            hidden={page !== 'knowledge'}
+          >
+            <KnowledgePage
+              base={base}
+              workspaceDir={workspaceDir}
+              subject={subject}
+              refreshToken={refreshToken}
+              active={page === 'knowledge'}
+              onOpenDetail={openKnowledgeDetail}
+              onOpenPanel={openKnowledgePanel}
+              onAskAi={askKnowledge}
+              onError={setBanner}
             />
           </div>
         </div>
@@ -431,6 +497,8 @@ export function Shell() {
             setFilePath(null);
             setEventsOpen(false);
             setSubject(null);
+            setPanelOpenRequest(null);
+            setChatTask(null);
             setPickerOpen(false);
           }}
           onClose={() => setPickerOpen(false)}

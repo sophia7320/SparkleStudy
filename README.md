@@ -1,6 +1,6 @@
 # SparkelStudy
 
-SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、事件日志、资料摄入、子代理与 git 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
+SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、知识点视图、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md`、根/各科目的 `KNOWLEDGE.jsonl` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、知识点只读解析、事件日志、资料摄入、子代理与 git 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
 
 ## 前置
 
@@ -40,7 +40,7 @@ npm run tauri dev
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）与 `node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
@@ -62,6 +62,7 @@ sidecar/
   host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git
   pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
   poc1-test.mjs … poc5-test.mjs, mvp1-test.mjs   测试脚本
+  knowledge-test.mjs, knowledge-e2e-test.mjs     知识点 sidecar 与 headless Chromium 端到端测试
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
 docs/design.md            设计与约束文档
@@ -75,3 +76,5 @@ docs/design.md            设计与约束文档
 - 面板草稿只存于 sidecar 内存，不自动保存（仅显式 `panel_save`/保存按钮落盘），sidecar 退出后草稿丢失。
 - 无 OCR：扫描版 PDF 不抽取文本；无代码沙箱执行 AI 代码（面板仅在无 same-origin、无网络权限的 iframe 中运行）。
 - 单用户、单机；git 仅本地仓库，不提供远端/推送同步；不包含多用户、家长/教师角色或系统级教学流程。
+- 知识点固定文件 `KNOWLEDGE.jsonl` 由 AI 通过 `fs_*` 维护，宿主只读解析且不提供写 RPC；`links` 仅支持同科目引用（跨科目不支持），悬空链接保留并标记为未解析；知识点视图无第三方图布局依赖（确定性力导向布局）。
+- 知识点端到端测试需要本机可用的 headless Chromium（`/usr/bin/google-chrome-stable` 或 `CHROME_BIN`）。

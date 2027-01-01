@@ -46,11 +46,13 @@ export function PanelWorkspace({
   workspaceDir,
   subject,
   refreshToken = 0,
+  openRequest = null,
 }: {
   theme: Theme;
   workspaceDir: string | null;
   subject: string | null;
   refreshToken?: number;
+  openRequest?: { path: string; seq: number } | null;
 }) {
   const [base, setBase] = useState<string | null>(null);
   const [panels, setPanels] = useState<PanelSummary[]>([]);
@@ -72,6 +74,7 @@ export function PanelWorkspace({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const initSentRef = useRef(false);
   const pendingRasterRef = useRef<Set<string>>(new Set());
+  const handledOpenRef = useRef(0);
 
   const logBridge = useCallback((line: string) => {
     const stamped = `${new Date().toISOString().slice(11, 19)} ${line}`;
@@ -161,6 +164,7 @@ export function PanelWorkspace({
     workspaceEpochRef.current += 1;
     activePathRef.current = null;
     selectedBySubjectRef.current = {};
+    handledOpenRef.current = 0;
     setActivePath(null);
     setActive(null);
     setPanels([]);
@@ -197,6 +201,16 @@ export function PanelWorkspace({
     initSentRef.current = false;
     if (target) void refreshActive();
   }, [base, workspaceDir, subject, panels, listLoaded, refreshActive]);
+
+  // Open a specific panel requested from another view (e.g. knowledge point's panel).
+  useEffect(() => {
+    if (!openRequest || openRequest.seq === handledOpenRef.current) return;
+    if (!base || !workspaceDir || !listLoaded) return;
+    handledOpenRef.current = openRequest.seq;
+    const target = panels.find((p) => p.path === openRequest.path);
+    if (target) selectPanel(target.path);
+    else setError(`面板不存在：${openRequest.path}`);
+  }, [openRequest, base, workspaceDir, listLoaded, panels, selectPanel]);
 
   const postCaptureReply = useCallback(async (params: Record<string, unknown>) => {
     const b = baseRef.current;

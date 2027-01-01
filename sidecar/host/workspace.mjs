@@ -19,6 +19,7 @@ import { GitService } from './git.mjs';
 import { PanelHost } from './panels.mjs';
 import { resolveWorkspacePath } from './paths.mjs';
 import { ResourceStore } from './resources.mjs';
+import { listKnowledge } from './knowledge.mjs';
 import { assetList, assetRead, assetUpload } from './ingest.mjs';
 import { fetchExternal } from '../external.mjs';
 
@@ -324,6 +325,12 @@ export class Host {
   releaseByOwner(owner) {
     if (!this.resources || !owner) return { released: 0 };
     return this.resources.releaseByOwner(owner);
+  }
+
+  // ---------- knowledge ----------
+  knowledgeList(args) {
+    const { root } = this.requireRoot();
+    return listKnowledge(root, args ?? {});
   }
 
   // ---------- asset tools ----------
