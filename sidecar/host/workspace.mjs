@@ -67,6 +67,7 @@ export class Host {
     this.workspaceEpoch = 0;
     this.writerEpochs = new Map();
     this.workspaceGuards = new Set();
+    this.workspaceQueue = Promise.resolve();
   }
 
   setModelVision(supported) {
@@ -276,95 +277,164 @@ export class Host {
     };
   }
 
-  async workspaceUse(args = {}) {
+  workspaceUse(args = {}) {
+    const run = this.workspaceQueue.then(
+      () => this._workspaceUse(args),
+      () => this._workspaceUse(args),
+    );
+    this.workspaceQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async _workspaceUse(args = {}) {
     const target = expandFolderPath(args.path);
     const exists = fs.existsSync(target);
     let nonEmpty = false;
     let created = false;
-    if (exists) {
-      if (!isDirectory(target)) fail('E_INVALID_ARG', 'path exists and is not a directory', { path: target });
-      nonEmpty = dirIsNonEmpty(target);
-      if (nonEmpty && args.confirm !== true) {
-        fail('E_CONFIRM_REQUIRED', 'directory is not empty; confirmation required', {
-          path: target,
-          non_empty: true,
-          is_git_repo: fs.existsSync(path.join(target, '.git')),
-        });
+    let realRoot = null;
+    let gitInfo = null;
+    let nextResources = null;
+    let hadGit = true;
+    let gitPrepared = false;
+    try {
+      if (exists) {
+        if (!isDirectory(target)) fail('E_INVALID_ARG', 'path exists and is not a directory', { path: target });
+        nonEmpty = dirIsNonEmpty(target);
+        if (nonEmpty && args.confirm !== true) {
+          fail('E_CONFIRM_REQUIRED', 'directory is not empty; confirmation required', {
+            path: target,
+            non_empty: true,
+            is_git_repo: fs.existsSync(path.join(target, '.git')),
+          });
+        }
+      } else {
+        fs.mkdirSync(target, { recursive: true });
+        created = true;
       }
-    } else {
-      fs.mkdirSync(target, { recursive: true });
-      created = true;
-    }
-    const realRoot = fs.realpathSync(target);
-    // Reject symlinked reserved entries before aborting runs or switching roots.
-    assertInternalPath(realRoot, path.join(realRoot, '.sparkel'), {
-      allowMissing: true,
-      expect: 'dir',
-    });
-    const preIgnore = assertInternalPath(realRoot, path.join(realRoot, '.gitignore'), {
-      allowMissing: true,
-    });
-    if (preIgnore.exists && !preIgnore.stat.isFile()) {
-      fail('E_PATH_OUTSIDE', '.gitignore must be a regular file', { path: '.gitignore' });
-    }
-    let preGit = null;
-    try {
-      preGit = fs.lstatSync(path.join(realRoot, '.git'));
+      realRoot = fs.realpathSync(target);
+      // Reject symlinked reserved entries before preparing git or switching roots.
+      assertInternalPath(realRoot, path.join(realRoot, '.sparkel'), {
+        allowMissing: true,
+        expect: 'dir',
+      });
+      const preIgnore = assertInternalPath(realRoot, path.join(realRoot, '.gitignore'), {
+        allowMissing: true,
+      });
+      if (preIgnore.exists && !preIgnore.stat.isFile()) {
+        fail('E_PATH_OUTSIDE', '.gitignore must be a regular file', { path: '.gitignore' });
+      }
+      let preGit = null;
+      try {
+        preGit = fs.lstatSync(path.join(realRoot, '.git'));
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+      if (preGit?.isSymbolicLink()) {
+        fail('E_PATH_OUTSIDE', 'workspace .git must not be a symbolic link', { path: '.git' });
+      }
+      hadGit = Boolean(preGit);
+      // Prepare git on the target without touching active state.
+      const nextGit = new GitService();
+      gitPrepared = true;
+      gitInfo = await nextGit.initRepo(realRoot);
+      // Abort active runs/subagents/approvals before touching active state.
+      for (const guard of [...this.workspaceGuards]) {
+        await guard({ path: realRoot });
+      }
+      nextResources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
+      const cleanup = nextResources.initCleanup();
+      const prev = {
+        root: this.root,
+        resources: this.resources,
+        git: this.git,
+        epoch: this.workspaceEpoch,
+      };
+      // Switch in one synchronous turn with the config persist; roll back both on persist failure.
+      this.workspaceEpoch += 1;
+      this.root = realRoot;
+      this.git = nextGit;
+      this.resources = nextResources;
+      try {
+        this.config.setWorkspaceDir(realRoot);
+      } catch (e) {
+        this.root = prev.root;
+        this.resources = prev.resources;
+        this.git = prev.git;
+        this.workspaceEpoch = prev.epoch;
+        throw e;
+      }
+      nextResources = null;
+      try {
+        prev.resources?.shutdown();
+      } catch {
+        // old store cleanup is best-effort after the switch committed
+      }
+      try {
+        this.bashRunner.shutdown();
+      } catch {
+        // best-effort
+      }
+      try {
+        this.panels.reset();
+      } catch {
+        // best-effort
+      }
+      return {
+        workspace_dir: realRoot,
+        created,
+        non_empty: nonEmpty,
+        git: { reused: gitInfo.reused, initialized: gitInfo.initialized },
+        gitignore: { created: gitInfo.gitignore_created },
+        cleanup,
+      };
     } catch (e) {
-      if (e.code !== 'ENOENT') throw e;
-    }
-    if (preGit?.isSymbolicLink()) {
-      fail('E_PATH_OUTSIDE', 'workspace .git must not be a symbolic link', { path: '.git' });
-    }
-    // Initialize git in the target first; active state stays on the old workspace until every step succeeds.
-    const nextGit = new GitService();
-    const gitInfo = await nextGit.initRepo(realRoot);
-    const nextResources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
-    let cleanup;
-    try {
-      cleanup = nextResources.initCleanup();
-      this.config.setWorkspaceDir(realRoot);
-    } catch (e) {
-      nextResources.shutdown();
+      nextResources?.shutdown();
+      if (realRoot) {
+        if (gitInfo?.gitignore_created) {
+          try {
+            fs.unlinkSync(path.join(realRoot, '.gitignore'));
+          } catch {
+            // best-effort rollback
+          }
+        }
+        if (
+          gitInfo?.initialized ||
+          (gitPrepared && !hadGit && fs.existsSync(path.join(realRoot, '.git')))
+        ) {
+          try {
+            fs.rmSync(path.join(realRoot, '.git'), { recursive: true, force: true });
+          } catch {
+            // best-effort rollback
+          }
+        }
+      }
+      if (created) {
+        try {
+          fs.rmSync(realRoot ?? target, { recursive: true, force: true });
+        } catch {
+          // best-effort rollback
+        }
+      }
       throw e;
     }
-    for (const guard of [...this.workspaceGuards]) {
-      try {
-        await guard({ path: realRoot });
-      } catch {
-        // aborting active runs is best-effort; epoch checks still reject stale writes
-      }
-    }
-    this.workspaceEpoch += 1;
-    this.resources?.shutdown();
-    this.bashRunner.shutdown();
-    this.panels.reset();
-    this.root = realRoot;
-    this.git = nextGit;
-    this.resources = nextResources;
-    return {
-      workspace_dir: realRoot,
-      created,
-      non_empty: nonEmpty,
-      git: { reused: gitInfo.reused, initialized: gitInfo.initialized },
-      gitignore: { created: gitInfo.gitignore_created },
-      cleanup,
-    };
   }
 
   // ---------- fs tools ----------
   fsRead(args) {
     return fsRead(this, args);
   }
-  async fsWrite(args) {
+  async fsWrite(args, options) {
     this.checkWriterEpoch(args?.writer);
-    const result = await fsWrite(this, args);
+    const result = await fsWrite(this, args, options);
     this.recordFsChange(args, result);
     return result;
   }
-  async fsEdit(args) {
+  async fsEdit(args, options) {
     this.checkWriterEpoch(args?.writer);
-    const result = await fsEdit(this, args);
+    const result = await fsEdit(this, args, options);
     this.recordFsChange(args, result, result.applied);
     return result;
   }
@@ -397,9 +467,9 @@ export class Host {
   userRead(args) {
     return userRead(this, args);
   }
-  async fsDelete(args) {
+  async fsDelete(args, options) {
     this.checkWriterEpoch(args?.writer);
-    const result = await fsDelete(this, args);
+    const result = await fsDelete(this, args, options);
     const { root } = this.requireRoot();
     const { rel } = resolveWorkspacePath(root, args.path);
     const writer = typeof args.writer === 'string' && args.writer ? args.writer : null;
@@ -413,7 +483,7 @@ export class Host {
   }
 
   // ---------- resource tools ----------
-  async resLock(args = {}) {
+  async resLock(args = {}, options = {}) {
     const { root, store } = this.requireRoot();
     const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
     this.checkWriterEpoch(writer);
@@ -421,6 +491,7 @@ export class Host {
     const lease = await store.acquire(rel, {
       writer,
       waitMs: args.wait_ms,
+      signal: options?.signal,
     });
     return { lease_id: lease.lease_id, expires_at: lease.expires_at };
   }
@@ -511,9 +582,9 @@ export class Host {
     this.checkWriterEpoch(args?.writer);
     return this.panels.edit(args ?? {});
   }
-  panelSave(args) {
+  panelSave(args, options) {
     this.checkWriterEpoch(args?.writer);
-    return this.panels.save(args ?? {});
+    return this.panels.save(args ?? {}, options);
   }
   panelReload(args) {
     return this.panels.reload(args ?? {});

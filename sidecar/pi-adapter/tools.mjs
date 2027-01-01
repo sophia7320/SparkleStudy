@@ -92,7 +92,7 @@ function makeHostTool(
             abortSignal: context?.abortSignal,
           });
         }
-        const result = await host[method](payload);
+        const result = await host[method](payload, { signal: context?.abortSignal });
         return okResult(result ?? {});
       } catch (err) {
         if (context?.abortSignal?.aborted) throw err;
