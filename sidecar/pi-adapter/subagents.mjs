@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { configure, defineTask, defineTool, LiveDoc, UsageDoc } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { DEFAULT_THINKING_LEVEL } from '../host/config.mjs';
 import { AppError, fail, toErrorPayload } from '../host/errors.mjs';
 
 const DEFAULT_MAX_CONCURRENT = 4;
@@ -387,6 +388,7 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
     };
     entries.set(subagent_id, entry);
 
+    const thinkingLevel = host?.config?.load?.().thinking_level ?? DEFAULT_THINKING_LEVEL;
     let created;
     try {
       created = await api.commit(async (tx) => {
@@ -402,6 +404,7 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
         const child = await tx.createConversation({ ownership: { kind: 'task', taskId: anchorId } });
         await configure(tx, child.id, {
           maxTurns: maxSteps,
+          thinkingLevel,
           ...(modelRef ? { model: modelRef } : {}),
         });
         return { anchorId, childId: child.id };

@@ -74,7 +74,14 @@ export function installChatFauxScript(faux) {
       .filter((message) => message.role === 'system')
       .map((message) => getSystemMessageText(message));
     const systemText = systemTexts.join('\n');
-    trace({ userText, systemText, systemTexts, roles: messages.map((message) => message.role), resultCount: results.length });
+    trace({
+      userText,
+      systemText,
+      systemTexts,
+      roles: messages.map((message) => message.role),
+      resultCount: results.length,
+      reasoning: options?.reasoning ?? null,
+    });
 
     if (userText.startsWith('RISK_DELETE:')) {
       const target = userText.slice('RISK_DELETE:'.length).trim();
@@ -118,6 +125,13 @@ export function installChatFauxScript(faux) {
         return toolUse(fauxToolCall('bash', { command: 'sleep 31.737 & wait' }));
       }
       return stop('BASH_CANCEL_FINISHED');
+    }
+
+    if (userText.startsWith('THINK_SUBAGENT')) {
+      if (results.length === 0) {
+        return toolUse(fauxToolCall('task', { prompt: 'THINK_CHILD', name: 'think-child' }));
+      }
+      return stop(`THINK_SUBAGENT_RESULT:${results[0]?.text ?? ''}`);
     }
 
     if (userText.startsWith('MVP1_EVENT_TOOLS')) {

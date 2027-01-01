@@ -236,6 +236,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   function agentChange() {
     return {
       model: { provider: modelRef.provider, modelId: modelRef.modelId },
+      thinkingLevel: host.config.load().thinking_level,
       extensions: [chatExtension],
       tools,
       maxTurns: 50,
@@ -244,8 +245,16 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   const root = await harness.root(BACKGROUND_CONTEXT, { agent: agentChange() });
   const rootAgent = await root.agent(BACKGROUND_CONTEXT);
-  if (rootAgent.model?.provider !== modelRef.provider || rootAgent.model?.modelId !== modelRef.modelId) {
-    await root.configure({ model: { provider: modelRef.provider, modelId: modelRef.modelId } }, BACKGROUND_CONTEXT);
+  const rootThinkingLevel = host.config.load().thinking_level;
+  if (
+    rootAgent.model?.provider !== modelRef.provider ||
+    rootAgent.model?.modelId !== modelRef.modelId ||
+    rootAgent.thinkingLevel !== rootThinkingLevel
+  ) {
+    await root.configure(
+      { model: { provider: modelRef.provider, modelId: modelRef.modelId }, thinkingLevel: rootThinkingLevel },
+      BACKGROUND_CONTEXT,
+    );
   }
 
   if (!metaExisted) {
@@ -475,8 +484,9 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
     let setup;
     try {
+      const config = host.config.load();
       setup = await resolveChatSetup({
-        config: host.config.load(),
+        config,
         secrets: host.secrets,
         env: process.env,
       });
@@ -489,7 +499,11 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
       const instructions = host.buildSystemPrompt(st.subject, st.id);
       await st.handle.configure(
-        { model: { provider: setup.provider, modelId: setup.modelId }, instructions },
+        {
+          model: { provider: setup.provider, modelId: setup.modelId },
+          thinkingLevel: config.thinking_level,
+          instructions,
+        },
         BACKGROUND_CONTEXT,
       );
     } catch (e) {

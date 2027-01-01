@@ -15,6 +15,8 @@ const PROMPT_MAX_FILE_CHARS_MIN = 1000;
 const PROMPT_MAX_FILE_CHARS_MAX = 200000;
 const EVENTS_MAX_BYTES_MIN = 1;
 const EVENTS_MAX_BYTES_MAX = 1_000_000_000;
+export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+export const DEFAULT_THINKING_LEVEL = 'medium';
 
 function validPromptMaxFileChars(value) {
   return (
@@ -43,6 +45,10 @@ function validBashTimeoutMs(value) {
   );
 }
 
+function validThinkingLevel(value) {
+  return typeof value === 'string' && THINKING_LEVELS.includes(value);
+}
+
 export function appDataDir(env = process.env) {
   if (env.SPARKEL_APPDATA) return path.resolve(env.SPARKEL_APPDATA);
   return path.join(os.homedir(), '.local', 'share', 'com.sparkelstudy.app');
@@ -57,6 +63,7 @@ export function defaultConfig() {
     workspace_dir: null,
     theme: 'mocha',
     font_size: 16,
+    thinking_level: DEFAULT_THINKING_LEVEL,
     confirm_high_risk: true,
     prompt_max_file_chars: DEFAULT_PROMPT_MAX_FILE_CHARS,
     events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
@@ -127,6 +134,9 @@ export class ConfigStore {
       this.data.font_size >= 12 &&
       this.data.font_size <= 22;
     if (!fontOk) this.data.font_size = base.font_size;
+    if (!validThinkingLevel(this.data.thinking_level)) {
+      this.data.thinking_level = base.thinking_level;
+    }
     if (!validPromptMaxFileChars(this.data.prompt_max_file_chars)) {
       this.data.prompt_max_file_chars = base.prompt_max_file_chars;
     }
@@ -198,6 +208,12 @@ export class ConfigStore {
         fail('E_INVALID_ARG', 'font_size must be a number between 12 and 22');
       }
       next.font_size = size;
+    }
+    if (patch.thinking_level !== undefined) {
+      if (!validThinkingLevel(patch.thinking_level)) {
+        fail('E_INVALID_ARG', `thinking_level must be one of ${THINKING_LEVELS.join(', ')}`);
+      }
+      next.thinking_level = patch.thinking_level;
     }
     if (patch.confirm_high_risk !== undefined) {
       if (typeof patch.confirm_high_risk !== 'boolean') {

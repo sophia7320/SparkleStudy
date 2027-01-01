@@ -8,8 +8,21 @@ export interface AppConfig {
   workspace_dir: string | null;
   theme?: 'mocha' | 'latte';
   font_size?: number;
+  thinking_level?: ThinkingLevel;
   external_allowlist?: string[];
 }
+
+const THINKING_LEVELS = [
+  { value: 'off', label: '关' },
+  { value: 'minimal', label: '最低' },
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+  { value: 'xhigh', label: '超高' },
+  { value: 'max', label: '最高' },
+] as const;
+
+type ThinkingLevel = (typeof THINKING_LEVELS)[number]['value'];
 
 interface ProviderInfo {
   id: string;
@@ -38,6 +51,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
     config?.provider ? (config.providers?.[config.provider]?.base_url ?? '') : '',
   );
   const [fontSize, setFontSize] = useState(String(config?.font_size ?? 16));
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(config?.thinking_level ?? 'medium');
   const [allowlist, setAllowlist] = useState<string[]>(config?.external_allowlist ?? []);
   const [newHost, setNewHost] = useState('');
   const [loading, setLoading] = useState(true);
@@ -127,6 +141,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
         model,
         providers: { [provider]: { base_url: baseUrl.trim() || null } },
         font_size: size,
+        thinking_level: thinkingLevel,
         external_allowlist: allowlist,
       });
       setApiKey('');
@@ -229,6 +244,27 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
               onChange={(ev) => setFontSize(ev.target.value)}
               disabled={saving}
             />
+
+            <label className="ws-label" htmlFor="settings-thinking-level">
+              思考等级
+            </label>
+            <select
+              id="settings-thinking-level"
+              className="settings-input"
+              value={thinkingLevel}
+              onChange={(ev) => setThinkingLevel(ev.target.value as ThinkingLevel)}
+              disabled={saving}
+            >
+              {THINKING_LEVELS.map((level) => (
+                <option key={level.value} value={level.value}>
+                  {level.label}（{level.value}）
+                </option>
+              ))}
+            </select>
+            <p className="ws-hint">
+              当前：{THINKING_LEVELS.find((level) => level.value === thinkingLevel)?.label ?? thinkingLevel}（
+              {thinkingLevel}）——控制模型思考深度，保存后从下一次聊天运行起生效；模型不支持该等级时由模型层自动降级或忽略。
+            </p>
 
             <label className="ws-label" htmlFor="settings-allow-host">
               外部资源白名单（主机名或 *.example.com；面板外部请求仅允许白名单主机）
