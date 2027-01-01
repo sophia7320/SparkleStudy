@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppError, fail } from './errors.mjs';
-import { resolveWorkspacePath } from './paths.mjs';
+import { assertInternalPath, resolveWorkspacePath, writeInternalFile } from './paths.mjs';
 
 // `**/` is required: a slash in `.sparkel/meta/` anchors it to the root and misses subject dirs.
 // Gitignore has no brace alternation, so the set is spelled out.
@@ -70,7 +70,21 @@ export class GitService {
   /** Initialize/reuse repo + default .gitignore, then make `root` the active repo. */
   initRepo(root) {
     return this.enqueue(async () => {
-      const existing = fs.existsSync(path.join(root, '.git'));
+      const gitDir = path.join(root, '.git');
+      try {
+        const st = fs.lstatSync(gitDir);
+        if (st.isSymbolicLink()) {
+          fail('E_PATH_OUTSIDE', 'workspace .git must not be a symbolic link', { path: '.git' });
+        }
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+      const ignorePath = path.join(root, '.gitignore');
+      const ignoreInfo = assertInternalPath(root, ignorePath, { allowMissing: true });
+      if (ignoreInfo.exists && !ignoreInfo.stat.isFile()) {
+        fail('E_PATH_OUTSIDE', '.gitignore must be a regular file', { path: '.gitignore' });
+      }
+      const existing = fs.existsSync(gitDir);
       let reused = false;
       let initialized = false;
       if (existing) {
@@ -80,10 +94,9 @@ export class GitService {
         if (!res.ok) gitFail(res, 'init');
         initialized = true;
       }
-      const ignorePath = path.join(root, '.gitignore');
       let gitignoreCreated = false;
-      if (!fs.existsSync(ignorePath)) {
-        fs.writeFileSync(ignorePath, DEFAULT_GITIGNORE, 'utf8');
+      if (!ignoreInfo.exists) {
+        writeInternalFile(root, ignorePath, DEFAULT_GITIGNORE);
         gitignoreCreated = true;
       }
       this.root = root;
@@ -97,11 +110,27 @@ export class GitService {
 
   _requireRepo() {
     if (!this.root) fail('E_INVALID_ARG', 'workspace_dir is not configured');
-    if (!fs.existsSync(path.join(this.root, '.git'))) {
+    const gitDir = path.join(this.root, '.git');
+    let gitStat = null;
+    try {
+      gitStat = fs.lstatSync(gitDir);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+    if (gitStat?.isSymbolicLink()) {
+      fail('E_PATH_OUTSIDE', 'workspace .git must not be a symbolic link', { path: '.git' });
+    }
+    if (!gitStat) {
       fail('E_GIT', 'workspace is not a git repository', {
         action: 'repo-check',
         stderr: 'not a git repository',
       });
+    }
+    const ignoreInfo = assertInternalPath(this.root, path.join(this.root, '.gitignore'), {
+      allowMissing: true,
+    });
+    if (ignoreInfo.exists && !ignoreInfo.stat.isFile()) {
+      fail('E_PATH_OUTSIDE', '.gitignore must be a regular file', { path: '.gitignore' });
     }
     return this.root;
   }
@@ -120,8 +149,9 @@ export class GitService {
     return paths.map((p) => resolveWorkspacePath(root, p).rel);
   }
 
-  status() {
+  status(guard = null) {
     return this.enqueue(async () => {
+      guard?.();
       const stdout = await this._run(
         ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'],
         'status',
@@ -148,8 +178,9 @@ export class GitService {
     });
   }
 
-  diff({ paths, commit } = {}) {
+  diff({ paths, commit, guard } = {}) {
     return this.enqueue(async () => {
+      guard?.();
       const root = this._requireRepo();
       const rels = this._resolvePaths(root, paths);
       let args;
@@ -170,8 +201,9 @@ export class GitService {
     });
   }
 
-  log({ limit, path: filePath } = {}) {
+  log({ limit, path: filePath, guard } = {}) {
     return this.enqueue(async () => {
+      guard?.();
       const root = this._requireRepo();
       const n = limit === undefined || limit === null ? 20 : limit;
       if (!Number.isInteger(n) || n < 1 || n > 500) {
@@ -198,8 +230,9 @@ export class GitService {
     });
   }
 
-  commit({ message, paths } = {}) {
+  commit({ message, paths, guard } = {}) {
     return this.enqueue(async () => {
+      guard?.();
       const root = this._requireRepo();
       if (typeof message !== 'string' || message.trim().length === 0) {
         fail('E_INVALID_ARG', 'message must be a non-empty string');

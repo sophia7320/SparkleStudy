@@ -3,12 +3,13 @@ import path from 'node:path';
 import { createModels } from '@earendil-works/pi-ai';
 import {
   Harness,
+  LiveDoc,
   createRegistry,
   defineExtension,
 } from '@earendil-works/pi-durable';
 import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/node';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { fail } from '../host/errors.mjs';
+import { AppError, fail } from '../host/errors.mjs';
 import { resolveSubject } from '../host/events.mjs';
 import { resolveChatSetup } from './chat-provider.mjs';
 import { EventNormalizer, messageBlocks } from './poc-session.mjs';
@@ -306,6 +307,9 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   const states = new Map();
   const attaches = new Map();
+  const stateKey = (id) => String(id);
+  const getState = (id) =>
+    id === undefined || id === null ? undefined : states.get(stateKey(id));
   const rawApprovalTimeout = Number(process.env.SPARKEL_APPROVAL_TIMEOUT_MS);
   const approvals = createApprovalGate({
     timeoutMs:
@@ -313,9 +317,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
         ? rawApprovalTimeout
         : DEFAULT_APPROVAL_TIMEOUT_MS,
     onEvent: (event) => {
-      const st = event.conversation_id !== undefined && event.conversation_id !== null
-        ? states.get(event.conversation_id)
-        : undefined;
+      const st = getState(event.conversation_id);
       onEvent?.({
         ...event,
         ...(st?.subject ? { subject: st.subject } : {}),
@@ -338,7 +340,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     limits: host.config?.load?.().limits ?? {},
     onEvent: subagentEvents,
   });
-  const getRunWriter = (conversationId) => states.get(String(conversationId))?.currentRunId ?? null;
+  const getRunWriter = (conversationId) => getState(conversationId)?.currentRunId ?? null;
   const tools = createWorkspaceTools(host, {
     subagents,
     model: () => currentModel,
@@ -433,6 +435,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       ...(st.subject ? { subject: st.subject } : {}),
     };
     if (event.type === 'run.started') {
+      st.busy = true;
       st.currentRunId = event.run_id;
       host.bindWriterEpoch?.(event.run_id, st.pendingEpoch ?? host.workspaceEpoch);
       st.pendingEpoch = null;
@@ -447,7 +450,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       }
       const waiter = st.startWaiter;
       st.startWaiter = null;
-      if (waiter) waiter(base);
+      if (waiter) waiter.resolve(base);
       return;
     }
     if (event.type === 'message.completed' && event.role === 'user') {
@@ -484,7 +487,11 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       st.busy = false;
       const waiter = st.startWaiter;
       st.startWaiter = null;
-      if (waiter) waiter(base);
+      if (waiter) {
+        waiter.reject(
+          new AppError('E_CONFLICT', 'chat run ended before the new run started', { run_id: runId }),
+        );
+      }
       if ((event.status ?? 'completed') === 'completed') {
         void maybeAutoName(st).catch(() => {});
       }
@@ -495,9 +502,10 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   async function attachState(subject, record) {
     const id = record.conversation_id;
-    const existing = states.get(id);
+    const existing = getState(id);
     if (existing) return existing;
-    const pending = attaches.get(id);
+    const key = stateKey(id);
+    const pending = attaches.get(key);
     if (pending) return pending;
     const task = (async () => {
       const handle = await harness.conversation(id, BACKGROUND_CONTEXT);
@@ -537,7 +545,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       st.watch = watch;
       st.latestView = watch.value;
       watches.add(watch);
-      states.set(st.id, st);
+      states.set(stateKey(st.id), st);
       normalizer.attach(watch.value);
       watch.start(async (call) => {
         if (call.kind === 'value') {
@@ -547,17 +555,17 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       });
       return st;
     })();
-    attaches.set(id, task);
+    attaches.set(key, task);
     try {
       return await task;
     } finally {
-      if (attaches.get(id) === task) attaches.delete(id);
+      if (attaches.get(key) === task) attaches.delete(key);
     }
   }
 
   subagents.attach(harness, modelRef, {
-    rootConversationId: null,
-    currentRunId: () => null,
+    rootConversationId: root.id,
+    currentRunId: () => getRunWriter(root.id),
     resolveRunId: getRunWriter,
   });
   harness.resume();
@@ -626,14 +634,24 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     return { st, found };
   }
 
-  function listView(subject, bucket) {
-    return {
-      subject: subject ?? null,
-      active_conversation_id: bucket.active_conversation_id,
-      sessions: bucket.conversations.map((c) => {
+  async function liveRunIdFor(conversationId) {
+    try {
+      const live = await harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT);
+      if (live?.run?.taskId !== undefined) return `run-${live.run.taskId}`;
+    } catch {
+      // missing/unavailable durable view means no active run
+    }
+    return null;
+  }
+
+  async function listView(subject, bucket) {
+    const sessions = await Promise.all(
+      bucket.conversations.map(async (c) => {
         const knowledge = publicKnowledge(c.knowledge);
-        const state = states.get(c.conversation_id);
-        const activeRunId = state?.busy && state.currentRunId ? state.currentRunId : null;
+        const state = getState(c.conversation_id);
+        const activeRunId = state
+          ? state.currentRunId ?? null
+          : await liveRunIdFor(c.conversation_id);
         return {
           conversation_id: c.conversation_id,
           title: c.title,
@@ -644,6 +662,11 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
           ...(activeRunId ? { active_run_id: activeRunId } : {}),
         };
       }),
+    );
+    return {
+      subject: subject ?? null,
+      active_conversation_id: bucket.active_conversation_id,
+      sessions,
     };
   }
 
@@ -651,7 +674,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     const message = typeof args.message === 'string' ? args.message.trim() : '';
     if (!message) fail('E_INVALID_ARG', 'message must be a non-empty string');
     const { st, found } = await resolveState(args);
-    if (st.busy) {
+    if (st.busy || st.currentRunId) {
       fail('E_CONFLICT', 'a chat run is already in progress', {
         run_id: st.currentRunId,
         conversation_id: st.id,
@@ -690,8 +713,8 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       throw e;
     }
 
-    const started = new Promise((resolve) => {
-      st.startWaiter = resolve;
+    const started = new Promise((resolve, reject) => {
+      st.startWaiter = { resolve, reject };
     });
     try {
       await st.handle.submit({ type: 'input', content: message }, BACKGROUND_CONTEXT);
@@ -810,7 +833,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       conversation_id: st.id,
       subject: st.subject ?? null,
       messages,
-      active_run: st.busy && st.currentRunId ? { run_id: st.currentRunId } : null,
+      active_run: st.currentRunId ? { run_id: st.currentRunId } : null,
     };
   };
 
@@ -845,7 +868,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   const sessionsDelete = async (args = {}) => {
     const found = findRecord(args.conversation_id);
     if (!found) fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id ?? null });
-    const st = states.get(found.record.conversation_id);
+    const st = getState(found.record.conversation_id);
     if (st) {
       approvals.cancelForConversation(st.id, 'session_deleted');
       await subagents.cancelAll({ release: true, conversation_id: st.id }).catch(() => {});
@@ -862,7 +885,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
           // watch stop is best-effort
         }
       }
-      states.delete(st.id);
+      states.delete(stateKey(st.id));
     }
     host.clearConversationRefs?.(found.record.conversation_id);
     found.bucket.conversations.splice(found.index, 1);

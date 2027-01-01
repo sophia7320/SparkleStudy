@@ -77,6 +77,14 @@ function startSidecar(extraEnv = {}) {
             });
             children.delete(child);
           },
+          async kill() {
+            if (child.exitCode !== null) return;
+            await new Promise((res) => {
+              child.once('exit', res);
+              child.kill('SIGKILL');
+            });
+            children.delete(child);
+          },
         });
       }
     });
@@ -268,6 +276,7 @@ async function main() {
   fs.mkdirSync(wsA, { recursive: true });
   fs.mkdirSync(wsB, { recursive: true });
   let sidecar = null;
+  let sidecarR = null;
   let sse = null;
   let pocSse = null;
 
@@ -372,9 +381,14 @@ async function main() {
     const lockB = await A.ok('res_lock', { path: 'lease-owner-b.md', writer: 'wB' });
     const renewWrong = await A.err('res_renew', { lease_id: lockA.lease_id, writer: 'wB' });
     const releaseWrong = await A.err('res_release', { lease_id: lockA.lease_id, writer: 'wB' });
+    const renewMissing = await A.err('res_renew', { lease_id: lockA.lease_id });
+    const releaseMissing = await A.err('res_release', { lease_id: lockA.lease_id });
+    const statusMissing = await A.err('res_status', {});
     const renewOk = await A.ok('res_renew', { lease_id: lockA.lease_id, writer: 'wA' });
     const statusOwn = await A.ok('res_status', { writer: 'wA' });
-    const statusAll = await A.ok('res_status', {});
+    const statusOther = await A.ok('res_status', { writer: 'wOther' });
+    const statusPath = await A.ok('res_status', { path: 'lease-owner-a.md', writer: 'wOther' });
+    const statusPathText = JSON.stringify(statusPath);
     check(
       'sf07-rpc-owner-checks-and-status-filter',
       renewWrong.code === 'E_CONFLICT' &&
@@ -382,12 +396,22 @@ async function main() {
         typeof renewOk.expires_at === 'number' &&
         statusOwn.leases?.length === 1 &&
         statusOwn.leases[0].lease_id === lockA.lease_id &&
-        statusAll.leases?.length === 2 &&
-        statusAll.leases.some((l) => l.lease_id === lockB.lease_id),
-      `renew=${renewWrong.code} release=${releaseWrong.code} own=${statusOwn.leases?.length} all=${statusAll.leases?.length}`,
+        statusOther.leases?.length === 0 &&
+        statusPath.writing?.writer === 'wA' &&
+        !statusPathText.includes(lockA.lease_id) &&
+        !statusPathText.includes(lockB.lease_id),
+      `renew=${renewWrong.code} release=${releaseWrong.code} own=${statusOwn.leases?.length} other=${statusOther.leases?.length} pathWriting=${statusPath.writing?.writer}`,
+    );
+    check(
+      'n7-direct-rpc-lease-writer-required',
+      renewMissing.code === 'E_INVALID_ARG' &&
+        releaseMissing.code === 'E_INVALID_ARG' &&
+        statusMissing.code === 'E_INVALID_ARG' &&
+        lockA.lease_id !== lockB.lease_id,
+      `renew=${renewMissing.code} release=${releaseMissing.code} status=${statusMissing.code}`,
     );
     await A.ok('res_release', { lease_id: lockA.lease_id, writer: 'wA' });
-    await A.ok('res_release', { lease_id: lockB.lease_id });
+    await A.ok('res_release', { lease_id: lockB.lease_id, writer: 'wB' });
 
     // ---------- B-F13: default waitMs reads config limits.lease_wait_ms ----------
     await A.ok('config.update', { limits: { lease_wait_ms: 250 } });
@@ -396,7 +420,7 @@ async function main() {
     const waitStart = Date.now();
     const waitErr = await A.err('res_lock', { path: 'wait-config.md', writer: 'waiter' });
     const waitElapsed = Date.now() - waitStart;
-    await A.ok('res_release', { lease_id: waitHolder.lease_id });
+    await A.ok('res_release', { lease_id: waitHolder.lease_id, writer: 'holder' });
     check(
       'bf13-lease-wait-ms-from-config',
       waitErr.code === 'E_LOCK_TIMEOUT' && waitElapsed >= 150 && waitElapsed < 1500,
@@ -433,6 +457,22 @@ async function main() {
       'bf12-new-run-writes-new-workspace',
       fs.existsSync(path.join(wsB, 'AGENTS.md')) && !fs.existsSync(path.join(wsA, 'AGENTS.md')),
       `wsB=${fs.existsSync(path.join(wsB, 'AGENTS.md'))} wsA=${fs.existsSync(path.join(wsA, 'AGENTS.md'))}`,
+    );
+    const rootEventsFile = path.join(wsB, '.sparkel', 'events.jsonl');
+    const rootEditEvents = fs.existsSync(rootEventsFile)
+      ? fs
+          .readFileSync(rootEventsFile, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+          .filter((e) => e.kind === 'system.root_file_edit' || e.kind === 'system.preference_edit')
+      : [];
+    check(
+      'n6-root-run-writer-matches-run-id',
+      rootEditEvents.length >= 2 &&
+        rootEditEvents.every((e) => e.payload?.writer === newRootRun.run_id),
+      `events=${rootEditEvents.length} writers=${rootEditEvents.map((e) => e.payload?.writer).join(',')} run=${newRootRun.run_id}`,
     );
 
     // ---------- S-F05: POC fs_delete goes through the approval gate ----------
@@ -509,7 +549,7 @@ async function main() {
       6000,
     );
     const stealText = eventText(pocSse.events.slice(stealMark));
-    await A.ok('res_release', { lease_id: foreignLease.lease_id });
+    await A.ok('res_release', { lease_id: foreignLease.lease_id, writer: 'other-writer' });
     check(
       'sf07-task-grants-parent-owner-check',
       stealEnded?.status === 'completed' &&
@@ -518,10 +558,79 @@ async function main() {
         !pocSse.events.slice(stealMark).some((e) => e.type === 'subagent.status'),
       `status=${stealEnded?.status ?? 'none'} text=${stealText.slice(0, 160)}`,
     );
+
+    // ---------- N2: SIGKILL during chat run -> restored run busy, no concurrent run ----------
+    {
+      const restartRoot = path.join(rootDir, 'restart');
+      const restartWs = path.join(restartRoot, 'ws');
+      fs.mkdirSync(restartWs, { recursive: true });
+      const restartEnv = {
+        SPARKEL_APPDATA: path.join(restartRoot, 'appdata'),
+        POC_PROVIDER: 'mock',
+        POC_MODEL: 'faux-1',
+        POC_MOCK_TPS: '3000',
+        POC_DATA_DIR: path.join(restartRoot, 'poc-data'),
+        SPARKEL_APPROVAL_TIMEOUT_MS: '6000',
+      };
+      sidecarR = await startSidecar(restartEnv);
+      const R1 = client(sidecarR.port, sidecarR.token);
+      await R1.ok('config.update', { provider: 'faux', model: 'faux-1' });
+      await R1.ok('workspace.use', { path: restartWs, confirm: true });
+      const rList1 = await R1.ok('chat.sessions.list', { subject: 'math' });
+      const rCid = String(rList1.active_conversation_id);
+      const held = await R1.ok('chat.run', {
+        message: 'MVP1_HOLD:2500',
+        subject: 'math',
+        conversation_id: rCid,
+      });
+      await sleep(80);
+      await sidecarR.kill();
+      sidecarR = null;
+
+      sidecarR = await startSidecar(restartEnv);
+      const R2 = client(sidecarR.port, sidecarR.token);
+      const listAfter = await R2.ok('chat.sessions.list', { subject: 'math' });
+      const sessionAfter = listAfter.sessions.find((s) => String(s.conversation_id) === rCid);
+      const listActive = sessionAfter?.active_run_id ?? null;
+      const histAfter = await R2.ok('chat.history', { subject: 'math', conversation_id: rCid });
+      const histActive = histAfter.active_run?.run_id ?? null;
+      const secondRun = await R2.err('chat.run', {
+        message: 'MVP1_HOLD:100',
+        subject: 'math',
+        conversation_id: rCid,
+      });
+      const ended = await waitFor(async () => {
+        const hist = await R2.ok('chat.history', { subject: 'math', conversation_id: rCid });
+        return hist.active_run === null ? hist : null;
+      }, 12000);
+      const afterRun = await R2.ok('chat.run', {
+        message: 'MVP1_HOLD:50',
+        subject: 'math',
+        conversation_id: rCid,
+      });
+      const afterEnded = await waitFor(async () => {
+        const hist = await R2.ok('chat.history', { subject: 'math', conversation_id: rCid });
+        return hist.active_run === null ? hist : null;
+      }, 8000);
+      check(
+        'n2-recovered-run-busy-and-single-flight',
+        Boolean(held.run_id) &&
+          Boolean(listActive) &&
+          histActive === listActive &&
+          secondRun.code === 'E_CONFLICT' &&
+          Boolean(ended) &&
+          Boolean(afterRun.run_id) &&
+          Boolean(afterEnded),
+        `run=${held.run_id} listActive=${listActive} histActive=${histActive} second=${secondRun.code} ended=${Boolean(ended)} after=${afterRun.run_id ?? 'none'} afterEnded=${Boolean(afterEnded)}`,
+      );
+      await sidecarR.stop();
+      sidecarR = null;
+    }
   } finally {
     sse?.close();
     pocSse?.close();
     if (sidecar) await sidecar.stop().catch(() => {});
+    if (sidecarR) await sidecarR.stop().catch(() => {});
     for (const child of [...children]) {
       try {
         child.kill('SIGKILL');

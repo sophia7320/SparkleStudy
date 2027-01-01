@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Host } from './host/index.mjs';
 import { ulid, appendEvent, queryEvents } from './host/events.mjs';
 import { ConfigStore, SecretStore, DEFAULT_LIMITS, LIMIT_SPECS } from './host/config.mjs';
+import { buildPanelDocument } from './host/panel-template.mjs';
 
 const failures = [];
 function check(name, pass, detail = '') {
@@ -16,6 +17,19 @@ function check(name, pass, detail = '') {
 }
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function makeSparse(file, size, head = '', tail = '') {
+  const fd = fs.openSync(file, 'w');
+  try {
+    fs.ftruncateSync(fd, size);
+    if (head) fs.writeSync(fd, Buffer.from(head), 0, Buffer.byteLength(head), 0);
+    if (tail) {
+      const buf = Buffer.from(tail);
+      fs.writeSync(fd, buf, 0, buf.length, size - buf.length);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 async function errCode(fn) {
   try {
@@ -112,12 +126,12 @@ async function main() {
     // ---------- B-F3: lease reuse for same writer ----------
     const lock = await host.resLock({ path: 'lease.md', writer: 'ai' });
     const leaseWrite = await host.fsWrite({ path: 'lease.md', content: 'v1\n', writer: 'ai', wait_ms: 50 });
-    const stHeld = host.resStatus({ path: 'lease.md' });
+    const stHeld = host.resStatus({ path: 'lease.md', writer: 'ai' });
     const otherConflict = await errCode(() =>
       host.fsWrite({ path: 'lease.md', content: 'blocked\n', writer: 'other', wait_ms: 30 }),
     );
-    await host.resRelease({ lease_id: lock.lease_id });
-    const stFreed = host.resStatus({ path: 'lease.md' });
+    await host.resRelease({ lease_id: lock.lease_id, writer: 'ai' });
+    const stFreed = host.resStatus({ path: 'lease.md', writer: 'ai' });
     const untouched = host.fsRead({ path: 'lease.md' });
     const untouchedContent = (await untouched).content;
     check(
@@ -623,6 +637,400 @@ async function main() {
         secFiles.every((n) => !n.endsWith('.tmp') && !n.endsWith('.sparkel-tmp')),
       `file=${fileMode.toString(8)} dir=${dirMode.toString(8)} after=${fileMode2.toString(8)}/${dirMode2.toString(8)}`,
     );
+
+    // ---------- N1/N3/N7: transaction serialization, ended-owner grants, lease owner enforcement ----------
+    process.env.SPARKEL_WRITE_DELAY_MS = '140';
+    try {
+      const hRace = await makeHost(rootDir, 'race');
+      hosts.push(hRace);
+      const [rw1, rw2] = await Promise.all([
+        hRace.fsWrite({ path: 'race.md', content: 'A\n', writer: 'same', wait_ms: 2000 }),
+        hRace.fsWrite({ path: 'race.md', content: 'B\n', writer: 'same', wait_ms: 2000 }),
+      ]);
+      const raceRead = await hRace.fsRead({ path: 'race.md' });
+      const raceStatus = hRace.resStatus({ path: 'race.md', writer: 'same' });
+      const delBase = await hRace.fsWrite({ path: 'delrace.md', content: 'base\n', writer: 'same', wait_ms: 2000 });
+      const [delRes, wrAfter] = await Promise.allSettled([
+        hRace.fsDelete({ path: 'delrace.md', writer: 'same', wait_ms: 2000 }),
+        hRace.fsWrite({ path: 'delrace.md', content: 'after\n', writer: 'same', wait_ms: 2000 }),
+      ]);
+      const delRead = await hRace.fsRead({ path: 'delrace.md' });
+      check(
+        'n1-same-writer-concurrent-transactions',
+        rw1.version === 1 &&
+          rw2.version === 2 &&
+          raceRead.content === 'B\n' &&
+          raceRead.version === 2 &&
+          raceStatus.writing === null &&
+          delBase.version === 1 &&
+          delRes.status === 'fulfilled' &&
+          wrAfter.status === 'fulfilled' &&
+          wrAfter.value.version === 3 &&
+          delRead.content === 'after\n' &&
+          delRead.version === 3,
+        `versions=${rw1.version},${rw2.version} final=${JSON.stringify(raceRead.content)} delete=${delRes.status} write=${wrAfter.status}/${wrAfter.value?.version}`,
+      );
+
+      const manualLock = await hRace.resLock({ path: 'manual.md', writer: 'manual' });
+      const manualWriteP = hRace.fsWrite({
+        path: 'manual.md',
+        content: 'manual\n',
+        writer: 'manual',
+        wait_ms: 2000,
+      });
+      let sawTmp = false;
+      const tmpDeadline = Date.now() + 2000;
+      while (Date.now() < tmpDeadline) {
+        if (fs.readdirSync(hRace.root).some((n) => n.startsWith('manual.md.') && n.endsWith('.sparkel-tmp'))) {
+          sawTmp = true;
+          break;
+        }
+        await sleep(10);
+      }
+      const duringRelease = await hRace.resRelease({ lease_id: manualLock.lease_id, writer: 'manual' });
+      const manualWrite = await manualWriteP;
+      const manualAfter = hRace.resStatus({ path: 'manual.md', writer: 'manual' });
+      check(
+        'n1-manual-lease-pinned-during-transaction',
+        sawTmp &&
+          duringRelease.deferred === true &&
+          manualWrite.version === 1 &&
+          manualAfter.writing === null,
+        `tmp=${sawTmp} release=${JSON.stringify(duringRelease)} version=${manualWrite?.version} writing=${JSON.stringify(manualAfter.writing)}`,
+      );
+
+      const deadLease = await hRace.resLock({ path: 'dead-parent.md', writer: 'run-dead' });
+      hRace.resources.transferGrant(deadLease.lease_id, 'sub_dead', { from: 'run-dead' });
+      hRace.releaseByOwner('run-dead');
+      hRace.resources.releaseSubagent('sub_dead');
+      hRace.resources.heartbeat();
+      await sleep(60);
+      const deadGone =
+        hRace.resources.getLease(deadLease.lease_id) === null &&
+        !hRace.resources.listLeases().some((l) => l.path === 'dead-parent.md');
+      check(
+        'n3-ended-owner-grant-not-returned',
+        deadGone,
+        `leases=${JSON.stringify(hRace.resources.listLeases())}`,
+      );
+
+      const rpcLease = await hRace.resLock({ path: 'owner.md', writer: 'ownerA' });
+      const renewMissing = await errCode(() => hRace.resRenew({ lease_id: rpcLease.lease_id }));
+      const releaseMissing = await errCode(() => hRace.resRelease({ lease_id: rpcLease.lease_id }));
+      const statusMissing = await errCode(() => hRace.resStatus({}));
+      const renewWrong = await errCode(() =>
+        hRace.resRenew({ lease_id: rpcLease.lease_id, writer: 'ownerB' }),
+      );
+      const releaseWrong = await errCode(() =>
+        hRace.resRelease({ lease_id: rpcLease.lease_id, writer: 'ownerB' }),
+      );
+      const statusOther = hRace.resStatus({ writer: 'ownerB' });
+      const statusOwn = hRace.resStatus({ writer: 'ownerA' });
+      const stillOwned = hRace.resources.getLease(rpcLease.lease_id)?.writer === 'ownerA';
+      await hRace.resRelease({ lease_id: rpcLease.lease_id, writer: 'ownerA' });
+      check(
+        'n7-direct-lease-owner-enforced',
+        renewMissing === 'E_INVALID_ARG' &&
+          releaseMissing === 'E_INVALID_ARG' &&
+          statusMissing === 'E_INVALID_ARG' &&
+          renewWrong === 'E_CONFLICT' &&
+          releaseWrong === 'E_CONFLICT' &&
+          statusOther.leases.length === 0 &&
+          statusOwn.leases.length === 1 &&
+          statusOwn.leases[0].lease_id === rpcLease.lease_id &&
+          stillOwned,
+        `missing=${renewMissing}/${releaseMissing}/${statusMissing} wrong=${renewWrong}/${releaseWrong} other=${statusOther.leases.length} own=${statusOwn.leases.length}`,
+      );
+    } finally {
+      delete process.env.SPARKEL_WRITE_DELAY_MS;
+    }
+
+    // ---------- N4: workspace switch order / git + mutator epoch checks ----------
+    {
+      const hGit = new Host({ configDir: path.join(rootDir, 'appdata-git-switch') });
+      await hGit.init();
+      hosts.push(hGit);
+      const oldWs = path.join(rootDir, 'git-switch-old');
+      const newWs = path.join(rootDir, 'git-switch-new');
+      fs.mkdirSync(oldWs, { recursive: true });
+      fs.mkdirSync(newWs, { recursive: true });
+      fs.writeFileSync(path.join(oldWs, 'old-only.txt'), 'OLD_ONLY\n', 'utf8');
+      fs.writeFileSync(path.join(newWs, 'NEW_ONLY.txt'), 'NEW_ONLY\n', 'utf8');
+      await hGit.workspaceUse({ path: oldWs, confirm: true });
+      hGit.bindWriterEpoch('run-old');
+      let releaseGuard;
+      let enteredResolve;
+      const entered = new Promise((resolve) => {
+        enteredResolve = resolve;
+      });
+      const gate = new Promise((resolve) => {
+        releaseGuard = resolve;
+      });
+      const unregister = hGit.registerWorkspaceGuard(async () => {
+        enteredResolve();
+        await gate;
+      });
+      const switchP = hGit.workspaceUse({ path: newWs, confirm: true });
+      await entered;
+      let duringStatus = null;
+      let duringCommit = null;
+      try {
+        duringStatus = await hGit.gitStatus({ writer: 'run-old' });
+        duringCommit = await hGit.gitCommit({
+          message: 'during-old-commit',
+          paths: ['old-only.txt'],
+          writer: 'run-old',
+        });
+      } catch {
+        duringStatus = null;
+      }
+      releaseGuard();
+      await switchP;
+      unregister();
+      const staleStatus = await errCode(() => hGit.gitStatus({ writer: 'run-old' }));
+      const staleCommit = await errCode(() => hGit.gitCommit({ message: 'stale', writer: 'run-old' }));
+      const staleEvent = await errCode(() =>
+        hGit.eventAppend({ kind: 'stale', payload: {}, writer: 'run-old' }),
+      );
+      const staleAsset = await errCode(() =>
+        hGit.assetUpload({
+          name: 'stale.txt',
+          mime: 'text/plain',
+          data_base64: Buffer.from('stale').toString('base64'),
+          writer: 'run-old',
+        }),
+      );
+      const newLog = await hGit.gitLog({ limit: 10, writer: 'run-new' });
+      const newRoot = fs.realpathSync(newWs);
+      const newHasOld =
+        fs.existsSync(path.join(newRoot, 'old-only.txt')) ||
+        fs.existsSync(path.join(newRoot, 'stale.txt')) ||
+        newLog.entries.some((e) => e.message === 'during-old-commit' || e.message === 'stale');
+      check(
+        'n4-workspace-switch-git-epoch-isolation',
+        Boolean(duringStatus) &&
+          !duringStatus.untracked.includes('NEW_ONLY.txt') &&
+          Boolean(duringCommit?.commit) &&
+          staleStatus === 'E_CONFLICT' &&
+          staleCommit === 'E_CONFLICT' &&
+          staleEvent === 'E_CONFLICT' &&
+          staleAsset === 'E_CONFLICT' &&
+          newLog.entries.length === 0 &&
+          !newHasOld &&
+          fs.existsSync(path.join(newRoot, '.git')) &&
+          fs.existsSync(path.join(newRoot, '.gitignore')),
+        `duringUntracked=${duringStatus?.untracked?.join(',')} commit=${Boolean(duringCommit?.commit)} stale=${staleStatus}/${staleCommit}/${staleEvent}/${staleAsset} log=${newLog.entries.length}`,
+      );
+    }
+
+    // ---------- N5: panel template real-body parsing ----------
+    {
+      const tricky = '<div>x</div><script>const s="<body>"; const e="</body>";</script>';
+      const trickyDoc = buildPanelDocument({ code: tricky, theme: 'mocha' });
+      const full = '<!doctype html><html><head><!-- <body> --><script>const s="<body>"; const e="</body>";</script></head><body data-x=">"><p>FULL_BODY</p></body></html>';
+      const fullDoc = buildPanelDocument({ code: full, theme: 'mocha' });
+      const viewportCount = (s) => s.split('id="sparkel-viewport"').length - 1;
+      const worldCount = (s) => s.split('id="sparkel-world"').length - 1;
+      check(
+        'n5-panel-template-real-body-parser',
+        viewportCount(trickyDoc) === 1 &&
+          worldCount(trickyDoc) === 1 &&
+          trickyDoc.includes('<script>const s="<body>"; const e="</body>";</script>') &&
+          trickyDoc.includes('<body><div id="sparkel-viewport"') &&
+          !trickyDoc.includes('const s="<div id="sparkel-viewport"') &&
+          trickyDoc.trimEnd().endsWith('<script>const s="<body>"; const e="</body>";</script></div></div></body></html>') &&
+          viewportCount(fullDoc) === 1 &&
+          worldCount(fullDoc) === 1 &&
+          fullDoc.includes('<!-- <body> -->') &&
+          fullDoc.includes('<script>const s="<body>"; const e="</body>";</script>') &&
+          fullDoc.includes('<body data-x=">"><div id="sparkel-viewport"') &&
+          fullDoc.trimEnd().endsWith('<p>FULL_BODY</p></div></div></body></html>'),
+        `trickyVp=${viewportCount(trickyDoc)} trickyEnd=${trickyDoc.slice(-80)} fullVp=${viewportCount(fullDoc)} fullEnd=${fullDoc.slice(-80)}`,
+      );
+    }
+
+    // ---------- N9: bounded reads for edit / panel / knowledge / prompt ----------
+    {
+      const hLim = await makeHost(rootDir, 'limits');
+      hosts.push(hLim);
+      const wsLim = hLim.root;
+      fs.mkdirSync(path.join(wsLim, 'math'), { recursive: true });
+      makeSparse(path.join(wsLim, 'huge-edit.txt'), 9 * 1024 * 1024);
+      const editLimitErr = await errCode(() =>
+        hLim.fsEdit({ path: 'huge-edit.txt', edits: [{ old: 'x', new: 'y' }] }),
+      );
+      makeSparse(path.join(wsLim, 'math', 'huge.html'), 2 * 1024 * 1024 + 1);
+      const panelLimitErr = await errCode(() => hLim.panelGet({ panel_path: 'math/huge.html' }));
+      makeSparse(path.join(wsLim, 'math', 'KNOWLEDGE.jsonl'), 8 * 1024 * 1024 + 1);
+      const knowLimitErr = await errCode(() => hLim.knowledgeList({ subject: 'math' }));
+      makeSparse(
+        path.join(wsLim, 'AGENTS.md'),
+        100 * 1024 * 1024,
+        'PROMPT_HEAD_MARKER\n',
+        'PROMPT_TAIL_MARKER\n',
+      );
+      await hLim.configUpdate({ prompt_max_file_chars: 1000 });
+      const promptLimited = hLim.buildSystemPrompt();
+      check(
+        'n9-bounded-reads',
+        editLimitErr === 'E_LIMIT' &&
+          panelLimitErr === 'E_LIMIT' &&
+          knowLimitErr === 'E_LIMIT' &&
+          promptLimited.includes('PROMPT_HEAD_MARKER') &&
+          !promptLimited.includes('PROMPT_TAIL_MARKER') &&
+          promptLimited.includes('内容已截断') &&
+          promptLimited.length < 200000,
+        `edit=${editLimitErr} panel=${panelLimitErr} knowledge=${knowLimitErr} promptLen=${promptLimited.length} marker=${promptLimited.includes('内容已截断')}`,
+      );
+    }
+
+    // ---------- N8/SecR-02: internal write/read symlink containment ----------
+    {
+      const hSymUse = new Host({ configDir: path.join(rootDir, 'appdata-symlink-use') });
+      await hSymUse.init();
+      hosts.push(hSymUse);
+      const wsSymUse = path.join(rootDir, 'ws-symlink-use');
+      fs.mkdirSync(wsSymUse, { recursive: true });
+      const outSparkelUse = path.join(outside, 'sparkel-use');
+      fs.mkdirSync(outSparkelUse, { recursive: true });
+      fs.symlinkSync(outSparkelUse, path.join(wsSymUse, '.sparkel'));
+      const useErr = await errCode(() => hSymUse.workspaceUse({ path: wsSymUse, confirm: true }));
+
+      const hSymGit = new Host({ configDir: path.join(rootDir, 'appdata-symlink-git') });
+      await hSymGit.init();
+      hosts.push(hSymGit);
+      const wsSymGit = path.join(rootDir, 'ws-symlink-git');
+      fs.mkdirSync(wsSymGit, { recursive: true });
+      const gitVictim = path.join(outside, 'gitignore-victim');
+      fs.writeFileSync(gitVictim, '# ORIGINAL_GITIGNORE\n', 'utf8');
+      fs.symlinkSync(gitVictim, path.join(wsSymGit, '.gitignore'));
+      const gitUseErr = await errCode(() => hSymGit.workspaceUse({ path: wsSymGit, confirm: true }));
+
+      const hSec = await makeHost(rootDir, 'secure-paths');
+      hosts.push(hSec);
+      const wsSec = hSec.root;
+      const outSparkel = path.join(outside, 'sparkel-out');
+      const outUploads = path.join(outside, 'uploads-out');
+      const outExtracts = path.join(outside, 'extracts-out');
+      const outMeta = path.join(outside, 'meta-out');
+      for (const d of [outSparkel, outUploads, outExtracts, outMeta]) fs.mkdirSync(d, { recursive: true });
+
+      fs.symlinkSync(outSparkel, path.join(wsSec, '.sparkel'));
+      const evSymErr = await errCode(() => hSec.eventAppend({ kind: 'sym', payload: { n: 1 } }));
+      const lockSymErr = await errCode(() => hSec.resLock({ path: 'sym.md', writer: 'w' }));
+      const assetSymErr = await errCode(() =>
+        hSec.assetUpload({
+          name: 'sym.txt',
+          mime: 'text/plain',
+          data_base64: Buffer.from('x').toString('base64'),
+        }),
+      );
+      const writeSymErr = await errCode(() => hSec.fsWrite({ path: 'sym.md', content: 'x' }));
+      const sparkelSafe =
+        fs.readdirSync(outSparkel).length === 0 && !fs.existsSync(path.join(wsSec, 'sym.md'));
+      fs.unlinkSync(path.join(wsSec, '.sparkel'));
+
+      const ignVictim = path.join(outside, 'sec-gitignore-victim');
+      fs.writeFileSync(ignVictim, '# SEC_ORIGINAL\n', 'utf8');
+      fs.rmSync(path.join(wsSec, '.gitignore'), { force: true });
+      fs.symlinkSync(ignVictim, path.join(wsSec, '.gitignore'));
+      const statusSymErr = await errCode(() => hSec.gitStatus({ writer: 'w' }));
+      const commitSymErr = await errCode(() => hSec.gitCommit({ message: 'bad', writer: 'w' }));
+      const ignSafe = fs.readFileSync(ignVictim, 'utf8') === '# SEC_ORIGINAL\n';
+      fs.unlinkSync(path.join(wsSec, '.gitignore'));
+
+      fs.mkdirSync(path.join(wsSec, '.sparkel'), { recursive: true });
+      const fakeId = `ast_${ulid()}`;
+      fs.writeFileSync(path.join(outUploads, `${fakeId}.txt`), 'EXTERNAL_UPLOAD_SECRET\n', 'utf8');
+      fs.symlinkSync(outUploads, path.join(wsSec, '.sparkel', 'uploads'));
+      const upErr = await errCode(() =>
+        hSec.assetUpload({
+          name: 'new.txt',
+          mime: 'text/plain',
+          data_base64: Buffer.from('new').toString('base64'),
+        }),
+      );
+      const listErr = await errCode(() => hSec.assetList({}));
+      const readErr = await errCode(() => hSec.assetRead({ asset_id: fakeId }));
+      const uploadsSafe =
+        fs.readdirSync(outUploads).length === 1 &&
+        fs.readFileSync(path.join(outUploads, `${fakeId}.txt`), 'utf8') === 'EXTERNAL_UPLOAD_SECRET\n';
+      fs.unlinkSync(path.join(wsSec, '.sparkel', 'uploads'));
+
+      const evVictim = path.join(outside, 'events-victim.jsonl');
+      const evSecret = `${JSON.stringify({
+        id: 'evt_EXTERNAL',
+        ts: new Date().toISOString(),
+        subject: '.',
+        kind: 'external',
+        actor: 'system',
+        source: 'host',
+        payload: { secret: 'EVENTS_EXTERNAL_SECRET' },
+      })}\n`;
+      fs.writeFileSync(evVictim, evSecret, 'utf8');
+      fs.symlinkSync(evVictim, path.join(wsSec, '.sparkel', 'events.jsonl'));
+      const evAppendErr = await errCode(() => hSec.eventAppend({ kind: 'x', payload: {} }));
+      const evQueryErr = await errCode(() => hSec.eventQuery({}));
+      const evSafe = fs.readFileSync(evVictim, 'utf8') === evSecret;
+      fs.unlinkSync(path.join(wsSec, '.sparkel', 'events.jsonl'));
+
+      const pdf = makePdf(['EXTRACT_SECRET']);
+      fs.symlinkSync(outExtracts, path.join(wsSec, '.sparkel', 'extracts'));
+      const pdfErr = await errCode(() =>
+        hSec.assetUpload({
+          name: 'sec.pdf',
+          mime: 'application/pdf',
+          data_base64: pdf.toString('base64'),
+        }),
+      );
+      const extractsSafe = fs.readdirSync(outExtracts).length === 0;
+      fs.unlinkSync(path.join(wsSec, '.sparkel', 'extracts'));
+
+      fs.symlinkSync(outMeta, path.join(wsSec, '.sparkel', 'meta'));
+      const metaLockErr = await errCode(() => hSec.resLock({ path: 'meta.md', writer: 'w' }));
+      const metaSafe = fs.readdirSync(outMeta).length === 0;
+      fs.unlinkSync(path.join(wsSec, '.sparkel', 'meta'));
+
+      check(
+        'n8-symlink-pre-switch-rejection',
+        useErr === 'E_PATH_OUTSIDE' &&
+          gitUseErr === 'E_PATH_OUTSIDE' &&
+          fs.readdirSync(outSparkelUse).length === 0 &&
+          fs.readFileSync(gitVictim, 'utf8') === '# ORIGINAL_GITIGNORE\n',
+        `use=${useErr} git=${gitUseErr}`,
+      );
+      check(
+        'n8-sparkel-symlink-rejected',
+        evSymErr === 'E_PATH_OUTSIDE' &&
+          lockSymErr === 'E_PATH_OUTSIDE' &&
+          assetSymErr === 'E_PATH_OUTSIDE' &&
+          writeSymErr === 'E_PATH_OUTSIDE' &&
+          sparkelSafe,
+        `ev=${evSymErr} lock=${lockSymErr} asset=${assetSymErr} write=${writeSymErr}`,
+      );
+      check(
+        'n8-gitignore-and-uploads-symlink-rejected',
+        statusSymErr === 'E_PATH_OUTSIDE' &&
+          commitSymErr === 'E_PATH_OUTSIDE' &&
+          ignSafe &&
+          upErr === 'E_PATH_OUTSIDE' &&
+          listErr === 'E_PATH_OUTSIDE' &&
+          readErr === 'E_PATH_OUTSIDE' &&
+          uploadsSafe,
+        `status=${statusSymErr} commit=${commitSymErr} up=${upErr} list=${listErr} read=${readErr}`,
+      );
+      check(
+        'n8-events-extracts-meta-symlink-rejected',
+        evAppendErr === 'E_PATH_OUTSIDE' &&
+          evQueryErr === 'E_PATH_OUTSIDE' &&
+          evSafe &&
+          pdfErr === 'E_PATH_OUTSIDE' &&
+          extractsSafe &&
+          metaLockErr === 'E_PATH_OUTSIDE' &&
+          metaSafe,
+        `append=${evAppendErr} query=${evQueryErr} pdf=${pdfErr} meta=${metaLockErr}`,
+      );
+    }
   } finally {
     for (const h of hosts) {
       try {

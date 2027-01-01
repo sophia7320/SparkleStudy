@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSubject } from './events.mjs';
 import { knowledgeFilePath, knowledgeRelPath } from './knowledge.mjs';
-import { confinedRealPath } from './paths.mjs';
+import { confinedRealPath, readFileBounded } from './paths.mjs';
 import { listSkills } from './skills.mjs';
 
 export const DEFAULT_PROMPT_MAX_FILE_CHARS = 16000;
@@ -15,22 +15,30 @@ function truncate(text, max) {
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
 const HIDDEN_DIRS = new Set(['.git', '.sparkel']);
 
-function readIfFile(root, abs) {
+function confinedFile(root, abs) {
   // Symlinks must resolve inside the workspace and never alias .git/.sparkel; otherwise treat as missing.
   const real = confinedRealPath(root, abs);
   if (!real) return null;
   try {
-    if (fs.statSync(real).isFile()) return fs.readFileSync(real, 'utf8');
+    return fs.statSync(real).isFile() ? real : null;
   } catch {
     // missing or unreadable files are skipped
+    return null;
   }
-  return null;
 }
 
 function injectContent(root, abs, rel, maxFileChars) {
-  const content = readIfFile(root, abs);
-  if (content === null) return null;
-  if (content.length <= maxFileChars) return content.replace(/\s+$/, '');
+  const real = confinedFile(root, abs);
+  if (real === null) return null;
+  let read;
+  try {
+    // UTF-8 uses at most 3 bytes per UTF-16 code unit; cap before reading so huge files cannot OOM.
+    read = readFileBounded(real, { maxBytes: maxFileChars * 4, rel, truncate: true });
+  } catch {
+    return null;
+  }
+  const content = read.data;
+  if (!read.truncated && content.length <= maxFileChars) return content.replace(/\s+$/, '');
   return `${content.slice(0, maxFileChars)}\n\n[内容已截断：超过 ${maxFileChars} 字符上限，完整内容可用 fs_read 读取 ${rel}]`;
 }
 
@@ -83,7 +91,7 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 可在合适时（如明确当前对话主题后）调用 chat_rename {title} 为当前会话取一个简短名字（建议不超过 20 字）；仅主聊天会话可用。',
     '- 用户可以随时自行改会话名；用户改名后请尊重用户的选择。',
   ];
-  const missingRoot = ROOT_FILES.filter((name) => readIfFile(root, path.join(root, name)) === null);
+  const missingRoot = ROOT_FILES.filter((name) => confinedFile(root, path.join(root, name)) === null);
   const subjectDirs = listSubjectDirs(root);
   const knowledgeRel = knowledgeRelPath(subject);
   const skills = listSkills();

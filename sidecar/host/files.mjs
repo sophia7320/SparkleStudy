@@ -9,6 +9,7 @@ const READ_LIMIT_BYTES = 256 * 1024;
 const MAX_RANGE_BYTES = 8 * 1024 * 1024;
 const USER_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 const GREP_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const EDIT_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const TMP_SUFFIX = '.sparkel-tmp';
 const HIDDEN_NAMES = new Set(['.sparkel', '.git']);
 const IMAGE_EXT_MIME = new Map([
@@ -213,31 +214,35 @@ export async function writeWithLease(store, rel, abs, content, leaseId) {
 }
 
 /** Run a leased mutation; guarantees lease release and commit-time lease check. */
-async function withLease(host, rel, args, fn) {
+export async function withLease(host, rel, args, fn) {
   const { store } = host.requireRoot();
   const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
-  const held = store.activeLease(rel);
-  if (args.caller?.kind === 'subagent') {
-    if (!held || held.writer !== writer) {
-      fail('E_CONFLICT', 'subagent has no lease for this path; pass it in grants or call res_lock first', {
-        path: rel,
-        writer,
-      });
+  return store.enqueueWriterOp(rel, writer, async () => {
+    const held = store.activeLease(rel);
+    if (args.caller?.kind === 'subagent') {
+      if (!held || held.writer !== writer) {
+        fail('E_CONFLICT', 'subagent has no lease for this path; pass it in grants or call res_lock first', {
+          path: rel,
+          writer,
+        });
+      }
+      return store.withPinnedLease(held.lease_id, () => fn(held, store));
     }
-    return fn(held, store);
-  }
-  // Reuse a lease this writer already holds (e.g. res_lock followed by fs_write) instead of self-deadlocking.
-  if (held && held.writer === writer) return fn(held, store);
-  const lease = await store.acquire(rel, { writer, waitMs: args.wait_ms });
-  try {
-    return await fn(lease, store);
-  } finally {
+    // Reuse a lease this writer already holds (e.g. res_lock followed by fs_write) instead of self-deadlocking.
+    if (held && held.writer === writer) {
+      return store.withPinnedLease(held.lease_id, () => fn(held, store));
+    }
+    const lease = await store.acquire(rel, { writer, waitMs: args.wait_ms });
     try {
-      store.release(lease.lease_id);
-    } catch {
-      // already expired/released
+      return await store.withPinnedLease(lease.lease_id, () => fn(lease, store));
+    } finally {
+      try {
+        store.release(lease.lease_id, { writer });
+      } catch {
+        // already expired/released
+      }
     }
-  }
+  });
 }
 
 export async function fsWrite(host, args = {}) {
@@ -319,14 +324,20 @@ export async function fsEdit(host, args = {}) {
     fail('E_INVALID_ARG', 'edits must be a non-empty array');
   }
   return withLease(host, rel, args, async (lease, store) => {
+    const { fd, st } = openReadNoFollow(abs, rel);
     let content;
     try {
-      const st = fs.statSync(abs);
-      if (!st.isFile()) fail('E_INVALID_ARG', 'not a regular file', { path: rel });
-      content = fs.readFileSync(abs, 'utf8');
-    } catch (e) {
-      if (e.code === 'ENOENT') fail('E_NOT_FOUND', 'file not found', { path: rel });
-      throw e;
+      if (st.size > EDIT_MAX_FILE_BYTES) {
+        fail('E_LIMIT', `file exceeds ${EDIT_MAX_FILE_BYTES} byte edit limit`, {
+          path: rel,
+          size: st.size,
+          max_bytes: EDIT_MAX_FILE_BYTES,
+        });
+      }
+      const buf = st.size > 0 ? readExact(fd, 0, st.size) : Buffer.alloc(0);
+      content = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
     }
     content = applyTextEdits(content, args.edits, rel);
     const written = await writeWithLease(store, rel, abs, content, lease.lease_id);

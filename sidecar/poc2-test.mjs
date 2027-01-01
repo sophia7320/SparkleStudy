@@ -382,7 +382,7 @@ async function main() {
     let tmpSeenDuringWrite = false;
     const liveDeadline = Date.now() + 2500;
     while (Date.now() < liveDeadline) {
-      const st = await A.ok('res_status', { path: 'subject/notes.md' });
+      const st = await A.ok('res_status', { path: 'subject/notes.md', writer: 'user' });
       if (st.writing) {
         const lr = await A.ok('fs_read', { path: 'subject/notes.md', mode: 'live' });
         if (lr.content === 'live-content\n') {
@@ -469,7 +469,7 @@ async function main() {
       writeTimeout.code === 'E_LOCK_TIMEOUT',
       `code=${writeTimeout.code}`,
     );
-    const statusLocked = await A.ok('res_status', { path: 'subject/locked.md' });
+    const statusLocked = await A.ok('res_status', { path: 'subject/locked.md', writer: 'writerA' });
     check(
       'res-status-shows-writer',
       statusLocked.writing?.writer === 'writerA' &&
@@ -494,12 +494,12 @@ async function main() {
       },
     );
     await sleep(40);
-    const releaseA = await A.ok('res_release', { lease_id: lockA.lease_id });
+    const releaseA = await A.ok('res_release', { lease_id: lockA.lease_id, writer: 'writerA' });
     check('res-release-holder', releaseA.released === true);
     const bRes = await pB;
     await sleep(80);
     const cWasPending = cDone === false;
-    const statusB = await A.ok('res_status', { path: 'subject/locked.md' });
+    const statusB = await A.ok('res_status', { path: 'subject/locked.md', writer: 'writerB' });
     check(
       'fifo-first-waiter-granted',
       bRes.ok === true && bRes.result.lease_id && bDone === true && cWasPending === true,
@@ -510,16 +510,16 @@ async function main() {
       statusB.writing?.writer === 'writerB' && cWasPending === true,
       JSON.stringify(statusB.writing),
     );
-    await A.ok('res_release', { lease_id: bRes.result.lease_id });
+    await A.ok('res_release', { lease_id: bRes.result.lease_id, writer: 'writerB' });
     const cRes = await pC;
-    const statusC = await A.ok('res_status', { path: 'subject/locked.md' });
+    const statusC = await A.ok('res_status', { path: 'subject/locked.md', writer: 'writerC' });
     check(
       'fifo-second-waiter-after-release',
       cRes.ok === true && statusC.writing?.writer === 'writerC',
       `cWriter=${statusC.writing?.writer}`,
     );
-    await A.ok('res_release', { lease_id: cRes.result.lease_id });
-    const statusFree = await A.ok('res_status', { path: 'subject/locked.md' });
+    await A.ok('res_release', { lease_id: cRes.result.lease_id, writer: 'writerC' });
+    const statusFree = await A.ok('res_status', { path: 'subject/locked.md', writer: 'user' });
     check(
       'res-status-released',
       statusFree.writing === null && statusFree.writer === null,
@@ -530,27 +530,27 @@ async function main() {
     const lockH = await A.ok('res_lock', { path: 'subject/heartbeat.md', writer: 'heartbeat' });
     const exp0 = lockH.expires_at;
     await sleep(360);
-    const stH = await A.ok('res_status', { path: 'subject/heartbeat.md' });
+    const stH = await A.ok('res_status', { path: 'subject/heartbeat.md', writer: 'heartbeat' });
     const exp1 = stH.writing?.expires_at;
     check(
       'lease-heartbeat-extends-expiry',
       stH.writing?.writer === 'heartbeat' && typeof exp1 === 'number' && exp1 > exp0,
       `exp0=${exp0} exp1=${exp1}`,
     );
-    const renewed = await A.ok('res_renew', { lease_id: lockH.lease_id });
+    const renewed = await A.ok('res_renew', { lease_id: lockH.lease_id, writer: 'heartbeat' });
     check(
       'res-renew-manual',
       typeof renewed.expires_at === 'number' && renewed.expires_at >= exp1,
       `renewed=${renewed.expires_at}`,
     );
     await sleep(900);
-    const stH2 = await A.ok('res_status', { path: 'subject/heartbeat.md' });
+    const stH2 = await A.ok('res_status', { path: 'subject/heartbeat.md', writer: 'heartbeat' });
     check(
       'lease-alive-past-ttl-via-heartbeat',
       stH2.writing?.writer === 'heartbeat',
       `writing=${JSON.stringify(stH2.writing)}`,
     );
-    await A.ok('res_release', { lease_id: lockH.lease_id });
+    await A.ok('res_release', { lease_id: lockH.lease_id, writer: 'heartbeat' });
 
     // ---- 6. paths: escape, symlink, .sparkel ----
     fs.symlinkSync(outsideDir, path.join(mainWs, 'link-out'));
@@ -867,7 +867,7 @@ async function main() {
       getB.workspace_dir === mainReal && getB.configured === true,
       `workspace_dir=${getB.workspace_dir}`,
     );
-    const stOrphan = await B.ok('res_status', { path: orphanRel });
+    const stOrphan = await B.ok('res_status', { path: orphanRel, writer: 'user' });
     check(
       'startup-clears-residual-writing',
       stOrphan.writing === null && stOrphan.writer === null && stOrphan.version === 7,
@@ -941,11 +941,11 @@ async function main() {
     await C.ok('workspace.use', { path: expWs });
     const expStart = Date.now();
     const lockE = await C.ok('res_lock', { path: 'expiring.md', writer: 'expiring' });
-    const stE0 = await C.ok('res_status', { path: 'expiring.md' });
+    const stE0 = await C.ok('res_status', { path: 'expiring.md', writer: 'expiring' });
     await sleep(460);
-    const stE1 = await C.ok('res_status', { path: 'expiring.md' });
-    const renewE = await C.err('res_renew', { lease_id: lockE.lease_id });
-    const releaseE = await C.err('res_release', { lease_id: lockE.lease_id });
+    const stE1 = await C.ok('res_status', { path: 'expiring.md', writer: 'expiring' });
+    const renewE = await C.err('res_renew', { lease_id: lockE.lease_id, writer: 'expiring' });
+    const releaseE = await C.err('res_release', { lease_id: lockE.lease_id, writer: 'expiring' });
     check(
       'lease-expires-without-heartbeat',
       stE0.writing?.writer === 'expiring' &&
@@ -964,7 +964,7 @@ async function main() {
     const waiterP = C.rpc('res_lock', { path: 'expire-queue.md', writer: 'waiter', wait_ms: 3000 });
     await sleep(480);
     const waiterRes = await waiterP;
-    const stQueue = await C.ok('res_status', { path: 'expire-queue.md' });
+    const stQueue = await C.ok('res_status', { path: 'expire-queue.md', writer: 'waiter' });
     check(
       'lease-expiry-releases-queue',
       expHolder.lease_id !== waiterRes?.result?.lease_id &&
@@ -972,7 +972,7 @@ async function main() {
         stQueue.writing?.writer === 'waiter',
       `waiterOk=${waiterRes.ok} holder=${stQueue.writing?.writer}`,
     );
-    if (waiterRes.ok) await C.ok('res_release', { lease_id: waiterRes.result.lease_id });
+    if (waiterRes.ok) await C.ok('res_release', { lease_id: waiterRes.result.lease_id, writer: 'waiter' });
     await sidecarC.stop();
     sidecarC = null;
 
