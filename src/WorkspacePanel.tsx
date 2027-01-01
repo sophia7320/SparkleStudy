@@ -24,6 +24,10 @@ interface UseResult {
   gitignore: { created: boolean };
 }
 
+interface CloneResult extends UseResult {
+  clone: { url: string };
+}
+
 interface Props {
   configured: boolean;
   currentDir: string | null;
@@ -40,10 +44,13 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
   const [base, setBase] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [pathInput, setPathInput] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [cloneUrl, setCloneUrl] = useState('');
+  const [cloneDest, setCloneDest] = useState('');
+  const [busyKind, setBusyKind] = useState<'use' | 'clone' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [pending, setPending] = useState<InspectResult | null>(null);
+  const busy = busyKind !== null;
 
   const checkInitial = async () => {
     setLoading(true);
@@ -67,7 +74,7 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const browse = async () => {
+  const browse = async (setTarget: (value: string) => void, title: string) => {
     if (!isTauri()) {
       setError('文件夹选择器仅在 Tauri 应用内可用；请直接输入路径');
       return;
@@ -76,10 +83,10 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
       const selected = await open({
         directory: true,
         multiple: false,
-        title: '选择工作区文件夹（可在对话框内新建文件夹）',
+        title,
       });
       if (typeof selected === 'string') {
-        setPathInput(selected);
+        setTarget(selected);
         setPending(null);
         setError(null);
         setSuccess(null);
@@ -91,7 +98,7 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
 
   const useWorkspace = async (target: string, confirm: boolean) => {
     if (!base) return;
-    setBusy(true);
+    setBusyKind('use');
     setError(null);
     setSuccess(null);
     try {
@@ -118,7 +125,7 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
       }
       setError(errorText(e));
     } finally {
-      setBusy(false);
+      setBusyKind(null);
     }
   };
 
@@ -126,7 +133,7 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
     ev.preventDefault();
     const target = pathInput.trim();
     if (!target || busy || !base) return;
-    setBusy(true);
+    setBusyKind('use');
     setError(null);
     setSuccess(null);
     try {
@@ -134,19 +141,43 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
       if (info.exists && !info.is_dir) {
         setPending(null);
         setError('该路径不是文件夹');
-        setBusy(false);
+        setBusyKind(null);
         return;
       }
       if (info.exists && info.non_empty) {
         setPending(info);
-        setBusy(false);
+        setBusyKind(null);
         return;
       }
-      setBusy(false);
+      setBusyKind(null);
       await useWorkspace(target, false);
     } catch (e) {
-      setBusy(false);
+      setBusyKind(null);
       setError(errorText(e));
+    }
+  };
+
+  const cloneRepo = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const url = cloneUrl.trim();
+    const dest = cloneDest.trim();
+    if (!url || !dest || busy || !base) return;
+    setBusyKind('clone');
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await rpc<CloneResult>(base, 'workspace.clone', { url, dest });
+      setPending(null);
+      setSuccess(
+        `已从 Git 仓库克隆并载入：${res.workspace_dir}${
+          res.gitignore.created ? '，已写入默认 .gitignore' : '，保留仓库 .gitignore'
+        }`,
+      );
+      onConfigured(res.workspace_dir);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusyKind(null);
     }
   };
 
@@ -163,43 +194,102 @@ export function WorkspacePanel({ configured, currentDir, onConfigured, onClose }
         {loading ? (
           <p className="ws-hint">读取工作区配置…</p>
         ) : (
-          <form onSubmit={(ev) => void onSubmit(ev)}>
-            <label className="ws-label" htmlFor="ws-path">
-              工作区文件夹路径
-            </label>
-            <div className="ws-row">
-              <input
-                id="ws-path"
-                value={pathInput}
-                onChange={(ev) => {
-                  setPathInput(ev.target.value);
-                  setPending(null);
-                  setError(null);
-                }}
-                placeholder="/home/user/study-workspace"
-                disabled={busy}
-                autoFocus
-              />
-              <button type="button" className="ws-secondary" onClick={() => void browse()} disabled={busy}>
-                浏览…
-              </button>
-            </div>
-            <div className="ws-actions">
-              <button type="submit" disabled={busy || !pathInput.trim() || !base}>
-                {busy ? '处理中…' : '使用此工作区'}
-              </button>
-              {configured && (
-                <button type="button" className="ws-secondary" onClick={onClose} disabled={busy}>
-                  取消
+          <>
+            <form onSubmit={(ev) => void onSubmit(ev)}>
+              <label className="ws-label" htmlFor="ws-path">
+                工作区文件夹路径
+              </label>
+              <div className="ws-row">
+                <input
+                  id="ws-path"
+                  value={pathInput}
+                  onChange={(ev) => {
+                    setPathInput(ev.target.value);
+                    setPending(null);
+                    setError(null);
+                  }}
+                  placeholder="/home/user/study-workspace"
+                  disabled={busy}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="ws-secondary"
+                  onClick={() => void browse(setPathInput, '选择工作区文件夹（可在对话框内新建文件夹）')}
+                  disabled={busy}
+                >
+                  浏览…
                 </button>
-              )}
-              {!base && !error && (
-                <button type="button" className="ws-secondary" onClick={() => void checkInitial()}>
-                  重试连接
+              </div>
+              <div className="ws-actions">
+                <button type="submit" disabled={busy || !pathInput.trim() || !base}>
+                  {busyKind === 'use' ? '处理中…' : '使用此工作区'}
                 </button>
-              )}
-            </div>
-          </form>
+                {configured && (
+                  <button type="button" className="ws-secondary" onClick={onClose} disabled={busy}>
+                    取消
+                  </button>
+                )}
+                {!base && !error && (
+                  <button type="button" className="ws-secondary" onClick={() => void checkInitial()}>
+                    重试连接
+                  </button>
+                )}
+              </div>
+            </form>
+            <form className="ws-clone" onSubmit={(ev) => void cloneRepo(ev)}>
+              <h3>从 Git 仓库载入</h3>
+              <p className="ws-hint">
+                克隆一个 git 仓库到本地新文件夹并切换为当前工作区。载入时会先中止正在进行的
+                agent 运行、子代理与审批，安全退出当前学习空间。目标文件夹必须不存在或为空。
+              </p>
+              <label className="ws-label" htmlFor="ws-clone-url">
+                Git 仓库地址或本地路径
+              </label>
+              <div className="ws-row">
+                <input
+                  id="ws-clone-url"
+                  value={cloneUrl}
+                  onChange={(ev) => {
+                    setCloneUrl(ev.target.value);
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  placeholder="https://github.com/user/repo.git 或 /path/to/repo"
+                  disabled={busy}
+                />
+              </div>
+              <label className="ws-label" htmlFor="ws-clone-dest">
+                克隆到本地文件夹
+              </label>
+              <div className="ws-row">
+                <input
+                  id="ws-clone-dest"
+                  value={cloneDest}
+                  onChange={(ev) => {
+                    setCloneDest(ev.target.value);
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  placeholder="/home/user/study-workspace"
+                  disabled={busy}
+                />
+                <button
+                  type="button"
+                  className="ws-secondary"
+                  onClick={() => void browse(setCloneDest, '选择克隆目标文件夹（可新建空文件夹）')}
+                  disabled={busy}
+                >
+                  浏览…
+                </button>
+              </div>
+              <div className="ws-actions">
+                <button type="submit" disabled={busy || !cloneUrl.trim() || !cloneDest.trim() || !base}>
+                  {busyKind === 'clone' ? '克隆中…' : '从 Git 仓库载入'}
+                </button>
+              </div>
+            </form>
+          </>
         )}
 
         {pending && (

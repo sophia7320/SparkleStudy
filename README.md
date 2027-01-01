@@ -12,6 +12,7 @@
 - **知识点视图**：只读解析 `KNOWLEDGE.jsonl`，提供树/列表/力导向图视图，知识点可链接至展示页与说明文件。
 - **AI 能力**：子代理、资料摄入（文本/图片/PDF 文本抽取）、bash 与 `uv run python`、git 工具、高危操作确认、内置只读技能（`sidecar/skills/<name>/SKILL.md`）。
 - **桌面集成**：Tauri 2 壳启动本地 Node sidecar，随机端口 + 仅请求头 token 鉴权，`secrets.json` 0600 存储密钥。
+- **从 Git 仓库载入工作区**：在工作区选择器输入 git 仓库地址或本地路径并克隆到空目标文件夹；载入时先中止运行中的 agent 运行、子代理与审批，再安全退出当前学习空间并切换（无需重启）。
 
 ## 技术栈
 
@@ -42,8 +43,9 @@ npm run tauri dev
 
 1. 选择已有目录或新建不存在的路径作为工作区（无默认位置；非空目录需确认）。
 2. 宿主写入 `config.json`，对非 git 目录执行 `git init`，并写入默认 `.gitignore`（已有则不覆盖）。
-3. 打开「设置」选择提供商与模型并填写 API Key，或在环境变量中提供密钥（如 DeepSeek 用 `DEEPSEEK_API_KEY`）。
-4. 顶栏「＋ 新建科目」创建科目目录与占位 `STRUCTURE.md`；之后即可在聊天页开始使用。
+3. 或在同一选择器的「从 Git 仓库载入」中填写仓库地址/本地路径与目标文件夹，克隆完成后自动切换为当前工作区（会先中止当前运行、子代理与审批）。
+4. 打开「设置」选择提供商与模型并填写 API Key，或在环境变量中提供密钥（如 DeepSeek 用 `DEEPSEEK_API_KEY`）。
+5. 顶栏「＋ 新建科目」创建科目目录与占位 `STRUCTURE.md`；之后即可在聊天页开始使用。
 
 ## 配置
 
@@ -74,7 +76,7 @@ npm run tauri dev
 npm test
 ```
 
-`npm test` 先执行 `npm run build`（`tsc --noEmit` + `vite build`），再依次运行 `sidecar/*-test.mjs`：宿主与 sidecar 加固、文件/租约/事件、面板画布与桥安全、文件预览、知识点、会话命名、思考等级、bash、技能等；其中 e2e 用例由 headless Chromium 驱动。无 `uv` 时相关检查标记 skipped；真实 DeepSeek 调用为显式 opt-in（`MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY`），默认测试不访问外部网络。
+`npm test` 先执行 `npm run build`（`tsc --noEmit` + `vite build`），再依次运行 `sidecar/*-test.mjs`：宿主与 sidecar 加固、文件/租约/事件、工作区 git 克隆载入、面板画布与桥安全、文件预览、知识点、会话命名、思考等级、bash、技能等；其中 e2e 用例由 headless Chromium 驱动。无 `uv` 时相关检查标记 skipped；真实 DeepSeek 调用为显式 opt-in（`MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY`），默认测试不访问外部网络。
 
 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或应用 URL 加 `?verify=1`）运行 iframe 沙箱、截图读回、sidecar 连接三项检查，结果写入本地 `verification/results.json` 与 `verification/panel-screenshot.png`（已 `.gitignore`）。
 
@@ -118,4 +120,5 @@ docs/                     架构、设计与 pi 升级文档
 - `bash` 工具非沙箱，以当前用户身份执行任意命令；面板运行于无 same-origin、无网络权限的 iframe。
 - 单用户、单机；不提供远端/推送同步、多用户或家长/教师角色。
 - 知识点 `links` 仅支持同科目引用；`KNOWLEDGE.jsonl` 由 AI 通过文件工具维护，宿主只读。
+- 从 Git 仓库载入仅允许 https/http/ssh/git/file 协议，默认 120s 超时；目标文件夹必须不存在或为空，克隆失败时仅清理本次调用新建的目标文件夹。
 - `@earendil-works/pi-durable` 1.12.0 为精确锁版 Experimental 依赖，升级需经 `sidecar/pi-adapter/`。

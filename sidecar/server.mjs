@@ -80,6 +80,7 @@ const RPC_METHODS = {
   'workspace.get': (p) => host.workspaceGet(p),
   'workspace.inspect': (p) => host.workspaceInspect(p),
   'workspace.use': (p) => host.workspaceUse(p),
+  'workspace.clone': (p) => host.workspaceClone(p),
   'workspace.create_subject': (p) => host.createSubject(p),
   fs_read: (p) => host.fsRead(p),
   fs_write: (p) => host.fsWrite(p),

@@ -565,6 +565,23 @@ iframe {
   padding: 7px 14px;
 }
 
+.ws-clone {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--surface0);
+}
+
+.ws-clone h3 {
+  margin: 0 0 8px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ws-clone .ws-row + .ws-label {
+  margin-top: 10px;
+}
+
 .ws-confirm {
   margin-top: 14px;
   padding: 12px;

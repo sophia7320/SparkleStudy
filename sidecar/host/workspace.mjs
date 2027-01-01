@@ -16,7 +16,7 @@ import {
   userList,
   userRead,
 } from './files.mjs';
-import { GitService } from './git.mjs';
+import { GitService, cloneRepo } from './git.mjs';
 import { PanelHost } from './panels.mjs';
 import {
   assertInternalPath,
@@ -82,6 +82,22 @@ function dirIsNonEmpty(dir) {
   } catch {
     return true;
   }
+}
+
+function validateCloneUrl(raw) {
+  if (typeof raw !== 'string') fail('E_INVALID_ARG', 'url must be a non-empty string');
+  const url = raw.trim();
+  if (url.length === 0) fail('E_INVALID_ARG', 'url must be a non-empty string');
+  if (url.startsWith('-')) fail('E_INVALID_ARG', 'url must not start with "-"');
+  if (/[\u0000-\u001f\u007f]/.test(url)) {
+    fail('E_INVALID_ARG', 'url must not contain control characters');
+  }
+  return url;
+}
+
+function cloneTimeoutMs() {
+  const raw = Number(process.env.SPARKEL_CLONE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 120000;
 }
 
 export class Host {
@@ -318,6 +334,73 @@ export class Host {
       () => undefined,
     );
     return run;
+  }
+
+  workspaceClone(args = {}) {
+    const run = this.workspaceQueue.then(
+      () => this._workspaceClone(args),
+      () => this._workspaceClone(args),
+    );
+    this.workspaceQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async _workspaceClone(args = {}) {
+    const url = validateCloneUrl(args.url);
+    const target = expandFolderPath(args.dest);
+    let dest = target;
+    if (fs.existsSync(target)) {
+      const st = fs.lstatSync(target);
+      if (st.isSymbolicLink()) {
+        fail('E_PATH_OUTSIDE', 'clone destination must not be a symbolic link', { path: target });
+      }
+      if (!st.isDirectory()) {
+        fail('E_INVALID_ARG', 'clone destination exists and is not a directory', { path: target });
+      }
+      if (dirIsNonEmpty(target)) {
+        fail('E_CONFLICT', 'clone destination is not empty', {
+          path: target,
+          exists: true,
+          is_dir: true,
+          non_empty: true,
+          is_git_repo: fs.existsSync(path.join(target, '.git')),
+        });
+      }
+      dest = fs.realpathSync(target);
+    } else {
+      const parent = path.dirname(target);
+      fs.mkdirSync(parent, { recursive: true });
+      dest = path.join(fs.realpathSync(parent), path.basename(target));
+    }
+    const created = !fs.existsSync(dest);
+    const timeoutMs = cloneTimeoutMs();
+    const res = await cloneRepo(url, dest, { timeoutMs });
+    if (!res.ok) {
+      if (created) {
+        try {
+          fs.rmSync(dest, { recursive: true, force: true });
+        } catch {
+          // best-effort cleanup of a dest we created
+        }
+      }
+      const stderr =
+        res.spawnError ||
+        res.stderr.trim() ||
+        (res.timedOut ? `git clone timed out after ${timeoutMs}ms` : 'git clone failed');
+      fail('E_GIT', res.timedOut ? 'git clone timed out' : 'git clone failed', {
+        action: 'clone',
+        code: res.code,
+        signal: res.signal,
+        timed_out: res.timedOut,
+        stderr: stderr.slice(0, 2000),
+      });
+    }
+    // Reuse the safe switch path: guards abort active runs before the atomic swap.
+    const switched = await this._workspaceUse({ path: dest, confirm: true });
+    return { ...switched, clone: { url } };
   }
 
   async _workspaceUse(args = {}) {

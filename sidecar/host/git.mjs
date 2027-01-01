@@ -38,6 +38,38 @@ function gitExec(root, args, { maxBuffer = 10 * 1024 * 1024 } = {}) {
   });
 }
 
+export function cloneRepo(url, dest, { timeoutMs = 120000 } = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      ['clone', '--', url, dest],
+      {
+        cwd: path.dirname(dest),
+        encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        env: {
+          ...process.env,
+          GIT_ALLOW_PROTOCOL: 'https:http:ssh:git:file',
+          GIT_TERMINAL_PROMPT: '0',
+        },
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          signal: err?.signal ?? null,
+          timedOut: Boolean(err && err.killed === true),
+          stdout: typeof stdout === 'string' ? stdout : '',
+          stderr: typeof stderr === 'string' ? stderr : '',
+          spawnError: err && err.code === 'ENOENT' ? err.message : null,
+        });
+      },
+    );
+  });
+}
+
 function gitFail(res, action) {
   const stderr = res.spawnError || res.stderr.trim() || `git ${action} failed`;
   fail('E_GIT', `git ${action} failed`, {
