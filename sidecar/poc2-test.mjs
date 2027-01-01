@@ -610,6 +610,73 @@ async function main() {
       listRec.entries.some((e) => e.name === 'subject/notes.md' && e.type === 'file' && e.size > 0),
       `entries=${listRec.entries.length}`,
     );
+
+    // ---- 7b. user-facing read/list: .sparkel readable, .git denied, AI tools unchanged ----
+    const userListRoot = await A.ok('user_list', { path: '.' });
+    const userRootNames = userListRoot.entries.map((e) => e.name);
+    const userListRec = await A.ok('user_list', { path: '.', recursive: true });
+    const userRecNames = userListRec.entries.map((e) => e.name);
+    check(
+      'user-list-includes-sparkel-excludes-git',
+      userRootNames.includes('.sparkel') &&
+        !userRootNames.includes('.git') &&
+        !userRecNames.some((n) => n.split('/').includes('.git')) &&
+        userRecNames.some((n) => n.startsWith('.sparkel/meta/')) &&
+        userRecNames.includes('subject/.sparkel/events.jsonl') &&
+        userRecNames.includes('subject/.sparkel/meta/manual.json') &&
+        userRecNames.includes('subject/.sparkel/extracts/e.txt') &&
+        userRecNames.includes('subject/.sparkel/uploads/asset_1.txt'),
+      `root=${userRootNames.join(',')} rec=${userRecNames.length}`,
+    );
+    const userEvents = await A.ok('user_read', { path: 'subject/.sparkel/events.jsonl' });
+    const userMeta = await A.ok('user_read', { path: 'subject/.sparkel/meta/manual.json' });
+    const userNote = await A.ok('user_read', { path: 'subject/notes.md' });
+    check(
+      'user-read-sparkel-text',
+      userEvents.kind === 'text' &&
+        userEvents.content.includes('"evt_1"') &&
+        userMeta.kind === 'text' &&
+        userMeta.content === '{}' &&
+        userNote.kind === 'text' &&
+        typeof userNote.content === 'string',
+      `events=${userEvents.kind} meta=${userMeta.kind} note=${userNote.kind}`,
+    );
+    const pngPixel = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const uploadsDir = path.join(mainWs, 'subject', '.sparkel', 'uploads');
+    const pixelPath = path.join(uploadsDir, 'ast_pixel.png');
+    const blobPath = path.join(uploadsDir, 'blob.bin');
+    fs.writeFileSync(pixelPath, pngPixel);
+    fs.writeFileSync(blobPath, Buffer.from([0, 1, 2, 3, 255, 0]));
+    const userImg = await A.ok('user_read', { path: 'subject/.sparkel/uploads/ast_pixel.png' });
+    const userBin = await A.ok('user_read', { path: 'subject/.sparkel/uploads/blob.bin' });
+    check(
+      'user-read-image-and-binary',
+      userImg.kind === 'image' &&
+        userImg.mime === 'image/png' &&
+        typeof userImg.data_base64 === 'string' &&
+        userImg.data_base64.length > 0 &&
+        userBin.kind === 'binary' &&
+        userBin.size === 6,
+      `img=${userImg.kind} bin=${userBin.kind}`,
+    );
+    fs.unlinkSync(pixelPath);
+    fs.unlinkSync(blobPath);
+    const userGitRead = await A.err('user_read', { path: '.git/HEAD' });
+    const userGitList = await A.err('user_list', { path: '.git' });
+    const aiSparkelRead = await A.err('fs_read', { path: 'subject/.sparkel/events.jsonl' });
+    const aiSparkelList = await A.ok('fs_list', { path: '.', recursive: true });
+    check(
+      'user-git-denied-ai-sparkel-denied',
+      userGitRead.code === 'E_PATH_OUTSIDE' &&
+        userGitList.code === 'E_PATH_OUTSIDE' &&
+        aiSparkelRead.code === 'E_PATH_OUTSIDE' &&
+        !aiSparkelList.entries.some((e) => e.name.split('/').includes('.sparkel')),
+      `gitRead=${userGitRead.code} gitList=${userGitList.code} aiSparkel=${aiSparkelRead.code}`,
+    );
+
     await A.ok('fs_write', { path: 'to-delete.txt', content: 'bye' });
     const del = await A.ok('fs_delete', { path: 'to-delete.txt' });
     const readDeleted = await A.err('fs_read', { path: 'to-delete.txt' });

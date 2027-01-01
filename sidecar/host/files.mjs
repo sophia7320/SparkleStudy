@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,6 +8,13 @@ import { resolveWorkspacePath } from './paths.mjs';
 const READ_LIMIT_BYTES = 256 * 1024;
 const MAX_RANGE_BYTES = 8 * 1024 * 1024;
 const HIDDEN_NAMES = new Set(['.sparkel', '.git']);
+const IMAGE_EXT_MIME = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+]);
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -378,10 +386,21 @@ export async function fsGrep(host, args = {}) {
   return { matches };
 }
 
-export async function fsList(host, args = {}) {
+function isTextBuffer(buf, truncated) {
+  if (buf.includes(0)) return false;
+  if (isUtf8(buf)) return true;
+  if (!truncated) return false;
+  for (let trim = 1; trim <= 3 && trim < buf.length; trim++) {
+    if (isUtf8(buf.subarray(0, buf.length - trim))) return true;
+  }
+  return false;
+}
+
+async function listFiles(host, args, { allowSparkel }) {
   const { root } = host.requireRoot();
   const rawPath = args.path === undefined || args.path === null ? '.' : args.path;
-  const { abs, rel } = resolveWorkspacePath(root, rawPath, { allowRoot: true });
+  const { abs } = resolveWorkspacePath(root, rawPath, { allowRoot: true, allowSparkel });
+  const hidden = allowSparkel ? new Set(['.git']) : HIDDEN_NAMES;
   let st;
   try {
     st = fs.statSync(abs);
@@ -402,7 +421,7 @@ export async function fsList(host, args = {}) {
     }
     list.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of list) {
-      if (HIDDEN_NAMES.has(entry.name)) continue;
+      if (hidden.has(entry.name)) continue;
       const childAbs = path.join(dirAbs, entry.name);
       let isDir = entry.isDirectory();
       let size = 0;
@@ -430,6 +449,62 @@ export async function fsList(host, args = {}) {
   };
   walk(abs, '');
   return { entries };
+}
+
+export async function fsList(host, args = {}) {
+  return listFiles(host, args, { allowSparkel: false });
+}
+
+export async function userList(host, args = {}) {
+  return listFiles(host, args, { allowSparkel: true });
+}
+
+export async function userRead(host, args = {}) {
+  const { store } = host.requireRoot();
+  const { abs, rel } = resolvePathArg(host, args.path, { allowSparkel: true });
+  let stat;
+  try {
+    stat = fs.statSync(abs);
+  } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') {
+      fail('E_NOT_FOUND', 'file not found', { path: rel });
+    }
+    throw e;
+  }
+  if (!stat.isFile()) fail('E_INVALID_ARG', 'not a regular file', { path: rel });
+  const version = store.getMeta(rel).version;
+  const imageMime = IMAGE_EXT_MIME.get(path.extname(abs).toLowerCase());
+  if (imageMime) {
+    return {
+      kind: 'image',
+      mime: imageMime,
+      data_base64: fs.readFileSync(abs).toString('base64'),
+      size: stat.size,
+      version,
+    };
+  }
+  const limit = Math.min(stat.size, READ_LIMIT_BYTES);
+  const buf = Buffer.alloc(limit);
+  let bytesRead = 0;
+  if (limit > 0) {
+    const fd = fs.openSync(abs, 'r');
+    try {
+      bytesRead = fs.readSync(fd, buf, 0, limit, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  const sample = buf.subarray(0, bytesRead);
+  const truncated = stat.size > bytesRead;
+  if (!isTextBuffer(sample, truncated)) {
+    return { kind: 'binary', size: stat.size, version };
+  }
+  return {
+    kind: 'text',
+    content: sample.toString('utf8'),
+    truncated,
+    version,
+  };
 }
 
 export async function fsDelete(host, args = {}) {

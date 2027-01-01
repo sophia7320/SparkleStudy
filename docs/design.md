@@ -65,6 +65,7 @@ logs/sidecar.log
 - 资源元数据按顶层路径归属：根文件写 `<workspace>/.sparkel/meta/<sha256(relpath)>.json`，科目内文件写 `<subject>/.sparkel/meta/<sha256(relpath)>.json`。
 - 默认 `.gitignore`：`**/.sparkel/events.jsonl`、`**/.sparkel/meta/`、`**/.sparkel/extracts/`（带 `**/` 前缀，匹配根及各级科目目录下的 `.sparkel/`）；跟踪所有 AI/用户文件与 `.sparkel/uploads/`。
 - 张力解决：**宿主硬编码的保留目录仅为根及科目目录下的 `.sparkel/`**（系统产生的事实数据：自动事件、上传原件、抽取缓存、资源元数据）；其余一律 AI 自组织，并在每个科目 `STRUCTURE.md` 中说明（含 `.sparkel/` 用途、panel 代码路径、掌握度判断文件位置）。
+- 可见性：用户界面可列出并读取工作区全部文件（含根及科目目录下的 `.sparkel/`）；`.sparkel/` 内容在 UI 中只读，`.git/` 始终隐藏且不可读。AI 文件工具（`fs_*`）仍禁止访问 `.sparkel/`、`.git/`（§4）。
 - 面板代码存放在工作区内 AI 选定路径（STRUCTURE.md 说明布局；清单以工作区 `*.html` 扫描为准），不走 `.sparkel/`。
 - 掌握度判断层是普通文件（AI 用通用文件工具写），无宿主专用接口。
 - 端口发现：Rust `spawn node` 后读取 stdout 首行 `PORT=<n> TOKEN=<hex>`，存入 `SidecarState`，前端启动时 `invoke("sidecar_info")` 取得；开发模式可用 `VITE_SIDECAR_PORT/TOKEN`。sidecar 异常退出时 Rust 回报 `error` 给顶栏。
@@ -75,7 +76,7 @@ logs/sidecar.log
 
 所有工具返回 `{ ok: true, ... }` 或 `{ ok:false, error:{ code, message, data? } }`；错误码：`E_PATH_OUTSIDE`、`E_NOT_FOUND`、`E_LOCK_TIMEOUT`、`E_LEASE_LOST`、`E_CONFLICT`、`E_INVALID_ARG`、`E_LIMIT`、`E_CANCELLED`、`E_NO_ASSET`、`E_GIT`（`data.stderr` 附 stderr 摘要）、`E_CONFIRM_REQUIRED`（非空目录初始化需确认）、`E_INTERNAL`（未归类异常）。
 
-**路径边界**：所有 path 相对 `workspace_dir`，规范化后必须落在工作区内（拒绝 `..`、绝对路径、symlink 逃逸）；`.sparkel/`、`.git/` 对文件工具禁止访问（`fs_*` 返回 `E_PATH_OUTSIDE`），`.sparkel/` 仅允许工具内经专用接口访问。
+**路径边界**：所有 path 相对 `workspace_dir`，规范化后必须落在工作区内（拒绝 `..`、绝对路径、symlink 逃逸）；AI 文件工具（`fs_*`）禁止访问 `.sparkel/`、`.git/`（返回 `E_PATH_OUTSIDE`），`.sparkel/` 仅允许工具内经专用接口访问；用户界面只读 RPC `user_list`/`user_read` 允许 `.sparkel/`、始终拒绝 `.git/`。
 
 | 工具 | 参数 | 返回关键字段 |
 |---|---|---|
@@ -111,7 +112,7 @@ logs/sidecar.log
 - 配置与密钥：`config.get`、`config.update`、`secrets.set {provider, api_key}` → `{provider, stored:true}`、`providers.list`（形状见 §11）。
 - 会话：`chat.run {message, subject?, conversation_id?}`、`run.cancel {run_id}`、`chat.reset`、`chat.history` → `{conversation_id, messages:[{message_id, role, blocks}]}`。
 - 工作区：`workspace.get`、`workspace.inspect {path}`、`workspace.use {path, confirm?}`。
-- 文件/资源：`fs_read`、`fs_write`、`fs_edit`、`fs_grep`、`fs_list`、`fs_delete`、`res_lock`、`res_renew`、`res_release`、`res_status`。
+- 文件/资源：`fs_read`、`fs_write`、`fs_edit`、`fs_grep`、`fs_list`、`fs_delete`、`res_lock`、`res_renew`、`res_release`、`res_status`；用户界面只读读取：`user_list {path, recursive?}` → `{entries:[{name,type,size}]}`（包含 `.sparkel/`、排除 `.git/`）、`user_read {path}` → 文本 `{kind:"text", content, version, truncated}`｜图片 `{kind:"image", mime, data_base64, size, version}`｜其他二进制 `{kind:"binary", size, version}`（不报错）。
 - 面板：`panel_list`、`panel_get`、`panel_edit`、`panel_save`、`panel_reload`、`panel_render`、`panel_theme`、`panel_bridge`、`panel_events`、`panel_capture`、`panel_capture_reply`。
 - 素材：`asset.upload`、`asset_list`、`asset_read`。
 - git：`git_status`、`git_diff`、`git_log`、`git_commit`。
@@ -206,7 +207,7 @@ logs/sidecar.log
 - **聊天**：自写消息流；消息气泡、可折叠工具调用块（name/args 摘要/状态/结果摘要，图片结果内联缩略图）、附件卡片、错误行内展示可重试。
 - **字号**：设置弹窗提供「界面字号」（12–22 px，整数/数值输入，默认 16），保存经 `config.update` 写入 `font_size` 并持久化；前端以根字号 CSS 变量 `--font-size-base` 驱动 `html` 字号，其余界面文本统一使用 rem/em，保存后即时生效（不重启），刷新/切换标签后保持；覆盖顶栏、侧栏文件树、文件查看/编辑、事件页、聊天消息（含 Markdown）、工具块与输入框；面板 iframe 内 AI 编写的 HTML 不随调。Mocha/Latte 两主题共用该变量。
 - **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
-- **当前实现现状**：单会话（仅根会话，`chat.history` 读取该会话历史；无会话切换 UI）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；`.sparkel/`、`.git/` 在文件列表与路径校验中隐藏/禁止访问；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
+- **当前实现现状**：单会话（仅根会话，`chat.history` 读取该会话历史；无会话切换 UI）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；文件树列出工作区全部文件（含根与各科目 `.sparkel/`），`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
 
 ## 11. 配置与密钥
 
@@ -222,7 +223,7 @@ logs/sidecar.log
 - 租约心跳 10s，TTL 60s；进程崩溃后 meta 中残留 `writing` 在下次启动清理为 `null`，`.tmp` 转 orphan。
 - 取消：run 取消信号经 Harness abort（`harness.abortTask` / `root.abort`）→ 中断工具、释放租约（未保存面板草稿保留）；已完成的原子提交不回滚。
 - 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；事件单文件 64MB。
-- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；工具只能访问工作区（`.sparkel` 仅系统工具）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB。
+- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 工具只能访问工作区（`.sparkel`/`.git` 对 AI 工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB。
 - 无系统级沙箱执行 AI 代码：面板只跑在 iframe 内；其他代码执行留待后置工具箱。
 
 ## 13. POC 验证项与验收点（按风险排序）
