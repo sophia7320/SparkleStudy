@@ -9,13 +9,10 @@ import { buildPanelDocument, PANEL_CSP } from './panel-template.mjs';
 const CAPTURE_MAX_BASE64 = 2 * 1024 * 1024;
 const CAPTURE_DEFAULT_TIMEOUT_MS = 3000;
 const CAPTURE_WIDTH = 1280;
-const CAPTURE_HEIGHT = 800;
-const HIDDEN_SIZES = [
-  { width: CAPTURE_WIDTH, height: CAPTURE_HEIGHT },
-  { width: 960, height: 600 },
-  { width: 720, height: 450 },
-];
 const BRIDGE_TYPES = new Set(['ready', 'state', 'event', 'error', 'capture.reply']);
+const BRIDGE_PAYLOAD_MAX_BYTES = 16 * 1024;
+const BRIDGE_RATE_LIMIT = 50;
+const BRIDGE_RATE_WINDOW_MS = 1000;
 const EVENT_LOG_LIMIT = 200;
 
 function captureTimeout(value) {
@@ -53,36 +50,28 @@ export class PanelHost {
     this.host = host;
     this.onEvent = null;
     this.clientCount = () => 0;
-    this.baseUrl = null;
-    this.baseToken = null;
     this.theme = 'mocha';
     this.drafts = new Map();
     this.states = new Map();
     this.pendingCaptures = new Map();
-    this.captureDocs = new Map();
     this.bridgeLog = [];
-    this.captureSeq = 0;
-  }
-
-  setBaseUrl(url, token = null) {
-    this.baseUrl = typeof url === 'string' && url ? url.replace(/\/$/, '') : null;
-    this.baseToken = typeof token === 'string' && token ? token : null;
+    this.bridgeRate = new Map();
   }
 
   reset() {
     this.releasePending('reset');
     this.drafts.clear();
     this.states.clear();
-    this.captureDocs.clear();
     this.bridgeLog = [];
+    this.bridgeRate.clear();
   }
 
   shutdown() {
     this.releasePending('shutdown');
     this.drafts.clear();
     this.states.clear();
-    this.captureDocs.clear();
     this.pendingCaptures.clear();
+    this.bridgeRate.clear();
   }
 
   releasePending(reason) {
@@ -120,6 +109,17 @@ export class PanelHost {
     }
     if (!stat.isFile()) fail('E_INVALID_ARG', 'panel is not a regular file', { path: rel });
     return fs.readFileSync(abs, 'utf8');
+  }
+
+  assertPanelFile(rel, abs) {
+    let stat;
+    try {
+      stat = fs.statSync(abs);
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') fail('E_NOT_FOUND', 'panel not found', { path: rel });
+      throw e;
+    }
+    if (!stat.isFile()) fail('E_INVALID_ARG', 'panel is not a regular file', { path: rel });
   }
 
   ensureDraft(rel, abs, store) {
@@ -223,9 +223,10 @@ export class PanelHost {
     const draft = this.ensureDraft(rel, abs, store);
     const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
     const isSubagent = args.caller?.kind === 'subagent';
+    const held = store.activeLease(rel);
     let lease;
+    let ownsLease = false;
     if (isSubagent) {
-      const held = store.activeLease(rel);
       if (!held || held.writer !== writer) {
         fail('E_CONFLICT', 'subagent has no lease for this path; pass it in grants or call res_lock first', {
           path: rel,
@@ -233,14 +234,17 @@ export class PanelHost {
         });
       }
       lease = held;
+    } else if (held && held.writer === writer) {
+      lease = held;
     } else {
       lease = await store.acquire(rel, { writer, waitMs: args.wait_ms });
+      ownsLease = true;
     }
     let written;
     try {
       written = await writeWithLease(store, rel, abs, draft.code, lease.lease_id);
     } finally {
-      if (!isSubagent) {
+      if (ownsLease) {
         try {
           store.release(lease.lease_id);
         } catch {
@@ -292,19 +296,19 @@ export class PanelHost {
   render(args = {}) {
     const { abs, rel, store } = this.resolvePanel(args.panel_path);
     const draft = this.ensureDraft(rel, abs, store);
+    const bridgeNonce = crypto.randomBytes(16).toString('hex');
     return {
       panel_path: rel,
       draft_id: draft.draft_id,
       dirty: draft.dirty,
       committed_version: draft.committed_version,
+      bridge_nonce: bridgeNonce,
       csp: PANEL_CSP,
       theme: this.theme,
       srcdoc: buildPanelDocument({
         code: draft.code,
-        panelId: rel,
         theme: this.theme,
-        state: null,
-        captureMode: 'iframe',
+        nonce: bridgeNonce,
       }),
     };
   }
@@ -318,7 +322,8 @@ export class PanelHost {
   }
 
   bridge(args = {}) {
-    const { rel } = this.resolvePanel(args.panel_path);
+    const { abs, rel } = this.resolvePanel(args.panel_path);
+    this.assertPanelFile(rel, abs);
     if (typeof args.type !== 'string' || !BRIDGE_TYPES.has(args.type)) {
       fail('E_INVALID_ARG', 'type must be one of ready, state, event, error, capture.reply');
     }
@@ -328,6 +333,14 @@ export class PanelHost {
     if (args.type === 'event' && (typeof payload.kind !== 'string' || payload.kind.length === 0)) {
       fail('E_INVALID_ARG', 'event payload.kind must be a non-empty string');
     }
+    const payloadBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    if (payloadBytes > BRIDGE_PAYLOAD_MAX_BYTES) {
+      fail('E_LIMIT', `bridge payload exceeds ${BRIDGE_PAYLOAD_MAX_BYTES} bytes`, {
+        bytes: payloadBytes,
+        max: BRIDGE_PAYLOAD_MAX_BYTES,
+      });
+    }
+    this.checkBridgeRate(rel);
     const ts = new Date().toISOString();
     const record = {
       panel_path: rel,
@@ -341,21 +354,10 @@ export class PanelHost {
       if (args.type === 'state') {
         this.states.set(rel, { state: payload.state === undefined ? null : payload.state, ts });
       }
-      eventId = `evt_${crypto.randomUUID()}`;
-      const subject = rel.includes('/') ? rel.split('/')[0] : '.';
+      const subject = rel.includes('/') ? rel.split('/')[0] : null;
       const kind = args.type === 'state' ? 'panel.state' : args.type === 'error' ? 'panel.error' : 'panel.event';
-      const entry = {
-        id: eventId,
-        ts,
-        subject,
-        kind,
-        actor: 'user',
-        source: 'panel',
-        payload: record,
-      };
-      const logDir = path.join(this.host.root, subject === '.' ? '' : subject, '.sparkel');
-      fs.mkdirSync(logDir, { recursive: true });
-      fs.appendFileSync(path.join(logDir, 'events.jsonl'), `${JSON.stringify(entry)}\n`, 'utf8');
+      const entry = this.host.appendHostEvent(subject, kind, record, { actor: 'user', source: 'panel' });
+      eventId = entry.id;
       record.event_id = eventId;
     }
     this.bridgeLog.push(record);
@@ -364,12 +366,20 @@ export class PanelHost {
     return { recorded: true, event_id: eventId, type: args.type };
   }
 
-  events() {
-    return { events: this.bridgeLog };
+  checkBridgeRate(rel) {
+    const now = Date.now();
+    const times = (this.bridgeRate.get(rel) ?? []).filter((t) => now - t < BRIDGE_RATE_WINDOW_MS);
+    if (times.length >= BRIDGE_RATE_LIMIT) {
+      fail('E_LIMIT', `bridge rate limit exceeded (max ${BRIDGE_RATE_LIMIT}/${BRIDGE_RATE_WINDOW_MS}ms)`, {
+        panel_path: rel,
+      });
+    }
+    times.push(now);
+    this.bridgeRate.set(rel, times);
   }
 
-  captureDocument(requestId) {
-    return this.captureDocs.get(requestId) ?? null;
+  events() {
+    return { events: this.bridgeLog };
   }
 
   captureReply(args = {}) {
@@ -385,41 +395,23 @@ export class PanelHost {
 
   requestCapture(event, timeoutMs) {
     const requestId = `cap_${crypto.randomUUID()}`;
-    if (event.mode === 'hidden') {
-      const html = buildPanelDocument({
-        code: event.code,
-        panelId: event.panelPath,
-        theme: this.theme,
-        state: event.state,
-        captureMode: 'hidden',
-      });
-      this.captureDocs.set(requestId, html);
-    }
     const requestEvent = {
       type: 'panel.capture.request',
       request_id: requestId,
       mode: event.mode,
       panel_path: event.panel_path,
       timeout_ms: timeoutMs,
-      ...(event.mode === 'hidden' && this.baseUrl
-        ? {
-            url: `${this.baseUrl}/capture/${requestId}${this.baseToken ? `?token=${encodeURIComponent(this.baseToken)}` : ''}`,
-          }
-        : {}),
-      ...(event.mode === 'hidden' ? { width: event.width, height: event.height } : {}),
     };
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (!this.pendingCaptures.has(requestId)) return;
         this.pendingCaptures.delete(requestId);
-        this.captureDocs.delete(requestId);
         resolve({ ok: false, error: 'timeout' });
       }, Math.max(1, timeoutMs));
       timer.unref?.();
       this.pendingCaptures.set(requestId, {
         finish: (reply) => {
           clearTimeout(timer);
-          this.captureDocs.delete(requestId);
           resolve(reply);
         },
       });
@@ -429,6 +421,10 @@ export class PanelHost {
 
   async capture(args = {}) {
     const { abs, rel, store } = this.resolvePanel(args.panel_path);
+    const modePref = args.mode;
+    if (modePref !== undefined && modePref !== null && modePref !== 'rasterizer' && modePref !== 'state') {
+      fail('E_INVALID_ARG', 'mode must be "rasterizer" or "state"');
+    }
     const draft = this.ensureDraft(rel, abs, store);
     const timeoutMs = captureTimeout(args.timeout_ms);
     const deadline = Date.now() + timeoutMs;
@@ -437,54 +433,10 @@ export class PanelHost {
     const clients = typeof this.clientCount === 'function' ? Number(this.clientCount()) || 0 : 0;
     const attempts = [];
     const startedAt = Date.now();
-    const modePref = args.mode;
 
     if (clients <= 0) {
-      attempts.push({ mode: 'hidden', error: 'no_client' });
-    } else if (modePref !== 'rasterizer' && modePref !== 'state') {
-      if (!this.baseUrl) {
-        attempts.push({ mode: 'hidden', error: 'no_base_url' });
-      } else {
-        for (const size of HIDDEN_SIZES) {
-          if (remaining() <= 20) break;
-          const reply = await this.requestCapture(
-            {
-              mode: 'hidden',
-              rel,
-              code: draft.code,
-              panelPath: rel,
-              state: stateSnap,
-              panel_path: rel,
-              width: size.width,
-              height: size.height,
-            },
-            remaining(),
-          );
-          const checked = validateCaptureReply(reply);
-          if (!checked.error) {
-            return {
-              image: checked.image,
-              width: checked.width,
-              height: checked.height,
-              mode: 'hidden',
-              bytes: checked.bytes,
-              base64_bytes: checked.image.length,
-              duration_ms: Date.now() - startedAt,
-              attempts,
-            };
-          }
-          attempts.push({ mode: 'hidden', width: size.width, error: checked.error });
-          if (checked.error !== 'too_large' && checked.error !== 'too_wide') break;
-        }
-      }
-    }
-
-    if (
-      clients > 0 &&
-      remaining() > 20 &&
-      modePref !== 'state' &&
-      modePref !== 'hidden'
-    ) {
+      attempts.push({ mode: 'rasterizer', error: 'no_client' });
+    } else if (remaining() > 20 && modePref !== 'state') {
       const reply = await this.requestCapture(
         {
           mode: 'rasterizer',

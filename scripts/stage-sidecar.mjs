@@ -3,6 +3,7 @@
 // sidecar sources and their production dependency closure as Tauri resources.
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,30 +27,55 @@ fs.chmodSync(nodeBin, 0o755);
 // 2. Sidecar sources.
 fs.rmSync(stage, { recursive: true, force: true });
 fs.mkdirSync(stage, { recursive: true });
-for (const item of ['server.mjs', 'external.mjs', 'host', 'pi-adapter', 'skills']) {
+const stageItems = ['server.mjs', 'external.mjs', 'host', 'pi-adapter', 'skills'];
+for (const item of stageItems) {
   fs.cpSync(path.join(root, 'sidecar', item), path.join(stage, item), { recursive: true });
 }
 
-// Validate the relative import closure of staged modules (fail fast on missed files).
+// 2b. Validate required files, relative import closure, and staged module syntax.
+const requiredStaged = [
+  'server.mjs',
+  'external.mjs',
+  'host/index.mjs',
+  'host/panels.mjs',
+  'host/panel-template.mjs',
+  'host/resources.mjs',
+  'pi-adapter/index.mjs',
+  'skills/sparkelstudy/SKILL.md',
+];
+for (const rel of requiredStaged) {
+  if (!fs.existsSync(path.join(stage, rel))) {
+    throw new Error(`staged sidecar runtime missing required file: ${rel}`);
+  }
+}
+
 function stagedModules(dir) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...stagedModules(full));
-    else if (entry.name.endsWith('.mjs')) out.push(full);
+    else if (entry.isFile() && entry.name.endsWith('.mjs')) out.push(full);
   }
   return out;
 }
+const importRe = /(?:from\s*|\bimport\s*\(\s*)(['"])(\.{1,2}\/[^'"]+)\1/g;
 for (const file of stagedModules(stage)) {
   const source = fs.readFileSync(file, 'utf8');
-  for (const match of source.matchAll(/(?:from\s+|import\s*\(\s*|import\s+)['"](\.[^'"]+)['"]/g)) {
-    const target = path.resolve(path.dirname(file), match[1]);
+  for (const match of source.matchAll(importRe)) {
+    const target = path.resolve(path.dirname(file), match[2]);
     if (!target.startsWith(stage + path.sep)) {
-      throw new Error(`relative import escapes staged sidecar: ${match[1]} in ${path.relative(stage, file)}`);
+      throw new Error(`relative import escapes staged sidecar: ${match[2]} in ${path.relative(stage, file)}`);
     }
     if (!fs.existsSync(target)) {
-      throw new Error(`staged sidecar import missing: ${match[1]} in ${path.relative(stage, file)}`);
+      throw new Error(`staged sidecar import missing: ${match[2]} in ${path.relative(stage, file)}`);
     }
+  }
+}
+
+for (const rel of ['server.mjs', 'external.mjs', 'host/index.mjs', 'pi-adapter/index.mjs']) {
+  const check = spawnSync(process.execPath, ['--check', path.join(stage, rel)], { encoding: 'utf8' });
+  if (check.status !== 0) {
+    throw new Error(`staged syntax check failed for ${rel}: ${(check.stderr || check.stdout || '').trim().slice(0, 400)}`);
   }
 }
 

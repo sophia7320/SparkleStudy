@@ -134,6 +134,14 @@ const MIME = {
 function startStaticServer() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/navigated.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(`<!doctype html><html><body data-nav="1"><script>
+parent.postMessage({ v: 1, ns: 'ss', nonce: 'forged-after-nav', type: 'event', payload: { kind: 'after_nav_forged', nonce: 'forged-after-nav' } }, '*');
+setTimeout(function () { parent.postMessage({ v: 1, ns: 'ss', type: 'event', payload: { kind: 'after_nav_nonce' } }, '*'); }, 120);
+</script></body></html>`);
+      return;
+    }
     let rel = decodeURIComponent(url.pathname);
     if (rel === '/') rel = '/index.html';
     const abs = path.join(distDir, rel);
@@ -534,6 +542,28 @@ h1{font-size:28px;}
 </style></head>
 <body><h1>SIMPLE_MARKER</h1><p>OLD_FLOW_PANEL</p></body></html>`;
 
+const PROBE_PANEL = `<!doctype html>
+<!-- <head> -->
+<html><head><meta charset="utf-8"><title>probe</title></head>
+<body><div id="probe">PROBE_MARKER</div>
+<script>
+window.__fetchResult = 'pending';
+window.__cspViolations = [];
+document.addEventListener('securitypolicyviolation', function (ev) {
+  window.__cspViolations.push(ev.effectiveDirective || ev.violatedDirective || 'csp');
+});
+try {
+  fetch('http://127.0.0.1:9/csp-probe').then(function () {
+    window.__fetchResult = 'allowed';
+  }, function (e) {
+    window.__fetchResult = 'blocked:' + ((e && e.name) || 'err');
+  });
+} catch (e) {
+  window.__fetchResult = 'blocked:' + ((e && e.name) || 'err');
+}
+</script>
+</body></html>`;
+
 async function main() {
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     throw new Error('dist/index.html missing: run npm run build first');
@@ -547,6 +577,7 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\nE2E\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'canvas.html'), CANVAS_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'simple.html'), SIMPLE_PANEL, 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'probe.html'), PROBE_PANEL, 'utf8');
 
   const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
   const rpc = rpcClient(sidecar.port, sidecar.token);
@@ -989,6 +1020,124 @@ async function main() {
         capSimple.mode === 'rasterizer',
       `info=${JSON.stringify(simpleInfo)} samples=${JSON.stringify(simplePixels.samples)} darkPixels=${simplePixels.regionCount}`,
     );
+
+    // ---------- 8) CSP first-injection survives fake <head>, bridge nonce, navigation lock ----------
+    await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/probe.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('PROBE_MARKER') === true`,
+      'probe panel srcdoc',
+    );
+    const probeDoc = await page.eval(`document.querySelector('.panel-frame')?.getAttribute('srcdoc') || ''`);
+    check(
+      'probe-csp-meta-before-fake-head',
+      probeDoc.startsWith('<!doctype html><head><meta http-equiv="Content-Security-Policy"') &&
+        probeDoc.indexOf('Content-Security-Policy') < probeDoc.indexOf('<!-- <head> -->') &&
+        probeDoc.includes("form-action 'none'") &&
+        probeDoc.includes("base-uri 'none'"),
+      `head=${probeDoc.slice(0, 80)}`,
+    );
+    await page.waitForIframe(`document.getElementById('probe')?.textContent === 'PROBE_MARKER'`, 'probe panel ready');
+    const cspProbe = await waitFor(async () => {
+      try {
+        return await page.iframeEval(`(() => {
+          if (!Array.isArray(window.__cspViolations) || window.__cspViolations.length === 0) return null;
+          if (String(window.__fetchResult).startsWith('pending')) return null;
+          return { violations: window.__cspViolations, fetchResult: window.__fetchResult };
+        })()`);
+      } catch {
+        return null;
+      }
+    }, 6000, 'CSP probe result');
+    check(
+      'probe-csp-blocks-connect-despite-fake-head',
+      cspProbe.violations.includes('connect-src') && String(cspProbe.fetchResult).startsWith('blocked:'),
+      JSON.stringify(cspProbe),
+    );
+
+    await page.iframeEval(`(() => {
+      window.parent.postMessage({ v: 1, ns: 'ss', nonce: 'deadbeef', type: 'event', payload: { kind: 'forged_nonce', data: {} } }, '*');
+      window.ss.event('legit_probe', { ok: true });
+      return true;
+    })()`);
+    await waitFor(async () => {
+      const log = await rpc.ok('panel_events');
+      return log.events.some((e) => e.type === 'event' && e.payload?.kind === 'legit_probe');
+    }, 5000, 'legit bridge event');
+    await sleep(200);
+    const logAfterForge = await rpc.ok('panel_events');
+    check(
+      'probe-forged-nonce-rejected',
+      logAfterForge.events.some((e) => e.type === 'event' && e.payload?.kind === 'legit_probe') &&
+        !logAfterForge.events.some((e) => e.type === 'event' && e.payload?.kind === 'forged_nonce'),
+      `kinds=${logAfterForge.events.filter((e) => e.type === 'event').map((e) => e.payload?.kind).join(',')}`,
+    );
+
+    await page
+      .iframeEval(`window.location.href = 'http://127.0.0.1:${staticInfo.port}/navigated.html'`)
+      .catch(() => undefined);
+    await waitFor(async () => {
+      try {
+        return await page.iframeEval(`document.body?.dataset?.nav === '1'`);
+      } catch {
+        return false;
+      }
+    }, 6000, 'iframe navigation');
+    const navErr = await waitFor(
+      () => page.eval(`(() => { const el = document.querySelector('.panel-error'); return el && el.textContent.includes('桥接已停用') ? el.textContent : null; })()`),
+      5000,
+      'navigation error banner',
+    );
+    await sleep(350);
+    const logAfterNav = await rpc.ok('panel_events');
+    check(
+      'probe-navigation-disables-bridge',
+      Boolean(navErr) &&
+        !logAfterNav.events.some((e) => e.type === 'event' && String(e.payload?.kind ?? '').startsWith('after_nav')),
+      `err=${navErr} kinds=${logAfterNav.events.filter((e) => e.type === 'event').map((e) => e.payload?.kind).join(',')}`,
+    );
+
+    await page.eval(`(() => {
+      const btn = [...document.querySelectorAll('.panel-actions button')].find((el) => el.textContent.includes('重载'));
+      if (btn) btn.click();
+      return Boolean(btn);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('PROBE_MARKER') === true`,
+      'probe panel reloaded after navigation',
+    );
+    await page.waitForIframe(`document.getElementById('probe')?.textContent === 'PROBE_MARKER'`, 'reloaded probe ready');
+    const saveDisabled = await page.eval(`(() => {
+      const btn = [...document.querySelectorAll('.panel-actions button')].find((el) => el.textContent.includes('保存'));
+      return btn ? btn.disabled : null;
+    })()`);
+    check('save-button-disabled-when-clean', saveDisabled === true, `disabled=${saveDisabled}`);
+
+    await rpc.ok('panel_edit', {
+      panel_path: 'math/probe.html',
+      edits: [{ old: 'PROBE_MARKER', new: 'PROBE_MARKER_EDITED' }],
+    });
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('PROBE_MARKER_EDITED') === true`,
+      'probe panel dirty refresh',
+    );
+    await waitFor(
+      () =>
+        page.eval(`(() => {
+          const btn = [...document.querySelectorAll('.panel-actions button')].find((el) => el.textContent.includes('保存'));
+          return btn ? btn.disabled === false : false;
+        })()`),
+      5000,
+      'save button enabled when dirty',
+    );
+    const saveEnabled = await page.eval(`(() => {
+      const btn = [...document.querySelectorAll('.panel-actions button')].find((el) => el.textContent.includes('保存'));
+      return btn ? btn.disabled === false : false;
+    })()`);
+    check('save-button-enabled-when-dirty', saveEnabled === true, `enabled=${saveEnabled}`);
   } catch (e) {
     failures.push(`unexpected: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     console.log(`FAIL unexpected — ${e instanceof Error ? e.message : String(e)}`);

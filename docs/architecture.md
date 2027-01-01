@@ -26,14 +26,14 @@ SparkelStudy 是单人自用的 agent-native 学习桌面应用：Tauri 2 桌面
 ```mermaid
 flowchart LR
   subgraph Tauri["Tauri 2 Rust 壳 (src-tauri/src/main.rs)"]
-    R["spawn_sidecar / SidecarState<br/>sidecar_info · capture_panel · close_app"]
+    R["spawn_sidecar / SidecarState<br/>sidecar_info · close_app"]
   end
   subgraph Web["WebView 前端 (src/, React 19 + Vite)"]
     FE["Shell / PanelWorkspace / ChatPage<br/>sidecar-rpc.ts (HTTP+SSE)"]
     IF["面板 iframe<br/>sandbox=allow-scripts + CSP"]
   end
   subgraph SC["Node sidecar (sidecar/server.mjs, 单进程 127.0.0.1:随机端口)"]
-    HTTP["HTTP: /rpc/:method · /health · /echo · /capture/:id<br/>鉴权 token; CORS *"]
+    HTTP["HTTP: /rpc/:method · /health · /echo<br/>仅头 token 鉴权; CORS 限应用/本地源; /poc/* release 关闭"]
     SSE["SSE: /events (chat/panel/approval/subagent)"]
     HOST["host/*: Workspace(Config/Secrets) · ResourceStore · PanelHost<br/>EventLog · Ingest · RefStore · GitService · BashRunner · skills"]
     ADP["pi-adapter/*: Harness(pi-durable) · resolveChatSetup(pi-ai)<br/>chat-session · tools · subagents · approvals · EventNormalizer"]
@@ -47,7 +47,7 @@ flowchart LR
   SC -->|"stdout PORT/TOKEN (启动握手)"| R
   FE <-->|"postMessage v1/ns=ss"| IF
   FE -->|"HTTP RPC: POST /rpc/* + Bearer token"| HTTP
-  FE -->|"SSE: GET /events?token="| SSE
+  FE -->|"SSE: GET /events + Authorization 头（fetch 流）"| SSE
   HTTP --> HOST
   HTTP --> ADP
   ADP -->|"工具 execute"| HOST
@@ -57,25 +57,25 @@ flowchart LR
   ADP --> APP
   HOST -->|allowlist + 私网拦截| NET
   ADP -->|pi-ai provider 请求| LLM
-  R -->|"隐藏 WebView /capture/:id"| HTTP
+  R -.->|"release 注入 SPARKEL_RELEASE=1"| SC
 ```
 
 **启动与打包**
 - dev（`tauri dev`）：`beforeDevCommand` 为 `node scripts/stage-sidecar.mjs && npm run dev`，Vite 监听 `localhost:1420`。Rust debug 模式用系统 `node`、`cwd=<项目根>` 启动 `<项目根>/sidecar/server.mjs`；`sidecar_info()` 返回 `{port, token, pid}`。浏览器/dev 模式可用 `VITE_SIDECAR_PORT` + `VITE_SIDECAR_TOKEN`。
 - release（`tauri build`）：`beforeBuildCommand` 为 `npm run build && node scripts/stage-sidecar.mjs`。Rust release 模式使用可执行文件同目录的 `sparkelstudy-node` 与 `<resource_dir>/sidecar/server.mjs`（cwd `<resource_dir>/sidecar`）。`bundle.externalBin=["binaries/sparkelstudy-node"]`，`resources.sidecar-runtime → sidecar`。
-- `scripts/stage-sidecar.mjs`：仅识别 `linux-x64 → x86_64-unknown-linux-gnu`、`linux-arm64 → aarch64-unknown-linux-gnu`；复制当前 `process.execPath` 为 `src-tauri/binaries/sparkelstudy-node-<triple>`；复制 `server.mjs`、`external.mjs`、`host/`、`pi-adapter/`、`skills/` 到 `src-tauri/sidecar-runtime/`，并校验 staged `.mjs` 的相对 import 闭包（缺失或逃出目录即失败）；从 `package-lock.json` 解析 `pi-ai`、`pi-durable`、`pi-agent-core`、`chord`、`pdfjs-dist` 的生产依赖闭包一并复制。`src-tauri/binaries/`、`src-tauri/sidecar-runtime/` 被仓库 `.gitignore` 忽略，由 staging 重新生成。
-- Rust `spawn_sidecar` 从 stdout 读取首个含 `PORT=`/`TOKEN=` 的行（token 为 ≥32 字符偶数长度十六进制），超时 10s；stdin 置空、stderr 继承；`RunEvent::Exit` 时 kill 并 wait 子进程。token 为 `crypto.randomBytes(32).toString('hex')`。
-- 主窗口（`tauri.conf.json`）：label `main`，1240×860；`app.security.csp = null`；`onNewWindow = {action:"allowDefault", urls:["https://*","http://*"]}`；capability `default` 授予 `core:default`、`dialog:default`。
+- `scripts/stage-sidecar.mjs`：仅识别 `linux-x64 → x86_64-unknown-linux-gnu`、`linux-arm64 → aarch64-unknown-linux-gnu`；复制当前 `process.execPath` 为 `src-tauri/binaries/sparkelstudy-node-<triple>`；复制 `server.mjs`、`external.mjs`、`host/`、`pi-adapter/`、`skills/` 到 `src-tauri/sidecar-runtime/`；随后校验关键文件存在、扫描 staged `.mjs` 的相对 import 闭包（缺失或逃出目录即失败）、对 `server.mjs`/`external.mjs`/`host/index.mjs`/`pi-adapter/index.mjs` 执行 `node --check`；从 `package-lock.json` 解析 `pi-ai`、`pi-durable`、`pi-agent-core`、`chord`、`pdfjs-dist` 的生产依赖闭包一并复制。`src-tauri/binaries/`、`src-tauri/sidecar-runtime/` 被仓库 `.gitignore` 忽略，由 staging 重新生成。
+- Rust `spawn_sidecar` 从 stdout 读取首个含 `PORT=`/`TOKEN=` 的行（token 为 ≥32 字符偶数长度十六进制），超时 10s；stdin 置空、stderr 继承；release 构建启动 sidecar 时注入环境变量 `SPARKEL_RELEASE=1`（关闭 `/poc/*` 测试路由）；`RunEvent::Exit` 时 kill 并 wait 子进程。token 为 `crypto.randomBytes(32).toString('hex')`。
+- 主窗口（`tauri.conf.json`）：label `main`，1240×860；`app.security.csp = null`（已知风险接受项：srcdoc 面板继承父 CSP，严格策略会阻断面板内联脚本/样式；放宽到 `unsafe-inline` 又失去主窗口内联保护且需验证 dev HMR/Tauri 注入；补偿控制与残余风险见 §7 与 `docs/design.md` §12.1）；`onNewWindow = {action:"allowDefault", urls:["https://*","http://*"]}`；capability `default` 授予 `core:default`、`dialog:default`。
 
 ## 3. 模块分解
 
 | 路径 | 职责与关键符号 |
 |---|---|
-| `src-tauri/src/main.rs` | Tauri 命令 `sidecar_info`、`capture_panel`（隐藏 WebView + WebKitGTK `snapshot`，默认 1280×800，宽 100–1280、高 100–4000，`settle_ms` 350、`timeout_ms` 3000ms）、`write_results`、`save_screenshot`、`close_app`；`spawn_sidecar` / `parse_sidecar_line` / `SidecarState`；`verification/` 输出目录取自 `CARGO_MANIFEST_DIR` 上级（已被 `.gitignore` 忽略，不入版本库） |
+| `src-tauri/src/main.rs` | Tauri 命令 `sidecar_info`、`write_results`、`save_screenshot`、`close_app`（已移除隐藏 WebView `capture_panel`/窗口快照）；`spawn_sidecar`（release 注入 `SPARKEL_RELEASE=1`）/ `parse_sidecar_line` / `SidecarState`；`verification/` 输出目录取自 `CARGO_MANIFEST_DIR` 上级 |
 | `src/App.tsx`、`src/main.tsx`、`src/VerifyApp.tsx`、`src/verify.ts`、`src/panel.html` | 入口按 `?verify=1` 或 `VITE_AUTOCLOSE=1` 切换自检页；`verify.ts` 三项检查（iframe 沙箱/CSP/无 Tauri 访问、截图读回、sidecar `/health`+`/echo`+`/events` hello）；`main.tsx` 按 `prefers-color-scheme` 设初始主题 |
-| `src/sidecar-rpc.ts` | `resolveSidecarBase()`（Tauri `invoke('sidecar_info')` 或 `VITE_SIDECAR_*`）、`rpc<T>(base, method, params)`（`POST /rpc/<method>`，解析 `{ok,result,error}`，抛 `SidecarRpcError{code,data}`）、`sidecarSseUrl`、`sidecarFetch`、`isTauri` |
+| `src/sidecar-rpc.ts` | `resolveSidecarBase()`（Tauri `invoke('sidecar_info')` 或 `VITE_SIDECAR_*`）、`rpc<T>(base, method, params)`（`POST /rpc/<method>`，解析 `{ok,result,error}`，抛 `SidecarRpcError{code,data}`）、`sidecarFetch`（Authorization 头）、`readSidecarSse`（fetch 流解析 SSE，替代 EventSource/query token）、`isTauri` |
 | `src/shell/Shell.tsx` | 固定外壳：顶栏（工作区、科目、模型、设置、运行状态/停止、主题）、侧栏、主区三标签 `panel/chat/knowledge`、文件/事件视图切换、引导卡片（缺根文件或科目时写 localStorage `sparkel.onboarding.dismissed:<dir>` 并发送固定消息）、设置弹窗、工作区选择器；从 `config.get`/`workspace.get`/`fs_list .` 读取状态 |
-| `src/PanelWorkspace.tsx` | 按科目过滤面板 tabs；`panel_list`/`panel_render`/`panel_save`（`writer:'user'`）/`panel_reload`；iframe `sandbox="allow-scripts"` `srcDoc`；`postMessage` 桥（`ready/state/event/error/fetch/capture.reply` ↔ `init/theme.change/capture/fetch.reply`）；订阅 `/events` 处理 `panel.capture.request`（Tauri `invoke('capture_panel')` 或 iframe `capture`）与 `panel.draft/saved/reload/bridge`；保存/重载/全屏按钮 |
+| `src/PanelWorkspace.tsx` | 按科目过滤面板 tabs；`panel_list`/`panel_render`（返回 `bridge_nonce`）/`panel_save`（`writer:'user'`）/`panel_reload`；iframe `sandbox="allow-scripts"` `srcDoc`（key 含 nonce）；`postMessage` 桥（`ready/state/event/error/fetch/capture.reply` ↔ `init/theme.change/capture/fetch.reply`），只接受来源为当前 iframe 且带正确 nonce 的消息；iframe 桥 ready 后再次 load（导航）即禁用桥、拒绝消息并提示重载；`refreshToken` 变化时重扫列表并刷新当前激活面板；保存按钮 `dirty=false` 时禁用；经 `readSidecarSse`（fetch 流 + Authorization）订阅 `/events` 处理 `panel.capture.request`（仅 iframe `capture`）与 `panel.draft/saved/reload/bridge`；保存/重载/全屏按钮 |
 | `src/shell/ChatPage.tsx` | 科目 1:N 会话（`chat.sessions.list/create/select`）、`chat.history` 懒加载、`chat.run`、`run.cancel`、SSE 事件归并到线程（`pending` 期间缓冲直到拿到 `run_id`）、证据/工具块/图片/子代理状态/审批弹窗（`approval.respond`）、`ref.grant/list/revoke`、`asset.upload/asset_list`、附件标记 `[asset:<id>#p001]`、`subagent.status` 匹配 `parent_run_id`、互斥工具成功后 `onWorkspaceChanged` 刷新外壳 |
 | `src/shell/MarkdownText.tsx` | `react-markdown` + `remarkGfm` + `remarkMath` + `remarkDisplayDollars`，`normalizeMathDelimiters` 支持 `$`/`$$`/`\(...\)`/`\[...\]`（跳过代码块/行内码，未闭合保持字面量）；`rehypeKatex`、`rehypeHighlight`、`safeUrlTransform`（仅 `#`、http/https、相对路径）；外链 `target="_blank" rel="noopener noreferrer"`、锚点滚动、其它协议阻断；图片仅工作区相对路径经 `user_read` 转 data URL（上限 12MB，缓存 `imageCache`），远程图片不加载；`CodeBlock` 复制/换行；Mermaid 完成后动态 `import('mermaid')`、串行队列、`securityLevel:'strict'`、Catppuccin 变量映射、失败回退源码 |
 | `src/shell/FileView.tsx` | `user_read` 展示文本/图片/二进制；可编辑：根文件与普通文件；只读：`.sparkel/`、`STRUCTURE.md`；`.git` 禁止；保存走 `fs_write mode:'upsert'`（无 `writer` → 事件 actor `user`）；删除走 `fs_delete`（需路径含 `/`，二次确认）；文本截断提示 256KB |
@@ -85,14 +85,14 @@ flowchart LR
 | `src/shell/SettingsModal.tsx` | `providers.list` 选择 provider/model、Base URL、API Key（非空时 `secrets.set`）、字号 12–22、思考等级、`external_allowlist` 增删；保存调用 `config.update` |
 | `src/WorkspacePanel.tsx`、`src/AssetPanel.tsx` | 工作区选择/确认对话框（`workspace.inspect`→`workspace.use{confirm}`，Tauri 目录选择器）；`AssetPanel` 是自检页用的独立素材上传/列表组件（聊天页自带素材区） |
 | `src/styles.css` | Catppuccin Mocha/Latte CSS 变量（`data-theme`）、`--font-size-base`、全部外壳/聊天/Markdown/面板/知识点样式 |
-| `sidecar/server.mjs` | HTTP 服务与 `RPC_METHODS` 映射；token 鉴权（`Authorization: Bearer`、`x-sparkel-token`、query `token`，SHA-256 + `timingSafeEqual`）；CORS 头 `Access-Control-Allow-Origin:*`；`/events` SSE（`retry: 60000`，连接首条 `hello`）；`/capture/:id`；`/poc/events`、`/poc/run` 开发测试路由；`readBody` 默认 60MB、`asset.upload` 72MB；`broadcastEvent` 广播至全部 SSE 连接；`onChatEvent` 在 `run.ended` 时 `releaseByOwner(run_id)`，取消时级联取消子代理；`shutdown` 顺序关闭 chat/poc 会话与 Host |
+| `sidecar/server.mjs` | HTTP 服务与 `RPC_METHODS` 映射；token 鉴权仅接受请求头 `Authorization: Bearer`/`x-sparkel-token`（不接受 query token；SHA-256 + `timingSafeEqual`）；CORS 仅回显允许的应用源（tauri/localhost/本地测试源）与 `Vary: Origin`，非允许 `Origin` 返回 403；无 `/capture/*` 路由；`/events` SSE（`retry: 60000`，连接首条 `hello`）；`/poc/events`、`/poc/run` 开发测试路由在 `SPARKEL_RELEASE=1` 下返回 404；`readBody` 按 Buffer 字节计数/限额后 `Buffer.concat().toString('utf8')`（默认 60MB、`asset.upload` 72MB）；全路由 try/catch，畸形 percent-encoding pathname 返回 400 且进程存活；`broadcastEvent` 广播至全部 SSE 连接；`onChatEvent` 在 `run.ended` 时 `releaseByOwner(run_id)`，取消时级联取消子代理；`shutdown` 顺序关闭 chat/poc 会话与 Host |
 | `sidecar/host/workspace.mjs` | `Host`：组合 ConfigStore/SecretStore/ResourceStore/PanelHost/GitService/BashRunner/RefStore；`init` 读取已存工作区并 `initCleanup`；RPC 方法委托（`workspace.*`、`fs*`、`user*`、`res*`、`panel*`、`asset*`、`ref*`、`git*`、`events`、`knowledge`、`external.fetch`、`bash`）；`recordFsChange` 写 `system.save`/`system.preference_edit`/`system.root_file_edit`；`workspaceUse` 执行 `git init`+默认 `.gitignore`、重置 ResourceStore/PanelHost/BashRunner |
 | `sidecar/host/config.mjs` | `appDataDir()`（`SPARKEL_APPDATA` 或 `~/.local/share/com.sparkelstudy.app`）、`defaultConfig()`、`ConfigStore`（原子 `.sparkel-tmp`+rename，读取时校验/回落）、`SecretStore`（`secrets.json` 0600、目录 0700，加载时若存在则 chmod 收紧，原子写）、`THINKING_LEVELS`、`DEFAULT_THINKING_LEVEL='medium'`、`LIMIT_SPECS`/`DEFAULT_LIMITS`/`normalizeLimits`（`limits` 子键类型与范围校验，导出供资源层读取） |
 | `sidecar/host/paths.mjs` | `resolveWorkspacePath(root, raw, {allowRoot, allowSparkel})`：拒绝绝对路径/NUL/`..` 逃出/任何 `.git` 段/默认 `.sparkel` 段；realpath 后重查真实路径段（防工作区内 symlink 别名 `.git`/`.sparkel`）；`isAllowedRealPath`/`confinedRealPath` 供 symlink containment 复用；`toPosixRel` |
-| `sidecar/host/resources.mjs` | `ResourceStore`：按路径互斥租约、FIFO 等待队列、心跳（默认 10s，`ttl/3` 上限）、60s TTL、`acquire/renew/release/transferGrant/releaseSubagent/releaseByOwner/status/listLeases/initCleanup/shutdown`；meta 路径 `<顶层>/.sparkel/meta/<sha256(rel)>.json`（根文件落根 `.sparkel/meta/`） |
+| `sidecar/host/resources.mjs` | `ResourceStore`：按路径互斥租约、FIFO 等待队列、心跳（默认 10s，`ttl/3` 上限）、60s TTL、`acquire/renew/release/transferGrant/releaseSubagent/releaseByOwner/status/listLeases/initCleanup/shutdown`；meta 路径 `<顶层>/.sparkel/meta/<sha256(rel)>.json`（根文件落根 `.sparkel/meta/`）；`initCleanup` 仅重命名遗留 `.sparkel-tmp`（不触碰用户 `.tmp`） |
 | `sidecar/host/events.mjs` | `ulid()`（同毫秒单调递增，固定前缀 + 递增随机段）、`resolveSubject()`、`appendEvent()`（超 `events_max_bytes` 先轮转为 `.sparkel/events/archive-<ts>-<seq>.jsonl`）、`queryEvents()`（归档+当前聚合，最新在前，`since_id` 按追加顺序定位，过滤 `kind/since_id/from_ts/to_ts`，`limit` 1–1000 默认 100，`offset`） |
 | `sidecar/host/files.mjs` | `fsRead`（committed/live、`O_NOFOLLOW` 不跟随 symlink、range 按 fd 只读请求区间、默认 256KB 截断、range ≤8MB）、`fsWrite`（lease→`<abs>.<随机>.sparkel-tmp`（O_CREAT\|O_EXCL\|O_NOFOLLOW）→fsync→rename→version+1，`mode upsert/create/replace`）、`fsEdit`（`old/new` 唯一替换或 `hashline` 行哈希）、`fsGrep`（单文件 >2MB 跳过并计 `skipped_large`，symlink 校验 realpath/隐藏目录）、`fsList`/`userList`（symlink 条目校验 realpath/隐藏目录）、`userRead`（text/image/binary，≤256KB，图片 >10MB 返回 `E_LIMIT`）、`fsDelete`（仅普通文件，lstat 拒符号链接）；`writeWithLease`、`withLease`（子代理必须已持租约否则 `E_CONFLICT`；同 writer 已持租约则复用且不释放） |
-| `sidecar/host/panels.mjs`、`panel-template.mjs` | `PanelHost`：`list/get/edit/save/reload/render/setTheme/bridge/events/capture/captureReply/captureDocument`；内存草稿 `drafts`、最近状态 `states`、`pendingCaptures`、`captureDocs`、`bridgeLog`（保留 200 条）；`buildPanelDocument` 生成 srcdoc（CSP、主题、`ACTION` 桥脚本、无限画布包装） |
+| `sidecar/host/panels.mjs`、`panel-template.mjs` | `PanelHost`：`list/get/edit/save/reload/render/setTheme/bridge/events/capture/captureReply`；内存草稿 `drafts`、最近状态 `states`、`pendingCaptures`、`bridgeLog`（200 条）+ 桥限流窗口；`panel_save` 同 writer 已持租约复用，临时写走 `writeWithLease` 的 `.<random>.sparkel-tmp`（`O_CREAT\|O_EXCL\|O_NOFOLLOW`）；`render` 生成随机 `bridge_nonce` 并返回；`bridge` 校验 panel 真实存在、payload ≤16KB、50 次/秒限流，`state/event/error` 统一走 `appendEvent`（轮转/字节上限/ULID）；`capture` 仅 rasterizer + state 回落（`mode` 只接受 `rasterizer`/`state`）；`buildPanelDocument` 生成 srcdoc（CSP meta+主题+桥脚本置于文档最前 `doctype` 后，不按 `<head>` 正则注入；CSP 含 `form-action 'none'; base-uri 'none'`；桥脚本含 nonce，消息带 nonce；无限画布包装） |
 | `sidecar/host/ingest.mjs` | `assetUpload/assetList/assetRead`、`loadPdfjs`、`pageTextFromContent`、`kindForExt`、`pdfLimits()`/`assetReadLimits()`（大小/页数/文本/超时上限，环境变量可覆盖）；上传存 `<subject?>/.sparkel/uploads/<asset_id>.<ext>`；PDF 抽取到 `.sparkel/extracts/<asset_id>/`（`meta.json` + `pNNN.txt`，状态 `ok|partial|no_text`，超限 `E_LIMIT` 并删上传文件）；`assetList`/`assetRead` 经 `queryEvents` 跨归档读取 `system.upload` 事件保留原始 `name`/`mime`；`assetRead` 文本 ≤1MB、图片 ≤10MB、PDF `page_range` 跨度 ≤10 页且单次文本 ≤1MB（超限 `E_LIMIT`）；引用标记 `[asset:<id>#pNNN]` |
 | `sidecar/host/refs.mjs` | `RefStore`：会话内存授权 `grant/listGrants/revoke/clearConversation/promptGrants/read/listDir`；grant 记录 realpath + `dev`/`ino`，每次访问校验身份（变更/被替换返回 `E_REF_CHANGED`）、realpath 边界校验、目录列表（≤500，目录优先）、文本 200KB 分页按 UTF-8 字符边界续读（NUL 视为二进制）、图片 ≤10MB、PDF 按页抽取（大小/页数/文本/超时上限，超限 `E_REF_TOO_LARGE`）缓存到 `appdata/ref-extracts/<sha256(realpath)>/` |
 | `sidecar/host/knowledge.mjs` | `readKnowledgeSubject` / `listKnowledge`：只读解析 `KNOWLEDGE.jsonl`（读取前 symlink containment 校验，失败按缺失），容错计数 `skipped/invalid_paths/invalid_links/invalid_hierarchy`，归一化 `path`/`parent` 并降级悬空/自引用/成环父链（`hierarchy_warnings`），派生 `backlinks` 与 `unresolved` |
@@ -104,7 +104,7 @@ flowchart LR
 | `sidecar/pi-adapter/` | 唯一导入 `@earendil-works/*` 的位置：`provider.mjs`（POC provider 解析/faux）、`providers.mjs`（`listProviders` 内置目录）、`chat-provider.mjs`（`resolveChatSetup`）、`chat-session.mjs`（`openChatSession`：Harness/root/watch/run/history/reset/sessions/approvals/subagents）、`tools.mjs`（`createWorkspaceTools`）、`subagents.mjs`（`createSubagentManager`/`createSubagentTools`/`SubagentAnchorTask`）、`approvals.mjs`（`createApprovalGate`）、`poc-session.mjs`（`EventNormalizer`、`openPocSession`、`replayEventsFromEntries`）、`chat-faux-script.mjs`/`poc4-script.mjs`（faux 脚本）、`index.mjs` |
 | `sidecar/skills/sparkelstudy/SKILL.md` | 内置软件介绍技能（渐进披露：提示词仅列名称+简介，正文经 `skill_read` 读取） |
 | `scripts/stage-sidecar.mjs` | release 运行时 staging（见 §2） |
-| `sidecar/*-test.mjs` | 测试脚本：`poc1..5`、`mvp1`、`external`、`risk-confirm`、`knowledge`(+`knowledge-e2e`)、`ref-read`、`bash`、`host-hardening`（ULID 单调、租约复用、symlink 边界/临时文件、大文件预检、ref 分块/PDF/身份、config limits、secrets 权限）、`skill`、`thinking`(+`thinking-e2e`)、`panel-canvas-e2e`、`session-names`(+`session-names-e2e`) |
+| `sidecar/*-test.mjs` | 测试脚本：`poc1..5`、`mvp1`、`external`、`server-hardening`、`risk-confirm`、`knowledge`(+`knowledge-e2e`)、`ref-read`、`bash`、`host-hardening`（ULID 单调、租约复用、symlink 边界/临时文件、大文件预检、ref 分块/PDF/身份、config limits、secrets 权限）、`skill`、`thinking`(+`thinking-e2e`)、`panel-canvas-e2e`、`session-names`(+`session-names-e2e`) |
 
 **RPC 方法（`POST /rpc/<method>`）**：`config.get/update`、`secrets.set`、`providers.list`；`workspace.get/inspect/use`；`chat.run/reset/history`、`chat.sessions.list/create/select/rename/delete`、`approval.respond`、`run.cancel`；`fs_read/write/edit/grep/list/delete`、`user_list/user_read`、`res_lock/renew/release/status`；`git_status/diff/log/commit`；`panel_list/get/edit/save/reload/render/theme/bridge/events/capture/capture_reply`；`events.query`；`asset.upload/asset_list/asset_read`；`ref.grant/list/revoke`；`knowledge.list`；`external.fetch`。错误信封 `{ok:false,error:{code,message,data?}}`（`AppError` 映射；未知方法 HTTP 404，非法 JSON HTTP 400，其余业务错误 HTTP 200）。
 
@@ -165,7 +165,7 @@ flowchart TD
   C --> F["writeWithLease: 写 <abs>.<随机>.sparkel-tmp（O_CREAT|O_EXCL|O_NOFOLLOW）→ fsync"]
   E --> F
   F --> G{"提交前检查 lease 仍活跃?"}
-  G -- 否 --> H["E_LEASE_LOST, 删除 tmp"]
+  G -- 否 --> H["E_LEASE_LOST, 删除 .sparkel-tmp"]
   G -- 是 --> I["rename(tmp, abs) → fsync(dir)"]
   I --> J["meta.version+1, updated_at, writing=null"]
   J --> K["本次新获取的租约 finally 释放 (启动 FIFO 下一位); 复用租约不释放"]
@@ -188,39 +188,35 @@ sequenceDiagram
   participant SRV as server.mjs
   participant PH as PanelHost
   participant IF as iframe (srcdoc)
-  participant RS as Rust capture_panel
 
   FE->>SRV: panel_list {panels:[{path,subject,version,dirty}]}
   FE->>SRV: panel_render {panel_path}
-  SRV->>PH: render → buildPanelDocument(draft.code, theme, state=null, 'iframe')
-  SRV-->>FE: {srcdoc, draft_id, dirty, committed_version, csp, theme}
-  FE->>IF: iframe sandbox="allow-scripts" srcDoc(srcdoc)
-  IF->>FE: postMessage ready / state / event / error / fetch
+  SRV->>PH: render → buildPanelDocument(draft.code, theme, nonce)
+  SRV-->>FE: {srcdoc, bridge_nonce, draft_id, dirty, committed_version, csp, theme}
+  FE->>IF: iframe sandbox="allow-scripts" srcDoc(srcdoc)（key 含 nonce）
+  IF->>FE: postMessage ready / state / event / error / fetch（均带 nonce）
+  FE->>FE: 校验 event.source === iframe.contentWindow 且 nonce 匹配且未导航
   FE->>SRV: panel_bridge {panel_path,type,id,payload}
-  SRV->>PH: bridge() → 追加 panel.state/event/error 事件 + 广播 panel.bridge
+  SRV->>PH: bridge() → 校验 panel 存在/payload≤16KB/限流 → appendEvent（轮转）+ 广播 panel.bridge
   FE->>SRV: external.fetch {url}（fetch 桥转发）
   SRV-->>FE: {status,mime,base64,final_url} → postMessage fetch.reply
-  Note over PH,IF: AI panel_edit → 内存草稿 dirty + 广播 panel.draft(含 code) → FE refreshActive 重载 srcdoc
-  FE->>SRV: panel_save {panel_path, writer:'user'} 或 AI panel_save
-  SRV->>PH: save() → writeWithLease → version+1 → panel.saved
+  Note over PH,IF: AI panel_edit → 内存草稿 dirty + 广播 panel.draft(含 code) → FE refreshActive 重载 srcdoc（新 nonce）
+  FE->>SRV: panel_save {panel_path, writer:'user'} 或 AI panel_save（同 writer 已持租约时复用）
+  SRV->>PH: save() → writeWithLease(.sparkel-tmp) → version+1 → panel.saved
   SRV->>PH: panel_capture(panel_path)
-  PH-->>FE: SSE panel.capture.request {mode:'hidden', url:/capture/<id>?token=, width,height}
-  FE->>RS: Tauri invoke capture_panel({url,width,height,timeout_ms,settle_ms})
-  RS-->>FE: {image_base64,width,height,...}
-  FE->>SRV: panel_capture_reply {request_id, ok, image_base64, width, height, mode}
-  Note over PH,IF: hidden 失败/超时 → SSE panel.capture.request {mode:'rasterizer', panel_path}
-  PH->>FE: SSE request
+  PH-->>FE: SSE panel.capture.request {request_id, mode:'rasterizer', panel_path, timeout_ms}（无 url/token）
   FE->>IF: postMessage {type:'capture', id}
-  IF-->>FE: postMessage capture.reply {png_base64,width,height}
-  FE->>SRV: panel_capture_reply → PH.captureReply
-  Note over PH: 均失败 → 返回 {image_unavailable:true, mode:'state', state, reason, attempts}
+  IF-->>FE: postMessage capture.reply {nonce, png_base64,width,height}
+  FE->>SRV: panel_capture_reply {request_id, ok, image_base64, width, height, mode}
+  SRV->>PH: captureReply → validateCaptureReply
+  Note over PH: 无客户端/失败/超时 → 返回 {image_unavailable:true, mode:'state', state, reason, attempts}
 ```
 
-- 模板（`panel-template.mjs`）：`PANEL_CSP = default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'`；向 `<head>` 注入 CSP meta、Catppuccin 主题样式与自包含桥脚本；`wrapWorld` 把 `<body>` 内容包进 `#sparkel-viewport`（fixed 满屏 overflow hidden）> `#sparkel-world`（absolute left/top 0、width 100vw、transform-origin 0 0、overflow visible）。桥脚本提供 `window.ss`（`theme/post/ready/state/event/error/getState/onInit/onTheme/data/lastInit`）与 `window.sparkel`：`fetch(url)`/`fetchDataUrl(url)`（经 `fetch`/`fetch.reply` 桥走 `external.fetch`）、`canvas.{getView,setView,resetView,centerOn,screenToWorld,worldToScreen,MIN_SCALE=0.1,MAX_SCALE=8}`。无限画布交互：空白背景左键拖拽平移（交互元素选择器 `a,button,input,select,textarea,label,summary,option,[contenteditable],[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[data-sparkel-interactive]` 上不触发）、滚轮以光标为锚缩放并钳制 0.1–8、拖拽后的 click 抑制。桥内另含 rasterizer（遍历 DOM 绘制背景/边框/渐变/文本/canvas/img/表单值，按当前 `worldView` 反算可见世界矩形并重放 transform，输出 PNG）。
-- 桥消息信封 `{v:1, ns:'ss', type, id?, payload}`。iframe→宿主：`ready`、`state{state}`、`event{kind,data}`、`error{message,stack?}`、`fetch{url}`、`capture.reply{id,mime,png_base64?}|{id,error}`；宿主→iframe：`init{panelId,theme,data}`（data 仅为初始状态，前端传 `null`）、`state.request`、`theme.change{theme}`、`capture{id}`、`fetch.reply{id,payload:{ok,...}}`。前端校验 `event.source === iframe.contentWindow` 且 `v===1/ns==='ss'`；iframe 发送都用 `postMessage(..., '*')`。
+- 模板（`panel-template.mjs`）：`PANEL_CSP = default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'`；不按正则查找 `<head>`，而是保留原 doctype 并把 CSP meta、Catppuccin 主题样式与自包含桥脚本置于**文档最前**（注释/假 `<head>` 不影响）；每次 render 生成随机 `bridge_nonce` 注入桥脚本（`var NONCE=...`）；`wrapWorld` 把 `<body>` 内容包进 `#sparkel-viewport`（fixed 满屏 overflow hidden）> `#sparkel-world`（absolute left/top 0、width 100vw、transform-origin 0 0、overflow visible）。桥脚本提供 `window.ss`（`theme/post/ready/state/event/error/getState/onInit/onTheme/data/lastInit`）与 `window.sparkel`：`fetch(url)`/`fetchDataUrl(url)`（经 `fetch`/`fetch.reply` 桥走 `external.fetch`）、`canvas.{getView,setView,resetView,centerOn,screenToWorld,worldToScreen,MIN_SCALE=0.1,MAX_SCALE=8}`。无限画布交互：空白背景左键拖拽平移（交互元素选择器 `a,button,input,select,textarea,label,summary,option,[contenteditable],[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[data-sparkel-interactive]` 上不触发）、滚轮以光标为锚缩放并钳制 0.1–8、拖拽后的 click 抑制。桥内另含 rasterizer（遍历 DOM 绘制背景/边框/渐变/文本/canvas/img/表单值，按当前 `worldView` 反算可见世界矩形并重放 transform，输出 PNG）。无 hidden 截图模式（`captureMode`/隐藏启动分支已移除）。
+- 桥消息信封 `{v:1, ns:'ss', nonce, type, id?, payload}`。iframe→宿主消息一律带本次渲染 `nonce`：`ready`、`state{state}`、`event{kind,data}`、`error{message,stack?}`、`fetch{url}`、`capture.reply{id,mime,png_base64?}|{id,error}`；宿主→iframe 消息不带 nonce（避免导航后向外部页面泄露）：`init{panelId,theme,data}`（data 仅为初始状态，前端传 `null`）、`state.request`、`theme.change{theme}`、`capture{id}`、`fetch.reply{id,payload:{ok,...}}`。前端校验 `event.source === iframe.contentWindow`、`v===1/ns==='ss'`、`data.nonce === bridgeNonceRef` 且当前未处于导航后状态；iframe 桥脚本仅处理同 `{v:1,ns:'ss'}` 的宿主消息；发送用 `postMessage(..., '*')`。面板桥 ready 后若 iframe 再次 load（导航/意外重载）则置导航状态、清空 nonce、拒绝后续消息、取消在途 rasterizer 捕获并提示点「重载」恢复。
 - 即时生效与保存：`panel_edit`（工具）只改内存草稿（`draft.code`，`dirty = code !== 已提交内容`）并广播 `panel.draft`；前端收到后 `refreshActive()` 重新 `panel_render` 重载 iframe；`panel_save` 经资源模型原子提交、删除草稿、广播 `panel.saved`；`panel_reload(discard_draft:true)` 丢草稿回 committed 并广播 `panel.reload`。草稿/最近 state 仅存 sidecar 内存，重启即失；`panel_list` 递归扫描工作区 `*.html`（跳过 `.sparkel`、`.git`），`subject = 路径首段`（根级为 `null`），按路径排序；前端按当前科目过滤并记忆每个科目选中项。`panel_theme` RPC 维护宿主 `theme`（默认 `mocha`）。
-- 截图（`PanelHost.capture`）：请求发起时若 `clientCount()>0` 且已 `setBaseUrl`，按 `1280×800 → 960×600 → 720×450` 依次请求 `hidden`（经 SSE `panel.capture.request`，宿主保存 `/capture/<request_id>` HTML 供隐藏 WebView 加载，前端经 Tauri `capture_panel` 截图并 `panel_capture_reply` 回传；校验 PNG、宽 ≤1280、base64 ≤2MB）；失败或不可用后（若客户端在线且 `mode` 未指定为 `hidden/state`）请求 `rasterizer`（前端转发 `capture` 给当前 iframe，回传 PNG，同校验）；再失败返回 `{image_unavailable:true, mode:'state', state, reason, attempts}`。`capture` 总超时默认 3000ms（`SPARKEL_CAPTURE_TIMEOUT_MS` 上限 3000，参数 `timeout_ms`）；Rust `capture_panel` 自身 `timeout_ms` 上限 5000、`settle_ms` 上限 2000。当前 Linux WebKitGTK 隐藏窗口快照路径为实验性，实际常用 iframe rasterizer；rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步图片。`panel_capture` 工具把图片作为 `{type:'image'}` 内容块返回模型，并触发 `tool.image` 事件。
-- 桥事件写入：`panels.bridge` 对 `state/event/error` 直接 `fs.appendFileSync` 到面板所属科目的 `.sparkel/events.jsonl`（`panel.state`/`panel.event`/`panel.error`，actor `user`、source `panel`，id `evt_<uuid>`），不经过 `appendEvent` 的轮转逻辑；`ready/capture.reply` 仅广播不落盘。
+- 截图（`PanelHost.capture`）：仅 iframe rasterizer 路径（隐藏 WebView、`capture_panel` Tauri 命令、`/capture/<id>` 路由、`setBaseUrl`/base token 与 `captureDocs` 已全部移除）。`mode` 仅接受 `rasterizer`（默认）或 `state`；若 `clientCount()>0` 且未指定 `state`，经 SSE `panel.capture.request {request_id, mode:'rasterizer', panel_path, timeout_ms}`（无 URL/token）请求前端转发 `capture` 给当前激活 iframe，回传 PNG 并校验（PNG、宽 ≤1280、base64 ≤2MB、总超时默认/最大 3000ms）；无客户端/失败/超时返回 `{image_unavailable:true, mode:'state', state, reason, attempts}`。rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步图片。`panel_capture` 工具把图片作为 `{type:'image'}` 内容块返回模型，并触发 `tool.image` 事件。
+- 桥事件写入：`panels.bridge` 先校验 `panel_path` 存在且为工作区内常规 `.html` 文件（否则 `E_NOT_FOUND`/`E_PATH_OUTSIDE`）、payload JSON ≤16KB，并做每面板 50 次/秒限流（超限 `E_LIMIT`）；`state/event/error` 统一走 `host.appendHostEvent` → `appendEvent`（`panel.state`/`panel.event`/`panel.error`，actor `user`、source `panel`，id `evt_<ULID>`，共享 `events_max_bytes` 轮转与归档），`ready/capture.reply` 仅广播不落盘；`bridgeLog` 保留最近 200 条。`panel_save` 若当前 writer 已持该路径租约则复用（不重复 acquire、写后不释放调用方租约），否则正常获取/释放；`writeWithLease` 临时文件为 `.<random>.sparkel-tmp`（`O_CREAT|O_EXCL|O_NOFOLLOW`）。
 
 ### 4.4 知识点
 
@@ -324,23 +320,23 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 - 锁与队列：路径租约互斥 + FIFO 等待队列（同一路径按申请顺序唤醒）；git 操作经 `GitService.queue` 全局串行；子代理并发上限 4（排队）+ 嵌套深度 3；bash 进程组独立并可被 abort/关闭杀死；`approvals` 挂起表在内存中，超时 120s。
 - 内存态（sidecar 重启即失）：面板草稿/最近 state、待处理截图、桥事件缓冲 200 条、`RefStore` 授权、`ApprovalGate` 待决项、子代理映射、活跃租约（启动 `initCleanup` 清 meta.writing 并重命名孤立宿主临时文件；`.sparkel-tmp` 归宿主清理，用户合法 `.tmp` 不改名不清理）。
 - 恢复：`Harness.open` + `harness.resume()` 恢复未完成 run；新附着 conversation 时 `normalizer.attach(watch.value)` 以当前 live 视图重建进行中 run/partial/工具状态。`history` 仅源自持久条目（最后 `pi.reset` 之后）。
-- SSE 语义：`/events` 无事件历史/重放，连接建立只发 `hello`（`seq:1`）；断线期间事件丢失，EventSource 自动重连无补偿；前端切换会话/面板时通过 RPC（`chat.history`、`panel_list`/`panel_render`）恢复状态；截图请求要求至少有一个在线 SSE 客户端（否则尝试记录 `no_client` 并回退 state）；`retry: 60000` 仅由 HTTP 响应头首行 `retry:` 提示，无心跳注释帧。
+- SSE 语义：`/events` 无事件历史/重放，连接建立只发 `hello`（`seq:1`）；断线期间事件丢失，前端 `readSidecarSse`（fetch 流 + Authorization 头）每 1s 重连无补偿；前端切换会话/面板时通过 RPC（`chat.history`、`panel_list`/`panel_render`）恢复状态；截图请求要求至少有一个在线 SSE 客户端（否则记录 `no_client` 并回退 state）；`retry: 60000` 仅由 HTTP 响应头首行 `retry:` 提示，无心跳注释帧。
 
 ## 7. 安全与信任边界
 
 | 面 | 当前实现（事实） | 已知限制/风险（当前状态） |
 |---|---|---|
-| sidecar HTTP | 监听 `127.0.0.1` 随机端口；32 字节随机 token；除 `OPTIONS` 外所有路由（含 `/health`、`/capture/*`、`/events`、`/poc/*`）校验 token（Bearer / `x-sparkel-token` / query `token`），SHA-256 + `timingSafeEqual`；`OPTIONS` 返回 204 | 所有响应带 `Access-Control-Allow-Origin: *`，`OPTIONS` 无鉴权；token 出现在 SSE 与捕获 URL 的 query 中；本机拿到 token 的任何页面可调用全部 RPC；`/poc/*` 开发路由始终注册 |
-| 主窗口 WebView | `tauri.conf.json` 中 `security.csp = null`；`onNewWindow` 仅放行 `http://*`/`https://*`（`allowDefault`）；capability 仅 `core:default`、`dialog:default` | 主窗口无 CSP；Tauri 命令 `write_results`/`save_screenshot` 固定写入编译期项目根的 `verification/`（`CARGO_MANIFEST_DIR` 上级；该目录被 `.gitignore` 忽略） |
-| 面板 iframe | `sandbox="allow-scripts"`（无 same-origin、无 top-navigation、无表单等）；注入 CSP `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'`；不能直接访问 sidecar 或 Tauri；网络仅经 `fetch` 桥 → RPC `external.fetch`；前端校验 `event.source`；iframe→前端 `postMessage` 用 `'*'` | 桥消息仅校验 `source` 与 `v/ns`，无 origin 绑定（srcdoc 为 opaque origin）；`panel.state/event/error` 的 payload 原样落事件日志（不裁剪大小）；rasterizer 可读取渲染 DOM 内容 |
+| sidecar HTTP | 监听 `127.0.0.1` 随机端口；32 字节随机 token；除 `OPTIONS` 外所有路由（含 `/health`、`/events`、`/poc/*`）校验 token，仅接受头 `Authorization: Bearer` / `x-sparkel-token`（拒绝 query token），SHA-256 + `timingSafeEqual`；`OPTIONS` 204（同样限源） | CORS 仅对允许应用源/本地测试源回显 `Access-Control-Allow-Origin` + `Vary: Origin`，其它 `Origin` 403；无 Origin（本地测试脚本）可用；token 只存于前端内存与请求头；`/poc/*` 仅在 `SPARKEL_RELEASE=1` 关闭（dev/测试仍启用） |
+| 主窗口 WebView | `tauri.conf.json` 中 `security.csp = null`（已知风险接受项；`docs/design.md` §12.1 记录原因与补偿控制）；`onNewWindow` 仅放行 `http://*`/`https://*`（`allowDefault`）；capability 仅 `core:default`、`dialog:default` | 主窗口无 CSP：面板 srcdoc 继承父 CSP，严格策略会阻断面板内联脚本/样式，宽松 `unsafe-inline` 又削弱主窗口保护且需实测 dev HMR/Tauri 注入；补偿：面板 sandbox+自身 CSP、桥 nonce/导航锁定、Markdown 转义与图片本地化、仅本机 sidecar+仅头鉴权；残余风险：主窗口 DOM XSS 可读前端内存 token；Tauri 命令 `write_results`/`save_screenshot` 固定写入编译期项目根的 `verification/` |
+| 面板 iframe | `sandbox="allow-scripts"`（无 same-origin、无 top-navigation、无表单等）；文档最前注入 CSP `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'`（不依赖 `<head>` 正则，假 `<head>` 注释不影响）；不能直接访问 sidecar 或 Tauri；网络仅经 `fetch` 桥 → RPC `external.fetch`；前端校验 `event.source`、每次 render 随机 `nonce` 与导航状态；宿主→iframe 消息不带 nonce | srcdoc 为 opaque origin，无 origin 绑定但绑定 nonce；iframe 可自行导航到其他页面，宿主在桥 ready 后再次 load 即禁用桥/拒收消息/取消在途捕获并提示重载（导航前已发出的捕获 id/fetch reply 无敏感凭据；nonce 不外发）；`panel.state/event/error` payload 限制 ≤16KB 且限流 50/s；rasterizer 可读取渲染 DOM 内容 |
 | 路径边界 | `resolveWorkspacePath` 拒绝绝对路径/NUL/`..` 逃出/`.git`/默认 `.sparkel`；realpath 校验目标或最近存在祖先并在 realpath 后重查 `.git`/`.sparkel` 段（防 symlink 别名）；`fs_delete` 用 `lstat` 拒符号链接；`fs_read` 以 `O_NOFOLLOW` 打开不跟随 symlink；`fs_grep`/`fs_list` 对 symlink 条目校验 realpath 在工作区且非隐藏目录，否则跳过；`fs_write`/`panel_save` 临时文件 `<abs>.<随机>.sparkel-tmp`（`O_CREAT\|O_EXCL\|O_NOFOLLOW`）；提示词/知识点读取先做 symlink containment；`user_read` 图片 ≤10MB；`fs_grep` 单文件 >2MB 跳过；`git`、`bash.cwd` 复用校验 | `panel_list` 仅按目录扫描不做 realpath；`user_read` 文本仍按 256KB 截断（非文本判定只读头部样本）；`fs_edit` 读取现有内容仍 `readFileSync`（目标经 realpath containment 校验）；`fs_grep` 对截断/超大文件跳过而非分块搜索 |
 | 资源租约 | 按路径独占写租约 + 心跳 + 60s TTL + FIFO；主 run/用户写入自动 acquire/release；子代理写入要求已持租约（`E_CONFLICT`）；`transferGrant` 压栈归还 | 租约接口按 `lease_id` 操作：`res_renew` 不校验持有者；`res_release` 仅当 `caller.kind==='subagent'` 校验 `writer`；`res_lock` RPC 接受调用方传入的 `writer`（默认 `ai`）；子代理 `grants` 只校验 lease 活跃、不校验父持有；RPC 直调 `fs_write` 等可传 `writer` 影响事件 actor |
 | 审批门 | 仅 AI 工具 `fs_delete`（且 `confirm_high_risk !== false`）挂起并发 `approval.request`；120s 超时默认拒绝（`SPARKEL_APPROVAL_TIMEOUT_MS` 可覆盖）；run 结束/取消、会话重置/删除、sidecar 关闭拒绝；返回 `E_DENIED` | 覆盖范围仅 `fs_delete`；`bash`、`fs_write`、`fs_edit`、`git_commit`、`external.fetch` 不审批；`approval.request` 广播给所有 SSE 客户端；待决项不持久化；前端直接 `fs_delete` RPC 只靠 UI `window.confirm` |
 | bash | `/bin/bash -c`，独立进程组，stdin 关闭，超时/取消杀进程组，输出去向截断 200KB/流 | **非沙箱**：以当前用户身份运行、继承全部环境变量（含 provider 密钥），可访问该用户可访问的一切路径；`cwd` 仅约束工作目录 |
-| 外部代理 | 默认 allowlist 空拒绝；精确/通配白名单；私网/回环/链路本地/组播/CGNAT 拒绝（白名单也拒）；DNS 全部解析校验并钉住连接；逐跳重定向复检（≤5 跳）；10s/5MB；仅 http/https GET；拒绝 URL 凭据 | 白名单由用户配置（通配 `*.example.com` 可覆盖整个域）；响应以 base64 存入内存（最大 5MB）；RPC `external.fetch` 只要有 token 即可调用，不限于面板 |
+| 外部代理 | 默认 allowlist 空拒绝；精确/通配白名单；完整 128 位解析 IPv6：私网/回环/链路本地/ULA/组播/保留/IPv4-mapped（含十六进制 `::ffff:7f00:1`/`::ffff:a9fe:a9fe`）/IPv4-compatible/NAT64（`64:ff9b::/96`、`64:ff9b:1::/48`）/6to4 内嵌私网拒绝（白名单也拒）；DNS A 与 AAAA 全部解析校验并钉住连接；逐跳重定向复检（≤5 跳）；10s/5MB；仅 http/https GET；拒绝 URL 凭据 | 白名单由用户配置（通配 `*.example.com` 可覆盖整个域）；响应以 base64 存入内存（最大 5MB）；RPC `external.fetch` 只要有 token 即可调用，不限于面板 |
 | 外部引用 | 会话内存授权、grant 记录 realpath + `dev`/`ino`、每次访问校验目录身份与 realpath 在授权根内（变更 `E_REF_CHANGED`）；只读（无写工具）；列表过滤 symlink 逃逸；文本按 UTF-8 字符边界分块；PDF 大小/页数/文本/超时上限；缓存写 appdata 不写授权目录 | 重启即失；授权本身不持久化；`ref.list`/`ref.grant` RPC 可被任何持有 token 的客户端调用（无会话归属鉴权）；`ref.grant` 接受 `~` 展开路径；`dev`/`ino` 校验对同一文件系统重命名回原路径的极端情况仍以 inode 为准 |
 | 密钥与配置 | `secrets.json` 0600、appdata 目录 0700（tmp + chmod + rename，加载时若存在则收紧权限）；`config.update` 接收内联 `api_key` 转存 secrets；`limits` 子键整数范围校验；日志不写凭据（`SPARKEL_DEBUG` 仅上报 report kind） | `secrets.json` 明文存盘（依赖文件权限）；`config.json` 0644；环境变量优先于 `secrets.json`；`config.update` 不做 provider/model 存在性校验（到 `chat.run` 才报 `E_CONFIG`） |
-| 数据与工作区 | `.git` 对 UI 与工具均隐藏/拒绝；`.sparkel` 对工具禁止、UI 只读；资源元数据/事件/抽取缓存在 `.sparkel` 且 git 忽略；上传原件与内容文件跟踪 | `.sparkel` 内 `events.jsonl`/`meta`/`extracts` 仍可被用户终端或 AI `bash` 直接读写（bash 绕过路径边界）；`panel_bridge` 直接追加事件绕过轮转；`fs_write` 可覆盖根文件/任意工作区文件（高危确认不覆盖） |
+| 数据与工作区 | `.git` 对 UI 与工具均隐藏/拒绝；`.sparkel` 对工具禁止、UI 只读；资源元数据/事件/抽取缓存在 `.sparkel` 且 git 忽略；上传原件与内容文件跟踪；内嵌临时文件统一后缀 `.sparkel-tmp`（`O_EXCL|O_NOFOLLOW`），启动清理只重命名遗留 `.sparkel-tmp`，用户 `.tmp` 不动 | `.sparkel` 内 `events.jsonl`/`meta`/`extracts` 仍可被用户终端或 AI `bash` 直接读写（bash 绕过路径边界）；`fs_write` 可覆盖根文件/任意工作区文件（高危确认不覆盖） |
 
 ## 8. 扩展点与开发指南
 
@@ -361,7 +357,7 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 - 自检：`VITE_AUTOCLOSE=1 npm run tauri dev` 或 URL `?verify=1` 进入 `VerifyApp`，写 `verification/results.json` 与 `verification/panel-screenshot.png`（仅 Tauri 内写入；`verification/` 已加入 `.gitignore`，本地生成不进版本库），完成后自动 `close_app`。
 
 **测试结构（`npm test`）**
-- 顺序：`npm run build` → `node sidecar/poc1-test.mjs` … `poc5-test.mjs` → `mvp1-test.mjs` → `external-test.mjs` → `risk-confirm-test.mjs` → `knowledge-test.mjs` → `knowledge-e2e-test.mjs` → `ref-read-test.mjs` → `bash-test.mjs` → `host-hardening-test.mjs` → `skill-test.mjs` → `thinking-test.mjs` → `thinking-e2e-test.mjs` → `panel-canvas-e2e-test.mjs` → `session-names-test.mjs` → `session-names-e2e-test.mjs`；任一步失败非零退出。
+- 顺序：`npm run build` → `node sidecar/poc1-test.mjs` … `poc5-test.mjs` → `mvp1-test.mjs` → `external-test.mjs` → `server-hardening-test.mjs` → `risk-confirm-test.mjs` → `knowledge-test.mjs` → `knowledge-e2e-test.mjs` → `ref-read-test.mjs` → `bash-test.mjs` → `host-hardening-test.mjs` → `skill-test.mjs` → `thinking-test.mjs` → `thinking-e2e-test.mjs` → `panel-canvas-e2e-test.mjs` → `session-names-test.mjs` → `session-names-e2e-test.mjs`；任一步失败非零退出。
 - 全部默认使用 `faux`/mock provider，不依赖外部 API；`mvp1-test.mjs` 的真实 DeepSeek 对话需显式 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY`，否则输出 SKIP 且不计为通过。测试以 `SPARKEL_APPDATA` 指向临时目录启动 sidecar（部分测试用 `SPARKEL_LEASE_TTL_MS`/`SPARKEL_LEASE_HEARTBEAT_MS`/`SPARKEL_WRITE_DELAY_MS` 缩短时序）；`bash-test.mjs` 缺 `uv` 时将该两项输出 SKIP 并计入汇总 skipped（不失败），进程残留检查优先扫描 `/proc`（无 `/proc` 才回退 `pgrep`，二者不可用时报错而非静默通过）；`bash-test`/`mvp1-test`/`knowledge-e2e` 等测试的临时目录在 finally 清理（`BASH_KEEP=1`/`MVP1_KEEP=1`/`KNOWLEDGE_E2E_KEEP=1` 可保留调试）。
 - 端到端脚本（`knowledge-e2e`、`thinking-e2e`、`panel-canvas-e2e`、`session-names-e2e`）需要 headless Chromium：默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖；驱动 `dist/` 构建产物与真实 sidecar。`verify.ts` 自检输出写入本地 `verification/`（非 `npm test` 的一部分；`.gitignore` 忽略，不入版本库）。
 
@@ -392,14 +388,15 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 
 `config.update` 对 `limits` 逐子键校验整数范围（已知子键非法类型/范围/非整数返回 `E_INVALID_ARG`，未列出的未知子键原样透传），合法子键浅合并；读取配置时 `normalizeLimits` 对每个已知子键校验，非法/缺失回落各自默认（其余合法子键与未知键保留）；`providers` 条目修改逐字段合并并校验非空字符串；读取配置时对 `font_size`/`thinking_level`/`prompt_max_file_chars`/`events_max_bytes`/`confirm_high_risk`/`bash_timeout_ms`/`external_allowlist` 做回落/清洗，其他未知键原样保留。
 
-**环境变量（代码读取点）**：`SPARKEL_APPDATA`（appdata）、`SPARKEL_LEASE_TTL_MS`（默认 60000）、`SPARKEL_LEASE_HEARTBEAT_MS`（默认 `min(10000, ttl/3)`，可设 0 关闭心跳）、`SPARKEL_WRITE_DELAY_MS`（测试注入写入延迟）、`SPARKEL_CAPTURE_TIMEOUT_MS`（≤3000）、`SPARKEL_APPROVAL_TIMEOUT_MS`（默认 120000）、`SPARKEL_PDF_MAX_BYTES`/`SPARKEL_PDF_MAX_PAGES`/`SPARKEL_PDF_MAX_TEXT_BYTES`/`SPARKEL_PDF_EXTRACT_TIMEOUT_MS`（PDF 上限，默认 50MB/500 页/10MB/30000ms）、`SPARKEL_ASSET_TEXT_MAX_BYTES`/`SPARKEL_ASSET_IMAGE_MAX_BYTES`/`SPARKEL_ASSET_PDF_PAGE_RANGE_MAX`/`SPARKEL_ASSET_PDF_TEXT_MAX_BYTES`（asset_read 上限，默认 1MB/10MB/10 页/1MB）、`SPARKEL_DEBUG`（chat 报告日志）、`VITE_SIDECAR_PORT`/`VITE_SIDECAR_TOKEN`（dev 浏览器）、`VITE_AUTOCLOSE`、`CHROME_BIN`（e2e）、`POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS`（POC 测试路径）、provider 环境变量（如 `DEEPSEEK_API_KEY`）与 `config.providers.<id>.api_key_env` 指定变量、`MVP1_TRACE`（测试追踪）。
+**环境变量（代码读取点）**：`SPARKEL_APPDATA`（appdata）、`SPARKEL_LEASE_TTL_MS`（默认 60000）、`SPARKEL_LEASE_HEARTBEAT_MS`（默认 `min(10000, ttl/3)`，可设 0 关闭心跳）、`SPARKEL_WRITE_DELAY_MS`（测试注入写入延迟）、`SPARKEL_CAPTURE_TIMEOUT_MS`（≤3000）、`SPARKEL_APPROVAL_TIMEOUT_MS`（默认 120000）、`SPARKEL_RELEASE`（`1` 时关闭 `/poc/*`；Rust release 启动 sidecar 时注入）、`SPARKEL_PDF_MAX_BYTES`/`SPARKEL_PDF_MAX_PAGES`/`SPARKEL_PDF_MAX_TEXT_BYTES`/`SPARKEL_PDF_EXTRACT_TIMEOUT_MS`（PDF 上限，默认 50MB/500 页/10MB/30000ms）、`SPARKEL_ASSET_TEXT_MAX_BYTES`/`SPARKEL_ASSET_IMAGE_MAX_BYTES`/`SPARKEL_ASSET_PDF_PAGE_RANGE_MAX`/`SPARKEL_ASSET_PDF_TEXT_MAX_BYTES`（asset_read 上限，默认 1MB/10MB/10 页/1MB）、`SPARKEL_DEBUG`（chat 报告日志）、`VITE_SIDECAR_PORT`/`VITE_SIDECAR_TOKEN`（dev 浏览器）、`VITE_AUTOCLOSE`、`CHROME_BIN`（e2e）、`POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS`（POC 测试路径）、provider 环境变量（如 `DEEPSEEK_API_KEY`）与 `config.providers.<id>.api_key_env` 指定变量、`MVP1_TRACE`（测试追踪）。
 
 **内置容量/超时上限（代码常量）**
 
 | 项 | 限制 |
 |---|---|
 | 文件读取 | `fs_read` 默认 256KB（`READ_LIMIT_BYTES`；`range` ≤8MB，按 fd 只读请求区间，不读整文件）；`user_read` 256KB 文本截断、图片 ≤10MB（超限 `E_LIMIT`）；`fs_grep` 默认 50 条（最大 1000）、单文件 >2MB 跳过并计 `skipped_large` |
-| 面板截图 | 宽 ≤1280、PNG base64 ≤2MB、总超时默认/最大 3000ms、隐藏档位 1280×800/960×600/720×450；Rust 窗口宽 100–1280、高 100–4000、`settle_ms` ≤2000、`timeout_ms` 100–5000 |
+| 面板截图 | 仅 iframe rasterizer；宽 ≤1280、PNG base64 ≤2MB、总超时默认/最大 3000ms；无隐藏档位/Rust 截图窗口 |
+| 面板桥 | payload JSON ≤16KB；每面板 50 次/秒（滑动 1s 窗口）；`bridgeLog` 保留 200 条；`state/event/error` 经 `appendEvent` 轮转，反馈到 `events_max_bytes` |
 | 面板草稿/桥 | 草稿仅在内存；桥事件缓冲 200 条；`panel_edit`/`fs_edit` 的 `str_replace` 必须唯一匹配 |
 | 事件 | 查询 `limit` 1–1000（默认 100）、`offset ≥0`；单日志轮转阈值 `events_max_bytes`（默认 2MB） |
 | git | `git_diff` 输出前 64KB（`truncated`）；`git_log` `limit` 1–500（默认 20）；git 命令 `maxBuffer` 默认 10MB（diff 32MB） |
@@ -413,14 +410,14 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 
 ## 10. 已知限制与不在范围
 
-- **平台**：仅 Linux x64 验证（`stage-sidecar.mjs` 识别 linux-arm64 目标但未验证）；macOS/Windows 的 WebView、打包与原生截图未实现/未验证。
-- **截图**：无平台原生截图；当前为隐藏 WebKitGTK 窗口尝试（加载 `/capture/<id>`，截初始视图，Linux 下通常失败）+ iframe rasterizer（截当前平移/缩放视口，不覆盖阴影/滤镜/3D 变换/SVG/异步图片）+ `state` JSON 回落。
+- **平台**：仅 Linux x64 验证（`stage-sidecar.mjs` 识别 linux-arm64 目标但未验证）；macOS/Windows 的 WebView、打包未验证。
+- **截图**：仅 iframe rasterizer（截当前平移/缩放视口，不覆盖阴影/滤镜/3D 变换/SVG/异步图片）+ `state` JSON 回落；隐藏 WebView 路径已移除（无平台原生截图）。
 - **无代码沙箱**：`bash` 以当前用户非沙箱运行、继承环境变量；`cwd` 仅约束工作目录；路径边界/审批门只覆盖宿主工具，不约束 `bash` 内命令。
 - **审批门范围**：仅 AI `fs_delete`；覆盖/写入/编辑/提交/bash 均无交互确认；RPC 直调 `fs_delete` 仅 UI 确认。
 - **持久化与内存态**：面板草稿、面板最近 state、外部引用授权、审批待决项、子代理 `subagent_id` 映射、租约均只在 sidecar 内存；sidecar 退出/崩溃即失（子会话仍保留在 durable 存储中）。SSE 无事件重放/断线补偿；`/events` 无心跳注释。
-- **审批/引用/租约已知边界**：`res_renew` 按 lease_id 不校验持有者；`res_release` 仅子代理路径校验 writer；`res_lock` RPC 接受调用方 `writer`；子代理 `grants` 不校验父持有；`ref.grant` 可被任意持 token 客户端为任意 conversation_id 授权；`panel_bridge` 直接追加事件不走轮转、payload 无大小限制。已修复项：`fs_grep`/`fs_list` 对符号链接条目校验 realpath/隐藏目录（不合法跳过）、`fs_read` 不跟随 symlink、临时文件 `.sparkel-tmp` 防劫持、ref 授权根身份绑定。
-- **配置缺口**：`limits.lease_wait_ms`、`limits.tool_output_max` 已校验并导出但资源层尚未读取（`ResourceStore` 默认仍为 30000；`tool_output_max` 仅预留）；`limits` 已知子键已校验/回落；`schema_version` 无迁移逻辑；前端未提供会话删除/`chat.reset` 的界面入口（重命名界面与 RPC 已存在）（RPC 已存在）；`config.update` 不校验 provider/model 是否存在。
+- **审批/引用/租约已知边界**：`res_renew` 按 lease_id 不校验持有者；`res_release` 仅子代理路径校验 writer；`res_lock` RPC 接受调用方 `writer`；子代理 `grants` 不校验父持有；`ref.grant` 可被任意持 token 客户端为任意 conversation_id 授权。已修复项：`panel_bridge` 走统一 `appendEvent`（轮转/字节上限/ULID）、payload ≤16KB、每面板 50 次/秒限流、`panel_path` 校验；`fs_grep`/`fs_list` 对符号链接条目校验 realpath/隐藏目录（不合法跳过）、`fs_read` 不跟随 symlink、临时文件 `.sparkel-tmp` 防劫持、ref 授权根身份绑定。
+- **配置缺口**：`limits.lease_wait_ms`、`limits.tool_output_max` 已校验并导出但资源层尚未读取（`ResourceStore` 默认仍为 30000；`tool_output_max` 仅预留）；`limits` 已知子键已校验/回落；`schema_version` 无迁移逻辑；前端未提供会话删除/`chat.reset` 的界面入口（重命名界面与 RPC 已存在）；`config.update` 不校验 provider/model 是否存在。
 - **能力范围**：无 OCR（扫描版 PDF 不抽取文本，状态 `no_text`）；无多用户/多租户/登录/家长教师角色；无定时/提醒/时间触发；无自动保存（面板仅显式保存）；git 仅本地（不 push、无远端同步），宿主不自动提交；无掌握度历史快照/专用接口（由 AI 以普通文件维护）。
 - **依赖风险**：`@earendil-works/pi-durable` 等为精确锁版的 Experimental 依赖，升级需改 `sidecar/pi-adapter/`；当前未调用 `Conversation.compact`，无自动上下文压缩；`@earendil-works/chord` 经 `pi-durable` 传递安装并被适配层直接导入，staging 显式作为闭包根，未在 `package.json` 声明。
-- **UI/行为细节**：面板无限画布无触屏手势；`<body>` 的 margin/padding/flex 不再作用于内容（需移入 `#sparkel-world` 或内容）；脚本须把节点 append 到 `#sparkel-world` 或既有元素内，整体替换 `body` 会退化为屏幕固定内容；系统提示词把 `bash、uv、python3` 写为“可用（事实）”但不探测本机是否安装；`MarkdownText` 外链依赖 Tauri `onNewWindow` 配置；主窗口 `csp: null`；本地 `/poc/*` 开发路由随服务启用；应用不写 `logs/sidecar.log`。
+- **UI/行为细节**：面板无限画布无触屏手势；`<body>` 的 margin/padding/flex 不再作用于内容（需移入 `#sparkel-world` 或内容）；脚本须把节点 append 到 `#sparkel-world` 或既有元素内，整体替换 `body` 会退化为屏幕固定内容；系统提示词把 `bash、uv、python3` 写为“可用（事实）”但不探测本机是否安装；`MarkdownText` 外链依赖 Tauri `onNewWindow` 配置；主窗口 `csp: null`（已知风险接受项，见 `docs/design.md` §12.1）；`/poc/*` 在 dev/测试启用、`SPARKEL_RELEASE=1` 下关闭；应用不写 `logs/sidecar.log`。
 - **测试相关**：端到端测试依赖本机 headless Chromium（`/usr/bin/google-chrome-stable` 或 `CHROME_BIN`）；`mvp1-test.mjs` 的真实 DeepSeek 步骤需显式 `MVP1_REAL_DEEPSEEK=1` 且有 `DEEPSEEK_API_KEY`，否则跳过且不计通过；`bash-test.mjs` 缺 `uv` 时跳过两项并计入 skipped；`verify.ts` 自检页仅用于开发核验，输出写入本地 `verification/`（`.gitignore` 忽略，不进版本库）。

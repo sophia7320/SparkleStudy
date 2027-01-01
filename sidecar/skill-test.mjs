@@ -276,6 +276,50 @@ async function main() {
       : { ok: false, detail: 'stage-sidecar failed' };
     check('staging-server-smoke', smoke.ok, smoke.detail);
 
+    const smokeDir = path.join(tmpRoot, 'stage-smoke');
+    fs.mkdirSync(smokeDir, { recursive: true });
+    const booted = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(stageDir, 'server.mjs')], {
+        cwd: stageDir,
+        env: { ...process.env, SPARKEL_APPDATA: smokeDir, SPARKEL_RELEASE: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already exited
+        }
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish({ ok: false, detail: `timeout stderr=${err.slice(0, 200)}` }), 12000);
+      child.stdout.on('data', (chunk) => {
+        out += chunk;
+        const portMatch = /PORT=(\d+)/.exec(out);
+        const tokenMatch = /TOKEN=([0-9a-fA-F]+)/.exec(out);
+        if (!portMatch || !tokenMatch || settled) return;
+        void fetch(`http://127.0.0.1:${portMatch[1]}/health`, {
+          headers: { authorization: `Bearer ${tokenMatch[1]}` },
+        })
+          .then(async (res) => {
+            const body = await res.json();
+            finish({ ok: res.status === 200 && body?.ok === true, detail: `port=${portMatch[1]}` });
+          })
+          .catch((e) => finish({ ok: false, detail: String(e?.message ?? e) }));
+      });
+      child.stderr.on('data', (chunk) => {
+        err += chunk;
+      });
+      child.once('exit', (code) => finish({ ok: false, detail: `exited early code=${code} stderr=${err.slice(0, 200)}` }));
+    });
+    check('staging-runtime-boots', booted.ok, booted.detail);
+
     host.shutdown();
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

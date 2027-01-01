@@ -4,19 +4,13 @@ use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex,
-    },
+    sync::{mpsc, Mutex},
     time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
-use tauri::{webview::PageLoadEvent, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
-
-static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
+use tauri::{Manager, State};
 
 #[derive(Clone, Serialize)]
 struct SidecarInfo {
@@ -108,122 +102,6 @@ fn close_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
-        return None;
-    }
-    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    Some((width, height))
-}
-
-#[tauri::command(rename_all = "snake_case")]
-async fn capture_panel(
-    app: tauri::AppHandle,
-    url: String,
-    width: Option<f64>,
-    height: Option<f64>,
-    settle_ms: Option<u64>,
-    timeout_ms: Option<u64>,
-) -> Result<serde_json::Value, String> {
-    let started = std::time::Instant::now();
-    let w = width.unwrap_or(1280.0).clamp(100.0, 1280.0);
-    let h = height.unwrap_or(800.0).clamp(100.0, 4000.0);
-    let settle = Duration::from_millis(settle_ms.unwrap_or(350).min(2000));
-    let timeout = Duration::from_millis(timeout_ms.unwrap_or(3000).clamp(100, 5000));
-    let parsed = tauri::Url::parse(&url).map_err(|e| format!("invalid capture url: {e}"))?;
-    let label = format!("capture-{}", CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed));
-
-    let (load_tx, load_rx) = mpsc::channel::<()>();
-    let load_tx = Arc::new(Mutex::new(Some(load_tx)));
-    let load_cb = load_tx.clone();
-    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
-        .title("SparkelStudy capture")
-        .visible(false)
-        .inner_size(w, h)
-        .on_page_load(move |_w, payload| {
-            if matches!(payload.event(), PageLoadEvent::Finished) {
-                if let Ok(mut guard) = load_cb.lock() {
-                    if let Some(tx) = guard.take() {
-                        let _ = tx.send(());
-                    }
-                }
-            }
-        })
-        .build()
-        .map_err(|e| format!("hidden webview create failed: {e}"))?;
-
-    let loaded = tauri::async_runtime::spawn_blocking(move || {
-        let remaining = timeout.saturating_sub(started.elapsed());
-        load_rx
-            .recv_timeout(remaining.max(Duration::from_millis(50)))
-            .is_ok()
-    })
-    .await
-    .unwrap_or(false);
-
-    let sleep_for = settle.min(timeout.saturating_sub(started.elapsed()));
-    if !sleep_for.is_zero() {
-        std::thread::sleep(sleep_for);
-    }
-
-    let (snap_tx, snap_rx) = mpsc::channel::<Result<Vec<u8>, String>>();
-    let win = window.clone();
-    let snap_task = tauri::async_runtime::spawn_blocking(move || {
-        let hooked = win.with_webview(move |pw| {
-            let view = pw.inner();
-            view.snapshot(
-                SnapshotRegion::Visible,
-                SnapshotOptions::NONE,
-                None::<&webkit2gtk::gio::Cancellable>,
-                move |res| match res {
-                    Ok(surface) => {
-                        let mut buf = Vec::new();
-                        match surface.write_to_png(&mut buf) {
-                            Ok(()) => {
-                                let _ = snap_tx.send(Ok(buf));
-                            }
-                            Err(e) => {
-                                let _ = snap_tx.send(Err(format!("png encode failed: {e}")));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let _ = snap_tx.send(Err(format!("webkit snapshot failed: {e}")));
-                    }
-                },
-            );
-        });
-        if let Err(e) = hooked {
-            return Err(format!("with_webview failed: {e}"));
-        }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        match snap_rx.recv_timeout(remaining.max(Duration::from_millis(100))) {
-            Ok(result) => result,
-            Err(_) => Err("snapshot timed out".into()),
-        }
-    });
-    let snap = snap_task
-        .await
-        .unwrap_or_else(|e| Err(format!("capture task failed: {e}")));
-    let scale_factor = window.scale_factor().unwrap_or(1.0);
-    let _ = window.close();
-    let bytes = snap?;
-    let (out_width, out_height) = png_dimensions(&bytes).ok_or("snapshot is not a PNG")?;
-    let image_base64 = BASE64.encode(&bytes);
-    Ok(serde_json::json!({
-        "image_base64": image_base64,
-        "width": out_width,
-        "height": out_height,
-        "bytes": bytes.len(),
-        "base64_bytes": image_base64.len(),
-        "duration_ms": started.elapsed().as_millis() as u64,
-        "loaded": loaded,
-        "scale_factor": scale_factor,
-        "method": "hidden_webkit_snapshot",
-    }))
-}
-
 #[cfg_attr(debug_assertions, allow(unused_variables))]
 fn spawn_sidecar(app: &tauri::AppHandle) -> Result<(SidecarInfo, Child), String> {
     #[cfg(debug_assertions)]
@@ -262,12 +140,16 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<(SidecarInfo, Child), String>
         script.display()
     );
 
-    let mut child = Command::new(&node)
+    let mut command = Command::new(&node);
+    command
         .arg(&script)
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(not(debug_assertions))]
+    command.env("SPARKEL_RELEASE", "1");
+    let mut child = command
         .spawn()
         .map_err(|e| format!("failed to spawn node sidecar ({}): {e}", node.display()))?;
 
@@ -330,8 +212,7 @@ fn main() {
             sidecar_info,
             write_results,
             save_screenshot,
-            close_app,
-            capture_panel
+            close_app
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

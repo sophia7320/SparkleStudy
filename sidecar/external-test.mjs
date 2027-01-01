@@ -62,6 +62,9 @@ async function mockServer() {
     } else if (url.pathname === '/redirect-private') {
       res.writeHead(302, { location: 'http://127.0.0.1/secret' });
       res.end();
+    } else if (url.pathname === '/redirect-ipv6-private') {
+      res.writeHead(302, { location: 'http://[::ffff:a9fe:a9fe]/latest/meta-data' });
+      res.end();
     } else if (url.pathname.startsWith('/redirect-loop/')) {
       const n = Number(url.pathname.split('/').pop()) || 0;
       res.writeHead(302, { location: `/redirect-loop/${n + 1}` });
@@ -240,6 +243,34 @@ async function main() {
       !isPrivateHostname('93.184.216.34') &&
       !isPrivateHostname('example.com'),
   );
+  const privateIpv6 = [
+    '::',
+    '::1',
+    '::ffff:7f00:1',
+    '::ffff:a9fe:a9fe',
+    '::ffff:127.0.0.1',
+    '::127.0.0.1',
+    '64:ff9b::7f00:1',
+    '64:ff9b::a9fe:a9fe',
+    '64:ff9b:1::1',
+    '100::1',
+    '2001:db8::1',
+    '2001::1',
+    '2002:7f00:1::',
+    'fc00::1',
+    'fd12:3456::1',
+    'fe80::1',
+    'fec0::1',
+    'ff02::1',
+    '3fff::1',
+  ];
+  const publicIpv6 = ['2606:4700:4700::1111', '2001:4860:4860::8888', '2400:cb00::1'];
+  check(
+    'private-ipv6-full-128-bit',
+    privateIpv6.every((ip) => isPrivateHostname(ip)) &&
+      publicIpv6.every((ip) => !isPrivateHostname(ip)),
+    `privateMiss=${privateIpv6.filter((ip) => !isPrivateHostname(ip)).join(',')} publicMiss=${publicIpv6.filter((ip) => isPrivateHostname(ip)).join(',')}`,
+  );
 
   // ---- 2) external fetch against local mock (injected transport) ----
   const mock = await mockServer();
@@ -311,6 +342,7 @@ async function main() {
     }
     await expectCode('fetch-redirect-to-not-allowed', run('/redirect-bad'), 'E_NOT_ALLOWED');
     await expectCode('fetch-redirect-to-private', run('/redirect-private'), 'E_NOT_ALLOWED');
+    await expectCode('fetch-redirect-to-ipv6-private', run('/redirect-ipv6-private'), 'E_NOT_ALLOWED');
     await expectCode('fetch-redirect-limit', run('/redirect-loop/0'), 'E_FETCH');
 
     await expectCode('fetch-too-large', run('/big', { maxBytes: 1024 }), 'E_TOO_LARGE');
@@ -319,6 +351,18 @@ async function main() {
     await expectCode('fetch-dns-private', run('/ok', {
       lookup: async () => [{ address: '127.0.0.1', family: 4 }],
     }), 'E_NOT_ALLOWED');
+    await expectCode('fetch-dns-aaaa-mapped-private', run('/ok', {
+      lookup: async () => [{ address: '::ffff:7f00:1', family: 6 }],
+    }), 'E_NOT_ALLOWED');
+    await expectCode('fetch-dns-aaaa-nat64-private', run('/ok', {
+      lookup: async () => [{ address: '64:ff9b::a9fe:a9fe', family: 6 }],
+    }), 'E_NOT_ALLOWED');
+    {
+      const r = await run('/ok', {
+        lookup: async () => [{ address: '2606:4700:4700::1111', family: 6 }],
+      });
+      check('fetch-dns-aaaa-public-allowed', r.status === 200);
+    }
     await expectCode('fetch-dns-failure', run('/ok', {
       lookup: async () => {
         const e = new Error('nope');
@@ -355,6 +399,15 @@ async function main() {
       'http://169.254.169.254/latest/meta-data',
       'http://[::1]/',
       'http://0.0.0.0/',
+      'http://[::ffff:7f00:1]/',
+      'http://[::ffff:a9fe:a9fe]/',
+      'http://[64:ff9b::7f00:1]/',
+      'http://[64:ff9b:1::1]/',
+      'http://[fd12::1]/',
+      'http://[ff02::1]/',
+      'http://[2001:db8::1]/',
+      'http://[fec0::1]/',
+      'http://[100::1]/',
     ];
     let privOk = true;
     for (const u of privateUrls) {
@@ -392,11 +445,30 @@ async function main() {
       'panel-template-helper',
       doc.includes(meta) &&
         PANEL_CSP.includes("connect-src 'none'") &&
+        PANEL_CSP.includes("form-action 'none'") &&
+        PANEL_CSP.includes("base-uri 'none'") &&
         parses &&
         doc.includes('window.sparkel') &&
         doc.includes('fetchDataUrl') &&
         doc.includes("type === 'fetch.reply'") &&
         doc.includes("bridgeMsg('fetch'"),
+    );
+    const fakeHeadDoc = buildPanelDocument({
+      code: '<!-- <head> -->\n<html><head><title>real</title></head><body><p>hi</p></body></html>',
+      panelId: 'math/p.html',
+      theme: 'mocha',
+      nonce: 'testnonce123',
+    });
+    const nonceDoc = buildPanelDocument({ code: '<p>a</p>', theme: 'mocha' });
+    const nonceA = /var NONCE = "([0-9a-f]{32})"/.exec(nonceDoc);
+    check(
+      'panel-template-csp-first-and-nonce',
+      fakeHeadDoc.startsWith('<!doctype html><head><meta http-equiv="Content-Security-Policy"') &&
+        fakeHeadDoc.indexOf('Content-Security-Policy') < fakeHeadDoc.indexOf('<!-- <head> -->') &&
+        fakeHeadDoc.includes('var NONCE = "testnonce123"') &&
+        nonceA !== null &&
+        nonceDoc.includes(`var NONCE = "${nonceA[1]}"`),
+      `start=${fakeHeadDoc.slice(0, 90)}`,
     );
   }
 

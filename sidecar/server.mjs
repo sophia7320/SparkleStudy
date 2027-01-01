@@ -6,13 +6,41 @@ import { Host, toErrorPayload } from './host/index.mjs';
 
 const TOKEN = crypto.randomBytes(32).toString('hex');
 const TOKEN_DIGEST = crypto.createHash('sha256').update(TOKEN).digest();
+const RELEASE_MODE = process.env.SPARKEL_RELEASE === '1';
 
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'content-type, authorization, x-sparkel-token',
-  'Cache-Control': 'no-store',
-};
+const APP_ORIGINS = new Set([
+  'tauri://localhost',
+  'http://tauri.localhost',
+  'https://tauri.localhost',
+  'http://localhost:1420',
+  'http://127.0.0.1:1420',
+]);
+
+function originAllowed(origin) {
+  if (typeof origin !== 'string' || origin.length === 0) return false;
+  if (APP_ORIGINS.has(origin)) return true;
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'http:' || url.username || url.password) return false;
+    if (url.pathname !== '/' || url.search || url.hash) return false;
+    return url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function corsHeaders(origin) {
+  if (typeof origin === 'string' && originAllowed(origin)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'content-type, authorization, x-sparkel-token',
+      Vary: 'Origin',
+      'Cache-Control': 'no-store',
+    };
+  }
+  return { 'Cache-Control': 'no-store' };
+}
 
 const streams = new Set();
 const pocStreams = new Set();
@@ -221,25 +249,45 @@ async function getPocAgent() {
 
 function readBody(req, maxBytes = 60 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
-    let data = '';
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+      req.destroy();
+    };
     req.on('data', (chunk) => {
-      data += chunk;
-      if (data.length > maxBytes) {
-        reject(new Error('body too large'));
-        req.destroy();
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        fail(new Error('body too large'));
+        return;
       }
+      chunks.push(buf);
     });
-    req.on('end', () => resolve(data));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    req.on('aborted', () => fail(new Error('request aborted')));
   });
 }
 
-function json(res, status, body) {
-  res.writeHead(status, { ...CORS, 'Content-Type': 'application/json' });
+function json(res, status, body, headers = {}) {
+  res.writeHead(status, { ...headers, 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
 }
 
-function requestToken(req, url) {
+function requestToken(req) {
   const auth = req.headers.authorization;
   if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) {
     const value = auth.replace(/^Bearer\s+/i, '').trim();
@@ -247,7 +295,7 @@ function requestToken(req, url) {
   }
   const header = req.headers['x-sparkel-token'];
   if (typeof header === 'string' && header.trim()) return header.trim();
-  return url.searchParams.get('token');
+  return null;
 }
 
 function tokenMatches(candidate) {
@@ -256,68 +304,76 @@ function tokenMatches(candidate) {
   return crypto.timingSafeEqual(TOKEN_DIGEST, digest);
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+async function handleRequest(req, res) {
+  let url;
+  try {
+    url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  } catch {
+    json(res, 400, { ok: false, error: { code: 'E_INVALID_ARG', message: 'invalid request url' } });
+    return;
+  }
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : null;
+  if (origin !== null && !originAllowed(origin)) {
+    json(res, 403, { ok: false, error: { code: 'E_FORBIDDEN', message: 'origin not allowed' } });
+    return;
+  }
+  const cors = corsHeaders(origin);
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, CORS);
+    res.writeHead(204, cors);
     res.end();
     return;
   }
 
-  if (!tokenMatches(requestToken(req, url))) {
-    json(res, 401, {
-      ok: false,
-      error: { code: 'E_UNAUTHORIZED', message: 'missing or invalid token' },
-    });
+  if (!tokenMatches(requestToken(req))) {
+    json(
+      res,
+      401,
+      { ok: false, error: { code: 'E_UNAUTHORIZED', message: 'missing or invalid token' } },
+      cors,
+    );
     return;
   }
 
-  if (url.pathname === '/health' && req.method === 'GET') {
-    json(res, 200, {
-      ok: true,
-      service: 'sparkelstudy-sidecar',
-      pid: process.pid,
-      node: process.version,
-      uptimeMs: Math.round(process.uptime() * 1000),
-      ts: Date.now(),
-    });
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    json(res, 400, { ok: false, error: { code: 'E_INVALID_ARG', message: 'invalid path encoding' } }, cors);
     return;
   }
 
-  if (url.pathname === '/echo' && req.method === 'POST') {
+  if (pathname === '/health' && req.method === 'GET') {
+    json(
+      res,
+      200,
+      {
+        ok: true,
+        service: 'sparkelstudy-sidecar',
+        pid: process.pid,
+        node: process.version,
+        uptimeMs: Math.round(process.uptime() * 1000),
+        ts: Date.now(),
+      },
+      cors,
+    );
+    return;
+  }
+
+  if (pathname === '/echo' && req.method === 'POST') {
     try {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : null;
-      res.writeHead(200, { ...CORS, 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ echo: body, pid: process.pid, ts: Date.now() }));
+      json(res, 200, { echo: body, pid: process.pid, ts: Date.now() }, cors);
     } catch (e) {
-      res.writeHead(400, { ...CORS, 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: String(e?.message ?? e) }));
+      json(res, 400, { error: String(e?.message ?? e) }, cors);
     }
     return;
   }
 
-  if (url.pathname.startsWith('/capture/') && req.method === 'GET') {
-    const requestId = decodeURIComponent(url.pathname.slice('/capture/'.length)).replace(/\.html$/, '');
-    const html = host.panelCaptureDocument(requestId);
-    if (!html) {
-      res.writeHead(404, { ...CORS, 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('capture document not found');
-      return;
-    }
+  if (pathname === '/events' && req.method === 'GET') {
     res.writeHead(200, {
-      ...CORS,
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
-    });
-    res.end(html);
-    return;
-  }
-
-  if (url.pathname === '/events' && req.method === 'GET') {
-    res.writeHead(200, {
-      ...CORS,
+      ...cors,
       'Content-Type': 'text/event-stream',
       Connection: 'keep-alive',
     });
@@ -336,33 +392,35 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (url.pathname.startsWith('/rpc/') && req.method === 'POST') {
+  if (pathname.startsWith('/rpc/') && req.method === 'POST') {
     try {
-      const method = decodeURIComponent(url.pathname.slice('/rpc/'.length));
+      const method = pathname.slice('/rpc/'.length);
       const raw = await readBody(req, method === 'asset.upload' ? 72 * 1024 * 1024 : undefined);
       let params = {};
       if (raw && raw.trim().length > 0) {
         try {
           params = JSON.parse(raw);
         } catch {
-          json(res, 400, {
-            ok: false,
-            error: { code: 'E_INVALID_ARG', message: 'invalid JSON body' },
-          });
+          json(res, 400, { ok: false, error: { code: 'E_INVALID_ARG', message: 'invalid JSON body' } }, cors);
           return;
         }
       }
       const { status, body } = await handleRpc(method, params);
-      json(res, status, body);
+      json(res, status, body, cors);
     } catch (e) {
-      json(res, 400, { ok: false, error: { code: 'E_INVALID_ARG', message: String(e?.message ?? e) } });
+      json(
+        res,
+        400,
+        { ok: false, error: { code: 'E_INVALID_ARG', message: String(e?.message ?? e) } },
+        cors,
+      );
     }
     return;
   }
 
-  if (url.pathname === '/poc/events' && req.method === 'GET') {
+  if (!RELEASE_MODE && pathname === '/poc/events' && req.method === 'GET') {
     res.writeHead(200, {
-      ...CORS,
+      ...cors,
       'Content-Type': 'text/event-stream',
       Connection: 'keep-alive',
     });
@@ -373,32 +431,54 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (url.pathname === '/poc/run' && req.method === 'POST') {
+  if (!RELEASE_MODE && pathname === '/poc/run' && req.method === 'POST') {
     try {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
       const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
       if (!prompt) {
-        json(res, 400, { ok: false, error: 'prompt must be a non-empty string' });
+        json(res, 400, { ok: false, error: 'prompt must be a non-empty string' }, cors);
         return;
       }
       const agent = await getPocAgent();
       const result = await agent.prompt(prompt, body.requestId ? { requestId: String(body.requestId) } : undefined);
-      json(res, 200, {
-        ok: true,
-        submission_id: result.submissionId,
-        mode: agent.info.mode,
-        provider: agent.info.provider,
-        model: agent.info.modelId,
-      });
+      json(
+        res,
+        200,
+        {
+          ok: true,
+          submission_id: result.submissionId,
+          mode: agent.info.mode,
+          provider: agent.info.provider,
+          model: agent.info.modelId,
+        },
+        cors,
+      );
     } catch (e) {
-      json(res, 500, { ok: false, error: String(e?.message ?? e) });
+      json(res, 500, { ok: false, error: String(e?.message ?? e) }, cors);
     }
     return;
   }
 
-  res.writeHead(404, { ...CORS, 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ error: 'not found', path: url.pathname }));
+  json(res, 404, { error: 'not found', path: pathname }, cors);
+}
+
+const server = http.createServer((req, res) => {
+  void handleRequest(req, res).catch((err) => {
+    if (res.headersSent) {
+      try {
+        res.destroy();
+      } catch {
+        // response already gone
+      }
+      return;
+    }
+    try {
+      json(res, 400, { ok: false, error: { code: 'E_INVALID_ARG', message: String(err?.message ?? err) } });
+    } catch {
+      // socket closed
+    }
+  });
 });
 
 host = new Host();
@@ -409,7 +489,6 @@ host.panels.clientCount = () => streams.size;
 server.listen(0, '127.0.0.1', () => {
   const address = server.address();
   if (address && typeof address === 'object') {
-    host.setSidecarPort(address.port, TOKEN);
     process.stdout.write(`PORT=${address.port} TOKEN=${TOKEN}\n`);
   }
 });
