@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSubject } from './events.mjs';
 import { knowledgeFilePath, knowledgeRelPath } from './knowledge.mjs';
+import { confinedRealPath } from './paths.mjs';
 import { listSkills } from './skills.mjs';
 
 export const DEFAULT_PROMPT_MAX_FILE_CHARS = 16000;
@@ -14,17 +15,20 @@ function truncate(text, max) {
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
 const HIDDEN_DIRS = new Set(['.git', '.sparkel']);
 
-function readIfFile(abs) {
+function readIfFile(root, abs) {
+  // Symlinks must resolve inside the workspace and never alias .git/.sparkel; otherwise treat as missing.
+  const real = confinedRealPath(root, abs);
+  if (!real) return null;
   try {
-    if (fs.statSync(abs).isFile()) return fs.readFileSync(abs, 'utf8');
+    if (fs.statSync(real).isFile()) return fs.readFileSync(real, 'utf8');
   } catch {
     // missing or unreadable files are skipped
   }
   return null;
 }
 
-function injectContent(abs, rel, maxFileChars) {
-  const content = readIfFile(abs);
+function injectContent(root, abs, rel, maxFileChars) {
+  const content = readIfFile(root, abs);
   if (content === null) return null;
   if (content.length <= maxFileChars) return content.replace(/\s+$/, '');
   return `${content.slice(0, maxFileChars)}\n\n[内容已截断：超过 ${maxFileChars} 字符上限，完整内容可用 fs_read 读取 ${rel}]`;
@@ -79,7 +83,7 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 可在合适时（如明确当前对话主题后）调用 chat_rename {title} 为当前会话取一个简短名字（建议不超过 20 字）；仅主聊天会话可用。',
     '- 用户可以随时自行改会话名；用户改名后请尊重用户的选择。',
   ];
-  const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);
+  const missingRoot = ROOT_FILES.filter((name) => readIfFile(root, path.join(root, name)) === null);
   const subjectDirs = listSubjectDirs(root);
   const knowledgeRel = knowledgeRelPath(subject);
   const skills = listSkills();
@@ -90,10 +94,13 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
           .join('；')
       : '暂无';
   let knowledgeExists = false;
-  try {
-    knowledgeExists = fs.statSync(knowledgeFilePath(root, subject)).isFile();
-  } catch {
-    knowledgeExists = false;
+  {
+    const real = confinedRealPath(root, knowledgeFilePath(root, subject));
+    try {
+      knowledgeExists = Boolean(real) && fs.statSync(real).isFile();
+    } catch {
+      knowledgeExists = false;
+    }
   }
   lines.push(
     '',
@@ -106,12 +113,12 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     `- 当前知识点文件：${knowledgeRel}（${knowledgeExists ? '已存在' : '不存在'}）`,
   );
   for (const name of ROOT_FILES) {
-    const content = injectContent(path.join(root, name), name, maxFileChars);
+    const content = injectContent(root, path.join(root, name), name, maxFileChars);
     if (content !== null) lines.push('', `## ${name}`, '', content);
   }
   if (subject) {
     const rel = `${subject}/STRUCTURE.md`;
-    const structure = injectContent(path.join(root, subject, 'STRUCTURE.md'), rel, maxFileChars);
+    const structure = injectContent(root, path.join(root, subject, 'STRUCTURE.md'), rel, maxFileChars);
     if (structure !== null) lines.push('', `## ${rel}`, '', structure);
   }
   if (Array.isArray(refs) && refs.length > 0) {

@@ -5,16 +5,34 @@ import { fail } from './errors.mjs';
 import { resolveWorkspacePath } from './paths.mjs';
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const ULID_RAND_MAX = (1n << 80n) - 1n;
+let lastUlidMs = -1;
+let lastUlidRand = 0n;
 
+/** Monotonic ULID: same-millisecond IDs increment the 80-bit random segment and stay lexicographically ordered. */
 export function ulid(now = Date.now()) {
-  let ts = BigInt(now);
+  let ms = Math.floor(Number(now));
+  if (!Number.isFinite(ms) || ms < 0) ms = Date.now();
+  let acc;
+  if (ms <= lastUlidMs) {
+    ms = lastUlidMs;
+    if (lastUlidRand < ULID_RAND_MAX) {
+      acc = lastUlidRand + 1n;
+    } else {
+      ms += 1;
+      acc = BigInt(`0x${crypto.randomBytes(10).toString('hex')}`);
+    }
+  } else {
+    acc = BigInt(`0x${crypto.randomBytes(10).toString('hex')}`);
+  }
+  lastUlidMs = ms;
+  lastUlidRand = acc;
+  let ts = BigInt(ms);
   let time = '';
   for (let i = 0; i < 10; i++) {
     time = CROCKFORD[Number(ts & 31n)] + time;
     ts >>= 5n;
   }
-  let acc = 0n;
-  for (const byte of crypto.randomBytes(10)) acc = (acc << 8n) | BigInt(byte);
   let rand = '';
   for (let i = 0; i < 16; i++) {
     rand = CROCKFORD[Number(acc & 31n)] + rand;
@@ -147,13 +165,18 @@ export function queryEvents(root, args = {}) {
     if (e.code !== 'ENOENT') throw e;
   }
   let filtered = entries;
+  if (args.since_id !== undefined && args.since_id !== null) {
+    if (typeof args.since_id !== 'string') fail('E_INVALID_ARG', 'since_id must be a string');
+    // entries are chronological; position-based slicing never misses later events even for same-ms ULIDs.
+    const sinceIndex = entries.findIndex((entry) => entry.id === args.since_id);
+    filtered =
+      sinceIndex >= 0
+        ? entries.slice(sinceIndex + 1)
+        : entries.filter((entry) => typeof entry.id === 'string' && entry.id > args.since_id);
+  }
   if (args.kind !== undefined && args.kind !== null) {
     if (typeof args.kind !== 'string') fail('E_INVALID_ARG', 'kind must be a string');
     filtered = filtered.filter((entry) => entry.kind === args.kind);
-  }
-  if (args.since_id !== undefined && args.since_id !== null) {
-    if (typeof args.since_id !== 'string') fail('E_INVALID_ARG', 'since_id must be a string');
-    filtered = filtered.filter((entry) => typeof entry.id === 'string' && entry.id > args.since_id);
   }
   const fromMs = parseTimeBound(args.from_ts, 'from_ts');
   const toMs = parseTimeBound(args.to_ts, 'to_ts');

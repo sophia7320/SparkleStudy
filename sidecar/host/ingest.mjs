@@ -1,12 +1,39 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appendEvent, resolveSubject, ulid } from './events.mjs';
-import { fail } from './errors.mjs';
+import { appendEvent, queryEvents, resolveSubject, ulid } from './events.mjs';
+import { AppError, fail } from './errors.mjs';
 
 const ASSET_ID_RE = /^ast_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PDF_PREVIEW_CHARS = 400;
 const TEXT_PREVIEW_CHARS = 400;
+
+function envLimit(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+/** PDF size/page/text/time caps shared by ingest PDF extraction and ref_read PDF extraction. */
+export function pdfLimits() {
+  return {
+    maxBytes: envLimit('SPARKEL_PDF_MAX_BYTES', 50 * 1024 * 1024),
+    maxPages: envLimit('SPARKEL_PDF_MAX_PAGES', 500),
+    maxTextBytes: envLimit('SPARKEL_PDF_MAX_TEXT_BYTES', 10 * 1024 * 1024),
+    timeoutMs: envLimit('SPARKEL_PDF_EXTRACT_TIMEOUT_MS', 30000),
+  };
+}
+
+/** Asset read caps (env-overridable so tests can exercise limits with small fixtures). */
+export function assetReadLimits() {
+  return {
+    textMaxBytes: envLimit('SPARKEL_ASSET_TEXT_MAX_BYTES', 1024 * 1024),
+    imageMaxBytes: envLimit('SPARKEL_ASSET_IMAGE_MAX_BYTES', 10 * 1024 * 1024),
+    pdfPageRangeMax: envLimit('SPARKEL_ASSET_PDF_PAGE_RANGE_MAX', 10),
+    pdfTextMaxBytes: envLimit('SPARKEL_ASSET_PDF_TEXT_MAX_BYTES', 1024 * 1024),
+  };
+}
 
 const MIME_EXT = {
   'text/plain': 'txt',
@@ -105,24 +132,19 @@ function pageMarker(assetId, page) {
 
 function readUploadEvents(root, subject) {
   const map = new Map();
-  const file = path.join(sparkelDir(root, subject), 'events.jsonl');
-  let raw;
-  try {
-    raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return map;
-  }
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
-    let entry;
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    let events;
     try {
-      entry = JSON.parse(line);
+      events = queryEvents(root, { ...(subject ? { subject } : {}), kind: 'system.upload', limit: pageSize, offset });
     } catch {
-      continue;
+      return map;
     }
-    if (entry?.kind === 'system.upload' && entry.payload?.asset_id) {
-      map.set(entry.payload.asset_id, entry.payload);
+    if (events.length === 0) break;
+    for (const entry of events) {
+      if (entry?.payload?.asset_id) map.set(entry.payload.asset_id, entry.payload);
     }
+    if (events.length < pageSize) break;
   }
   return map;
 }
@@ -256,6 +278,13 @@ export function pageTextFromContent(content) {
 }
 
 async function extractPdf(root, subject, assetId, buffer) {
+  const limits = pdfLimits();
+  if (buffer.length > limits.maxBytes) {
+    fail('E_LIMIT', `PDF exceeds ${limits.maxBytes} bytes limit`, {
+      size: buffer.length,
+      max_bytes: limits.maxBytes,
+    });
+  }
   const { pdfjs, standardFonts } = await loadPdfjs();
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(buffer),
@@ -266,13 +295,46 @@ async function extractPdf(root, subject, assetId, buffer) {
   });
   let doc;
   try {
-    doc = await loadingTask.promise;
+    const deadline = Date.now() + limits.timeoutMs;
+    let timer;
+    try {
+      const promise = loadingTask.promise;
+      promise.catch(() => {});
+      doc = await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new AppError('E_LIMIT', `PDF extraction timed out after ${limits.timeoutMs}ms`, { timeout_ms: limits.timeoutMs })),
+            limits.timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
     const pageCount = doc.numPages;
+    if (pageCount > limits.maxPages) {
+      fail('E_LIMIT', `PDF has ${pageCount} pages, exceeding the ${limits.maxPages} page limit`, {
+        page_count: pageCount,
+        max_pages: limits.maxPages,
+      });
+    }
     const pages = [];
+    let totalTextBytes = 0;
     for (let i = 1; i <= pageCount; i++) {
+      if (Date.now() > deadline) {
+        fail('E_LIMIT', `PDF extraction timed out after ${limits.timeoutMs}ms`, { timeout_ms: limits.timeoutMs });
+      }
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
-      pages.push(pageTextFromContent(content));
+      const text = pageTextFromContent(content);
+      totalTextBytes += Buffer.byteLength(text);
+      if (totalTextBytes > limits.maxTextBytes) {
+        fail('E_LIMIT', `PDF extracted text exceeds ${limits.maxTextBytes} bytes limit`, {
+          max_bytes: limits.maxTextBytes,
+        });
+      }
+      pages.push(text);
     }
     const withText = pages.filter((t) => t.length > 0).length;
     const status = withText === 0 ? 'no_text' : withText === pageCount ? 'ok' : 'partial';
@@ -334,6 +396,7 @@ export async function assetUpload(host, args = {}) {
       } catch {
         // best-effort cleanup
       }
+      if (e instanceof AppError) throw e;
       fail('E_INVALID_ARG', `failed to extract PDF: ${e instanceof Error ? e.message : String(e)}`);
     }
   } else {
@@ -371,8 +434,15 @@ export function assetRead(host, args = {}) {
   const asset = locateAsset(root, assetId);
   if (!asset) fail('E_NO_ASSET', 'asset not found', { asset_id: assetId });
 
+  const limits = assetReadLimits();
   const base = { asset_id: asset.assetId, name: asset.name, mime: asset.mime, size: asset.size };
   if (asset.kind === 'text') {
+    if (asset.size > limits.textMaxBytes) {
+      fail('E_LIMIT', `asset text exceeds ${limits.textMaxBytes} bytes limit`, {
+        size: asset.size,
+        max_bytes: limits.textMaxBytes,
+      });
+    }
     const content = fs.readFileSync(asset.abs).toString('utf8');
     const marker = pageMarker(asset.assetId, 1);
     return {
@@ -386,6 +456,12 @@ export function assetRead(host, args = {}) {
   }
 
   if (asset.kind === 'image') {
+    if (asset.size > limits.imageMaxBytes) {
+      fail('E_LIMIT', `asset image exceeds ${limits.imageMaxBytes} bytes limit`, {
+        size: asset.size,
+        max_bytes: limits.imageMaxBytes,
+      });
+    }
     const marker = pageMarker(asset.assetId, 1);
     const explanation = `图片素材 ${asset.name} (${asset.mime}, ${asset.size} bytes)；引用标记 ${marker}`;
     const result = { ...base, kind: 'image', marker, mimeType: asset.mime, explanation };
@@ -423,6 +499,11 @@ export function assetRead(host, args = {}) {
     ) {
       fail('E_INVALID_ARG', `page_range must be [start, end] within 1..${pageCount}`);
     }
+    if (args.page_range[1] - args.page_range[0] + 1 > limits.pdfPageRangeMax) {
+      fail('E_LIMIT', `page_range spans more than ${limits.pdfPageRangeMax} pages`, {
+        max_pages: limits.pdfPageRangeMax,
+      });
+    }
     pages = [];
     for (let p = args.page_range[0]; p <= args.page_range[1]; p++) pages.push(p);
   } else {
@@ -432,6 +513,7 @@ export function assetRead(host, args = {}) {
     }
   }
   const outDir = path.join(sparkelDir(root, asset.subject), 'extracts', asset.assetId);
+  let totalTextBytes = 0;
   const pageBlocks = pages.map((p) => {
     const marker = pageMarker(asset.assetId, p);
     let text = '';
@@ -440,7 +522,14 @@ export function assetRead(host, args = {}) {
     } catch {
       text = '';
     }
-    return { page: p, marker, text: `${marker}\n${text}\n${marker}` };
+    const blockText = `${marker}\n${text}\n${marker}`;
+    totalTextBytes += Buffer.byteLength(blockText);
+    if (totalTextBytes > limits.pdfTextMaxBytes) {
+      fail('E_LIMIT', `PDF pages exceed ${limits.pdfTextMaxBytes} bytes response limit`, {
+        max_bytes: limits.pdfTextMaxBytes,
+      });
+    }
+    return { page: p, marker, text: blockText };
   });
   const result = {
     ...base,

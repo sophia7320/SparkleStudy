@@ -387,7 +387,9 @@ async function main() {
         const lr = await A.ok('fs_read', { path: 'subject/notes.md', mode: 'live' });
         if (lr.content === 'live-content\n') {
           liveRead = lr;
-          tmpSeenDuringWrite = fs.existsSync(path.join(mainWs, 'subject/notes.md.tmp'));
+          tmpSeenDuringWrite = fs
+            .readdirSync(path.join(mainWs, 'subject'))
+            .some((n) => n.startsWith('notes.md.') && n.endsWith('.sparkel-tmp'));
           committedDuring = await A.ok('fs_read', { path: 'subject/notes.md', mode: 'committed' });
           sawLive = true;
           break;
@@ -427,7 +429,9 @@ async function main() {
         rFinal.version === 4 &&
         rFinal.writing === null &&
         !fs.existsSync(path.join(mainWs, 'subject/notes.md.tmp')) &&
-        fs.readdirSync(path.join(mainWs, 'subject')).every((n) => !n.endsWith('.tmp')),
+        fs
+          .readdirSync(path.join(mainWs, 'subject'))
+          .every((n) => !n.endsWith('.tmp') && !n.endsWith('.sparkel-tmp')),
       `v=${rFinal.version} content=${JSON.stringify(rFinal.content)}`,
     );
 

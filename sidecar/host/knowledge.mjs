@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './errors.mjs';
 import { resolveSubject } from './events.mjs';
-import { resolveWorkspacePath } from './paths.mjs';
+import { confinedRealPath, resolveWorkspacePath } from './paths.mjs';
 
 const HIDDEN_DIRS = new Set(['.git', '.sparkel']);
 
@@ -17,9 +17,11 @@ export function knowledgeFilePath(root, subject) {
   return path.join(subject ? path.join(root, subject) : root, 'KNOWLEDGE.jsonl');
 }
 
-function isFile(abs) {
+function isFile(root, abs) {
+  const real = confinedRealPath(root, abs);
+  if (!real) return false;
   try {
-    return fs.statSync(abs).isFile();
+    return fs.statSync(real).isFile();
   } catch {
     return false;
   }
@@ -129,10 +131,14 @@ export function readKnowledgeSubject(root, subject) {
   const file = knowledgeFilePath(root, subject);
   const rel = knowledgeRelPath(subject);
   let raw = null;
-  try {
-    raw = fs.readFileSync(file, 'utf8');
-  } catch (e) {
-    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+  // Symlinked KNOWLEDGE.jsonl must stay inside the workspace and never alias .git/.sparkel; else treat as missing.
+  const real = confinedRealPath(root, file);
+  if (real) {
+    try {
+      raw = fs.readFileSync(real, 'utf8');
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+    }
   }
   const result = {
     subject: subject ?? null,
@@ -194,8 +200,8 @@ export function readKnowledgeSubject(root, subject) {
       statement,
       detail,
       panel,
-      detail_exists: detail ? isFile(path.join(root, detail)) : false,
-      panel_exists: panel ? isFile(path.join(root, panel)) : false,
+      detail_exists: detail ? isFile(root, path.join(root, detail)) : false,
+      panel_exists: panel ? isFile(root, path.join(root, panel)) : false,
       tags: normalizeTags(obj.tags),
       links,
       backlinks: [],

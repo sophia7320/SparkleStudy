@@ -26,7 +26,7 @@ npm run tauri dev
 - 选定后宿主写入 `config.json`，对尚无 git 仓库的目录执行 `git init`，并在根目录写默认 `.gitignore`（已有 `.gitignore` 不覆盖）。非空目录需要确认。
 - 之后可在顶栏“切换工作区”更换。工作区内可创建多个科目目录；根级文件与科目文件在左侧栏查看/编辑。
 
-应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600）、pi-durable 会话、外部引用 PDF 抽取缓存（`ref-extracts/`）与日志。
+应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600，目录 0700）、pi-durable 会话、外部引用 PDF 抽取缓存（`ref-extracts/`）与日志。
 
 ### 外部文件夹引用（只读）
 

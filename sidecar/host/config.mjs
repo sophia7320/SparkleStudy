@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,43 @@ const EVENTS_MAX_BYTES_MIN = 1;
 const EVENTS_MAX_BYTES_MAX = 1_000_000_000;
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const DEFAULT_THINKING_LEVEL = 'medium';
+
+/** Integer ranges for `config.limits` sub-keys; also read by ResourceStore. */
+export const LIMIT_SPECS = Object.freeze({
+  max_subagents: { min: 1, max: 32 },
+  max_depth: { min: 1, max: 10 },
+  max_subagent_steps: { min: 1, max: 500 },
+  lease_wait_ms: { min: 0, max: 600000 },
+  tool_output_max: { min: 256, max: 10000000 },
+  upload_max_mb: { min: 1, max: 1024 },
+});
+export const DEFAULT_LIMITS = Object.freeze({
+  max_subagents: 4,
+  max_depth: 3,
+  lease_wait_ms: 30000,
+  tool_output_max: 65536,
+  upload_max_mb: 50,
+});
+
+function validLimit(key, value) {
+  const spec = LIMIT_SPECS[key];
+  if (!spec) return true;
+  return typeof value === 'number' && Number.isInteger(value) && value >= spec.min && value <= spec.max;
+}
+
+/** Merge persisted limits over defaults, falling back per-key to defaults when invalid. */
+export function normalizeLimits(raw) {
+  const out = { ...DEFAULT_LIMITS };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (Object.hasOwn(LIMIT_SPECS, key)) {
+      if (validLimit(key, value)) out[key] = value;
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
 
 function validPromptMaxFileChars(value) {
   return (
@@ -69,13 +107,7 @@ export function defaultConfig() {
     events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
     external_allowlist: [],
     bash_timeout_ms: DEFAULT_BASH_TIMEOUT_MS,
-    limits: {
-      max_subagents: 4,
-      max_depth: 3,
-      lease_wait_ms: 30000,
-      tool_output_max: 65536,
-      upload_max_mb: 50,
-    },
+    limits: { ...DEFAULT_LIMITS },
   };
 }
 
@@ -122,9 +154,7 @@ export class ConfigStore {
       this.save();
       return this.data;
     }
-    if (!this.data.limits || typeof this.data.limits !== 'object' || Array.isArray(this.data.limits)) {
-      this.data.limits = base.limits;
-    }
+    this.data.limits = normalizeLimits(this.data.limits);
     if (!this.data.providers || typeof this.data.providers !== 'object' || Array.isArray(this.data.providers)) {
       this.data.providers = {};
     }
@@ -155,8 +185,8 @@ export class ConfigStore {
 
   save() {
     fs.mkdirSync(this.dir, { recursive: true });
-    const tmp = `${this.path}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
+    const tmp = `${this.path}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.sparkel-tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', flag: 'wx' });
     fs.renameSync(tmp, this.path);
   }
 
@@ -255,7 +285,15 @@ export class ConfigStore {
       if (typeof patch.limits !== 'object' || patch.limits === null || Array.isArray(patch.limits)) {
         fail('E_INVALID_ARG', 'limits must be an object');
       }
-      next.limits = { ...next.limits, ...patch.limits };
+      const merged = { ...next.limits };
+      for (const [key, value] of Object.entries(patch.limits)) {
+        const spec = LIMIT_SPECS[key];
+        if (spec && !validLimit(key, value)) {
+          fail('E_INVALID_ARG', `limits.${key} must be an integer between ${spec.min} and ${spec.max}`);
+        }
+        merged[key] = value;
+      }
+      next.limits = merged;
     }
     // workspace_dir is owned by workspace.use; config.update preserves it.
     next.workspace_dir = cfg.workspace_dir;
@@ -281,13 +319,29 @@ export class SecretStore {
       if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
       this.data = {};
     }
+    // Tighten an existing secrets file/directory even when it was created with looser permissions.
+    try {
+      fs.chmodSync(this.path, 0o600);
+    } catch {
+      // not present yet
+    }
+    try {
+      fs.chmodSync(this.dir, 0o700);
+    } catch {
+      // directory not present yet
+    }
     return this.data;
   }
 
   save() {
-    fs.mkdirSync(this.dir, { recursive: true });
-    const tmp = `${this.path}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(this.dir, 0o700);
+    } catch {
+      // best effort
+    }
+    const tmp = `${this.path}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.sparkel-tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, this.path);
     fs.chmodSync(this.path, 0o600);
