@@ -524,11 +524,7 @@ export async function openPocSession({
         progress: { partialIntervalMs: 20, outputIntervalMs: 20, persistWithinMs: 100 },
         afterFailedRun: 'keep',
       },
-      onReport: onReport ?? ((report) => {
-        if (process.env.POC_DEBUG) {
-          process.stderr.write(`[poc][report] ${JSON.stringify({ kind: report?.kind, ...report })}\n`);
-        }
-      }),
+      ...(onReport ? { onReport } : {}),
     },
     BACKGROUND_CONTEXT,
   );

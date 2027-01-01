@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Host, toErrorPayload } from './host/index.mjs';
@@ -17,7 +16,6 @@ const CORS = {
 
 const streams = new Set();
 const pocStreams = new Set();
-const pocEventLog = [];
 let pocAgentPromise = null;
 let pocSession = null;
 let chatSession = null;
@@ -129,8 +127,6 @@ function broadcastPoc(event) {
       void pocSession.subagents.cancelAll({ release: true }).catch(() => {});
     }
   }
-  pocEventLog.push(event);
-  if (pocEventLog.length > 200) pocEventLog.shift();
   const line = `data: ${JSON.stringify(event)}\n\n`;
   for (const res of pocStreams) res.write(line);
 }
@@ -200,11 +196,6 @@ async function getPocAgent() {
         resolvedProvider: resolved,
         onEvent: broadcastPoc,
         host,
-        onReport: (report) => {
-          if (process.env.POC_DEBUG) {
-            process.stderr.write(`[poc][report] ${JSON.stringify({ kind: report?.kind })}\n`);
-          }
-        },
       });
       pocSession = session;
       process.stderr.write(
@@ -360,16 +351,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (url.pathname === '/poc/info' && req.method === 'GET') {
-    try {
-      const agent = await getPocAgent();
-      json(res, 200, { ok: true, info: agent.info });
-    } catch (e) {
-      json(res, 500, { ok: false, error: String(e?.message ?? e) });
-    }
-    return;
-  }
-
   if (url.pathname === '/poc/events' && req.method === 'GET') {
     res.writeHead(200, {
       ...CORS,
@@ -403,21 +384,6 @@ const server = http.createServer(async (req, res) => {
       });
     } catch (e) {
       json(res, 500, { ok: false, error: String(e?.message ?? e) });
-    }
-    return;
-  }
-
-  if (url.pathname === '/poc/client-report' && req.method === 'POST') {
-    try {
-      const raw = await readBody(req);
-      const body = raw ? JSON.parse(raw) : {};
-      const dir = pocDataDir();
-      fs.mkdirSync(dir, { recursive: true });
-      const target = path.join(dir, 'frontend-report.json');
-      fs.writeFileSync(target, JSON.stringify({ ts: Date.now(), ...body }, null, 2), 'utf8');
-      json(res, 200, { ok: true, path: target });
-    } catch (e) {
-      json(res, 400, { ok: false, error: String(e?.message ?? e) });
     }
     return;
   }

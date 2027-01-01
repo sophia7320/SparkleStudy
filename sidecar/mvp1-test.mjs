@@ -9,10 +9,11 @@ import { resolveChatSetup } from './pi-adapter/chat-provider.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const failures = [];
+const skipped = [];
 const evidence = {};
 const children = new Set();
 const GIT_OFF = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
-const POC_ENV_KEYS = ['POC_PROVIDER', 'POC_MODEL', 'POC_CONFIG', 'POC_DATA_DIR', 'POC_MOCK_TPS', 'POC_DEBUG'];
+const POC_ENV_KEYS = ['POC_PROVIDER', 'POC_MODEL', 'POC_CONFIG', 'POC_DATA_DIR', 'POC_MOCK_TPS'];
 
 function check(name, pass, detail = '') {
   if (pass) console.log(`PASS ${name}${detail ? ` — ${detail}` : ''}`);
@@ -24,6 +25,11 @@ function check(name, pass, detail = '') {
 
 function info(name, detail = '') {
   console.log(`INFO ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+function skip(name, detail = '') {
+  skipped.push({ name, detail });
+  console.log(`SKIP ${name}${detail ? ` — ${detail}` : ''}`);
 }
 
 function sleep(ms) {
@@ -1018,29 +1024,24 @@ async function main() {
         text: realText.slice(0, 120),
         latencyMs: Date.now() - realStart,
       };
-      if (
+      const realOk =
         realRun.provider === 'deepseek' &&
         realRun.mode === 'real' &&
         realStartEv?.mode === 'real' &&
         realEnded?.status === 'completed' &&
-        realText.length > 0
-      ) {
-        check(
-          'chat-run-real-deepseek',
-          true,
-          `model=${realRun.model_id} latencyMs=${Date.now() - realStart} text=${JSON.stringify(realText.slice(0, 40))}`,
-        );
-      } else {
-        info(
-          'chat-run-real-deepseek',
-          `not confirmed: mode=${realRun.mode} status=${realEnded?.status ?? 'timeout'} error=${realEnded?.error ?? realError ?? 'none'}`,
-        );
-      }
+        realText.length > 0;
+      check(
+        'chat-run-real-deepseek',
+        realOk,
+        realOk
+          ? `model=${realRun.model_id} latencyMs=${Date.now() - realStart} text=${JSON.stringify(realText.slice(0, 40))}`
+          : `mode=${realRun.mode} status=${realEnded?.status ?? 'timeout'} error=${realEnded?.error ?? realError ?? 'none'}`,
+      );
       sseC.close();
       await sidecarC.stop();
       sidecarC = null;
     } else {
-      info('chat-run-real-deepseek', 'skipped (DEEPSEEK_API_KEY not set)');
+      skip('chat-run-real-deepseek', 'DEEPSEEK_API_KEY not set; real provider call skipped');
       evidence.realCall = { skipped: true, reason: 'DEEPSEEK_API_KEY not set' };
     }
 
@@ -1062,7 +1063,12 @@ async function main() {
       fs.writeFileSync(process.env.MVP1_EVIDENCE, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
     }
 
-    console.log(`\n${failures.length === 0 ? 'MVP1 TEST OK' : 'MVP1 TEST FAILED'} — failures=${failures.length}`);
+    const skipSummary = skipped.length
+      ? ` skipped=${skipped.length} (${skipped.map((entry) => entry.name).join(', ')})`
+      : '';
+    console.log(
+      `\n${failures.length === 0 ? 'MVP1 TEST OK' : 'MVP1 TEST FAILED'} — failures=${failures.length}${skipSummary}`,
+    );
     if (failures.length > 0) {
       for (const failure of failures) console.log(`  - ${failure}`);
       process.exitCode = 1;

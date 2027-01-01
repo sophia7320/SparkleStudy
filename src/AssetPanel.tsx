@@ -83,11 +83,11 @@ export function AssetPanel() {
   };
 
   return (
-    <section className="poc asset-panel">
-      <div className="poc-head">
+    <section className="asset-panel">
+      <div className="asset-panel-head">
         <div>
-          <div className="panel-label">POC-5 · 资料摄入</div>
-          <div className="poc-meta">文本 / 图片 / PDF 上传与抽取</div>
+          <div className="panel-label">资料摄入</div>
+          <div className="asset-panel-meta">文本 / 图片 / PDF 上传与抽取</div>
         </div>
         <div>
           <input
@@ -108,11 +108,11 @@ export function AssetPanel() {
         </div>
       </div>
 
-      {error && <div className="poc-error">{error}</div>}
+      {error && <div className="asset-panel-error">{error}</div>}
 
       <div className="asset-list" aria-live="polite">
         {assets.length === 0 ? (
-          <div className="poc-empty">暂无素材。选择文件上传后显示素材列表与抽取状态。</div>
+          <div className="asset-panel-empty">暂无素材。选择文件上传后显示素材列表与抽取状态。</div>
         ) : (
           assets.map((asset) => (
             <div className="asset-item" key={asset.asset_id}>

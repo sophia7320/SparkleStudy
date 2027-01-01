@@ -233,6 +233,9 @@ logs/sidecar.log
 
 POC 1–6 已跑通。
 
+- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
+- **测试接口与自检页**：`/poc/run`、`/poc/events` 与 `POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS` 环境变量仅用于 poc1/poc3/poc4 测试（faux provider）；不存在 POC 演示 UI、`/poc/info` 与 `/poc/client-report` 路由。开发自检页 `VerifyApp`（`src/VerifyApp.tsx`、`src/verify.ts` 三项自检）仅在 `?verify=1` 或 `VITE_AUTOCLOSE=1` 时挂载。
+
 1. **pi 接入**（已通过）：三包精确锁版跑通带工具调用的对话；provider 切换（mock/faux 与至少一个真实 provider）成功；pi-durable 重启后恢复会话并跳过已完成工具；`openNodeJsonlStorage`（JSONL + fsync）与 `harness.resume()` 生效。
 2. **资源模型**（已通过）：两 writer 争同一路径 → 第二者排队超时 `E_LOCK_TIMEOUT`；租约心跳超 60s 自动释放；`fs_read(mode:"live")` 在写入中读到临时内容；崩溃后 orphan 处理；版本号递增正确。
 3. **面板读写与截图**（已通过）：AI 写 HTML→iframe 实时渲染；`panel_edit` 热重载；`state`/`event` 桥接消息与 `events.jsonl` 落盘；CSP 确认阻断外网；保存→版本+1、重载回 committed；面板清单扫描工作区 `*.html`；`panel_capture`：Linux WebKitGTK 隐藏窗口快照不可用（已验证），回落注入式 rasterizer 出图（含 canvas/表单/滚动），超限重试 1280→960→720、base64 <2MB，失败回落 state JSON + `image_unavailable`。

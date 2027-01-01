@@ -1,0 +1,77 @@
+# SparkelStudy
+
+SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、事件日志、资料摄入、子代理与 git 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
+
+## 前置
+
+- Node.js ≥ 22.19、npm（自带 npm 脚本；无需全局安装 Tauri CLI，`@tauri-apps/cli` 在 devDependencies）。
+- Rust 1.95 及 cargo；**不要删除 `src-tauri/Cargo.lock`**。
+- Linux 桌面开发依赖：webkit2gtk 4.1、libsoup 3、GTK 3、Cairo 及 `pkg-config`、C 编译工具（Arch：`webkit2gtk-4.1`、`libsoup3`、`gtk3`、`cairo`、`pkgconf`、`base-devel`；Debian/Ubuntu 对应 `libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`libgtk-3-dev`、`libcairo2-dev` 等）。
+
+## 运行
+
+```bash
+npm ci
+npm run tauri dev
+```
+
+`tauri dev` 会先运行 `scripts/stage-sidecar.mjs` 准备 sidecar 运行目录、启动 Vite 开发服务器，然后由 Rust 壳启动 Node sidecar；sidecar 监听 `127.0.0.1` 随机端口并打印 `PORT=<n> TOKEN=<hex>`，Rust 读取后交给前端。
+
+### 首次运行与工作区
+
+- 工作区没有默认位置。首次启动弹出工作区选择界面：选择已有文件夹或输入不存在的新路径新建（可使用 Tauri 文件夹选择器，也可直接输入绝对路径）。
+- 选定后宿主写入 `config.json`，对尚无 git 仓库的目录执行 `git init`，并在根目录写默认 `.gitignore`（已有 `.gitignore` 不覆盖）。非空目录需要确认。
+- 之后可在顶栏“切换工作区”更换。工作区内可创建多个科目目录；根级文件与科目文件在左侧栏查看/编辑。
+
+应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600）、pi-durable 会话与日志。
+
+### Provider / 模型 / API Key
+
+两种配置方式（环境变量优先于 `secrets.json`）：
+
+1. **设置弹窗**：顶栏“设置”中选择提供商与模型，填写 API Key（可选 Base URL 与界面字号）；API Key 经 `secrets.set` 保存到 appdata 的 `secrets.json`。
+2. **环境变量**：为对应 provider 设置其默认环境变量，例如 DeepSeek 使用 `DEEPSEEK_API_KEY`；也可在 `config.json` 的 `providers.<id>.api_key_env` 指定其他变量名。密钥不会写入日志。
+
+模型与提供商目录来自 pi-ai 内置注册表（`providers.list`）。开发/测试还内置 `faux` 测试 provider（非真实模型）。
+
+## 测试
+
+```bash
+npm test
+```
+
+`npm test` 依次执行 `npm run build`（tsc + vite build）与 `node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。
+
+- 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
+- 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
+
+## 发布构建
+
+```bash
+npm run tauri build
+```
+
+构建前会执行 `npm run build && node scripts/stage-sidecar.mjs`。`stage-sidecar.mjs` 将当前 Node 可执行文件拷贝为 Tauri `externalBin`（`src-tauri/binaries/sparkelstudy-node-<target-triple>`），并把 `server.mjs`、`sidecar/host`、`sidecar/pi-adapter` 及其生产依赖闭包放入 `src-tauri/sidecar-runtime`（打包为资源目录 `sidecar`）。release 版从可执行文件同目录的 `sparkelstudy-node` 与资源目录的 `sidecar/server.mjs` 启动 sidecar，不依赖系统 Node。产物位于 `src-tauri/target/release/bundle/`。
+
+## 目录结构
+
+```
+src/                      React 19 + Vite 前端（固定外壳、面板、聊天、文件/事件、设置、开发自检页）
+sidecar/
+  server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、token 鉴权
+  host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git
+  pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
+  poc1-test.mjs … poc5-test.mjs, mvp1-test.mjs   测试脚本
+src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
+scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
+docs/design.md            设计与约束文档
+```
+
+## 已知限制
+
+- 仅 Linux x64 经过验证；macOS / Windows 的打包、WebView 行为与原生截图未实现或未验证。
+- 平台原生截图未实现：当前为隐藏 WebView 尝试（Linux WebKitGTK 下不可用）+ iframe 内 rasterizer + `state` JSON 回落；回落 rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片。
+- `@earendil-works/pi-durable` 1.12.0 为精确锁版的 Experimental 依赖；升级需通过 `sidecar/pi-adapter/` 适配。
+- 面板草稿只存于 sidecar 内存，不自动保存（仅显式 `panel_save`/保存按钮落盘），sidecar 退出后草稿丢失。
+- 无 OCR：扫描版 PDF 不抽取文本；无代码沙箱执行 AI 代码（面板仅在无 same-origin、无网络权限的 iframe 中运行）。
+- 单用户、单机；git 仅本地仓库，不提供远端/推送同步；不包含多用户、家长/教师角色或系统级教学流程。

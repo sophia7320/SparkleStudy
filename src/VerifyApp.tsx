@@ -2,14 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import panelHtml from './panel.html?raw';
 import { runVerification, type VerificationResults } from './verify';
 import { PanelWorkspace } from './PanelWorkspace';
-import { PocPanel } from './PocPanel';
 import { AssetPanel } from './AssetPanel';
 import { WorkspacePanel } from './WorkspacePanel';
 import './styles.css';
 
 type Theme = 'mocha' | 'latte';
 
-/** Legacy verification page, mounted only with VITE_AUTOCLOSE=1 / VITE_POC_AUTORUN=1 / ?verify=1. */
+/** Dev-only verification page, mounted only with VITE_AUTOCLOSE=1 or ?verify=1. */
 export function VerifyApp() {
   const [theme, setTheme] = useState<Theme>(() =>
     document.documentElement.dataset.theme === 'latte' ? 'latte' : 'mocha',
@@ -112,8 +111,6 @@ export function VerifyApp() {
           {results && <pre className="json">{JSON.stringify(results, null, 2)}</pre>}
         </div>
       </section>
-
-      <PocPanel />
 
       <AssetPanel />
 
