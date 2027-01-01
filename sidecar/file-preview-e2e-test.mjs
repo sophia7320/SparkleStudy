@@ -493,6 +493,63 @@ async function main() {
       JSON.stringify(plainState),
     );
 
+    // ---------- Ctrl+S save shortcut, dirty back guard, beforeunload warning ----------
+    await setField(page, `document.querySelector('.file-editor')`, 'ctrl+s saved\n');
+    await page.waitFor(`document.querySelector('.file-dirty')?.textContent.includes('未保存')`, 'dirty before ctrl+s');
+    await sleep(60);
+    const ctrlSPrevented = await page.eval(`(() => {
+      const ev = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+      document.querySelector('.file-editor').dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()`);
+    await page.waitFor(`document.querySelector('.file-notice')?.textContent.includes('已保存')`, 'ctrl+s save notice');
+    const ctrlSSaved = fs.readFileSync(path.join(ws, 'plain.txt'), 'utf8');
+    const ctrlSState = await page.eval(`({
+      notice: document.querySelector('.file-notice')?.textContent,
+      dirty: Boolean(document.querySelector('.file-dirty')),
+      editor: document.querySelector('.file-editor')?.value,
+    })`);
+    check(
+      'e2e-ctrl-s-save',
+      ctrlSPrevented && ctrlSSaved === 'ctrl+s saved\n' && !ctrlSState.dirty && ctrlSState.editor === ctrlSSaved,
+      JSON.stringify({ ctrlSPrevented, ctrlSSaved, ctrlSState }),
+    );
+
+    await setField(page, `document.querySelector('.file-editor')`, '未保存返回测试\n');
+    await page.waitFor(`Boolean(document.querySelector('.file-dirty'))`, 'dirty before back');
+    await sleep(60);
+    const unloadPrevented = await page.eval(`(() => {
+      const ev = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(ev);
+      window.__confirmMsgs = [];
+      window.__origConfirm = window.confirm;
+      window.confirm = (msg) => { window.__confirmMsgs.push(msg); return false; };
+      return ev.defaultPrevented;
+    })()`);
+    await clickButtonByText(page, `document.querySelector('.file-head')`, '返回面板');
+    await sleep(80);
+    const stayState = await page.eval(`({
+      viewPresent: Boolean(document.querySelector('.file-view')),
+      editor: document.querySelector('.file-editor')?.value,
+      dirty: Boolean(document.querySelector('.file-dirty')),
+      confirmMsgs: window.__confirmMsgs,
+    })`);
+    check(
+      'e2e-dirty-back-guard',
+      unloadPrevented &&
+        stayState.viewPresent &&
+        stayState.editor === '未保存返回测试\n' &&
+        stayState.dirty &&
+        stayState.confirmMsgs.some((m) => m.includes('未保存')),
+      JSON.stringify({ unloadPrevented, stayState }),
+    );
+
+    await page.eval(`(() => { window.confirm = () => true; return true; })()`);
+    await clickButtonByText(page, `document.querySelector('.file-head')`, '返回面板');
+    await page.waitFor(`!document.querySelector('.file-view')`, 'file view closed after confirming back');
+    await page.eval(`(() => { window.confirm = window.__origConfirm; return true; })()`);
+    check('e2e-dirty-back-confirm-leaves', true);
+
     // ---------- read-only markdown default preview + source read-only ----------
     await clickSelector(page, `document.querySelector('.sidebar-dir[title="math"]')`);
     await page.waitFor(`Boolean(document.querySelector('.sidebar-file[title="math/STRUCTURE.md"]'))`, 'subject file listed');

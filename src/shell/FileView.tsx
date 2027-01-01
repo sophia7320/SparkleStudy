@@ -205,6 +205,32 @@ export function FileView({ base, path, onBack, onError }: Props) {
   };
 
   const dirty = content !== original;
+
+  useEffect(() => {
+    if (!editable) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.key.toLowerCase() !== 's') return;
+      ev.preventDefault();
+      if (dirty && !saving) void save();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editable, dirty, saving, save]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (ev: BeforeUnloadEvent) => {
+      ev.preventDefault();
+      ev.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
+
+  const handleBack = () => {
+    if (dirty && !window.confirm('有未保存的更改，确定放弃并返回？')) return;
+    onBack();
+  };
   const canPreview = previewKind !== null && kind === 'text' && !missing && !loading;
   const tagLabel = forbidden
     ? '禁止访问'
@@ -219,7 +245,7 @@ export function FileView({ base, path, onBack, onError }: Props) {
   return (
     <section className="file-view">
       <header className="file-head">
-        <button type="button" className="ws-secondary shell-small-btn" onClick={onBack}>
+        <button type="button" className="ws-secondary shell-small-btn" onClick={handleBack}>
           返回面板
         </button>
         <span className="file-path" title={path}>
