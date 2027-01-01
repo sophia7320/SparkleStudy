@@ -2,6 +2,8 @@
 
 SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、知识点视图、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md`、根/各科目的 `KNOWLEDGE.jsonl` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、知识点只读解析、外部只读引用、外部资源代理、事件日志、资料摄入、高危确认、子代理、git 与 bash 等能力。宿主另提供内置技能机制：`sidecar/skills/<name>/SKILL.md`（frontmatter `name`/`description`）随软件打包，AI 用只读工具 `skill_list`/`skill_read` 按需读取，系统提示词默认只列名称与简介（渐进披露）；当前内置 `sparkelstudy` 技能介绍软件本身。完整设计与约束见 [docs/design.md](docs/design.md)。
 
+架构文档：[docs/architecture.md](docs/architecture.md)。
+
 ## 前置
 
  - Node.js ≥ 22.19、npm（自带 npm 脚本；无需全局安装 Tauri CLI，`@tauri-apps/cli` 在 devDependencies）。
