@@ -29,6 +29,12 @@ interface BridgeMessage {
   payload?: Record<string, unknown>;
 }
 
+interface AutoErrorSummary {
+  count: number;
+  lastMessage: string;
+  lastKind: string;
+}
+
 function bareSrcdoc(srcdoc: string): string {
   return srcdoc.replace(/(var NONCE = ")[0-9a-fA-F]*(")/, '$1$2');
 }
@@ -57,6 +63,7 @@ export function PanelWorkspace({
   const [activePath, setActivePath] = useState<string | null>(null);
   const [active, setActive] = useState<PanelRenderResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [autoErrors, setAutoErrors] = useState<AutoErrorSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [bridgeLines, setBridgeLines] = useState<string[]>([]);
@@ -214,6 +221,7 @@ export function PanelWorkspace({
       bridgeNonceRef.current = typeof res.bridge_nonce === 'string' ? res.bridge_nonce : null;
       applyActive(res);
       setError(null);
+      setAutoErrors(null);
     } catch (e) {
       if (workspaceEpochRef.current === epoch && activePathRef.current === p) setError(errorText(e));
     }
@@ -226,6 +234,7 @@ export function PanelWorkspace({
       setActivePath(path);
       applyActive(null);
       setError(null);
+      setAutoErrors(null);
       resetBridge();
       void refreshActive(true);
     },
@@ -271,6 +280,7 @@ export function PanelWorkspace({
     setPanels([]);
     setListLoaded(false);
     setError(null);
+    setAutoErrors(null);
     setBridgeLines([]);
     resetBridge();
     void refreshList();
@@ -301,6 +311,7 @@ export function PanelWorkspace({
     setActivePath(target);
     applyActive(null);
     setError(null);
+    setAutoErrors(null);
     setBridgeLines([]);
     resetBridge();
     if (target) void refreshActive(true);
@@ -429,7 +440,15 @@ export function PanelWorkspace({
         else if (type === 'state') logBridge('state');
         else {
           logBridge(`error ${String(payload.message ?? '')}`);
-          setError(`panel error: ${String(payload.message ?? '')}`);
+          if (payload.auto === true) {
+            setAutoErrors((prev) => ({
+              count: (prev?.count ?? 0) + 1,
+              lastMessage: String(payload.message ?? '').slice(0, 200),
+              lastKind: typeof payload.kind === 'string' && payload.kind ? payload.kind : 'error',
+            }));
+          } else {
+            setError(`panel error: ${String(payload.message ?? '')}`);
+          }
         }
         if (!b || !path) return;
         void rpc(b, 'panel_bridge', {
@@ -596,6 +615,7 @@ export function PanelWorkspace({
     const epoch = workspaceEpochRef.current;
     setBusy(true);
     setError(null);
+    setAutoErrors(null);
     try {
       await rpc(b, 'panel_save', { panel_path: path, writer: 'user' });
       if (workspaceEpochRef.current !== epoch) return;
@@ -615,6 +635,7 @@ export function PanelWorkspace({
     const epoch = workspaceEpochRef.current;
     setBusy(true);
     setError(null);
+    setAutoErrors(null);
     try {
       await rpc(b, 'panel_reload', { panel_path: path, discard_draft: true });
       if (workspaceEpochRef.current !== epoch) return;
@@ -667,6 +688,17 @@ export function PanelWorkspace({
           <span className="panel-status">
             {currentActivePath ? `v${version}${dirty ? ' · 未保存' : ''}` : '—'}
           </span>
+          {autoErrors && autoErrors.count > 0 && (
+            <button
+              type="button"
+              className="panel-auto-errors"
+              onClick={() => setAutoErrors(null)}
+              title={`最近自动错误（${autoErrors.lastKind}）：${autoErrors.lastMessage}`}
+              aria-label={`面板自动错误 ${autoErrors.count} 条，点击清除`}
+            >
+              脚本错误 ×{autoErrors.count}
+            </button>
+          )}
           <button type="button" onClick={() => void save()} disabled={!currentActivePath || busy || !dirty}>
             保存
           </button>

@@ -1799,6 +1799,60 @@ async function main() {
       `distinct=${allFloodDistinct} records=${floodDistinct}`,
     );
 
+    await waitFor(
+      async () => {
+        const title = await page.eval(`document.querySelector('.panel-auto-errors')?.getAttribute('title') ?? null`);
+        return typeof title === 'string' && title.includes('（error）') && title.includes('flood-');
+      },
+      5000,
+      'auto error header badge shows latest flood error',
+    );
+    const autoBadge = await page.eval(`(() => {
+      const badge = document.querySelector('.panel-auto-errors');
+      return {
+        banner: document.querySelector('.panel-error')?.textContent ?? null,
+        text: badge?.textContent ?? null,
+        title: badge?.getAttribute('title') ?? null,
+        ariaLabel: badge?.getAttribute('aria-label') ?? null,
+      };
+    })()`);
+    const autoBadgeCount = Number(/×(\d+)/.exec(autoBadge.text ?? '')?.[1] ?? 0);
+    check(
+      'panel-auto-errors-use-header-badge-not-banner',
+      autoBadge.banner === null &&
+        autoBadgeCount > 0 &&
+        typeof autoBadge.title === 'string' &&
+        autoBadge.title.includes('（error）') &&
+        autoBadge.title.includes('flood-') &&
+        autoBadge.ariaLabel === `面板自动错误 ${autoBadgeCount} 条，点击清除`,
+      JSON.stringify(autoBadge),
+    );
+
+    await page.iframeEval(`window.ss.error('manual-boom'); true`);
+    const manualBanner = await waitFor(
+      async () =>
+        page.eval(`(() => {
+          const el = document.querySelector('.panel-error');
+          return el && el.textContent === 'panel error: manual-boom' ? el.textContent : null;
+        })()`),
+      5000,
+      'manual error banner',
+    );
+    check('panel-manual-error-shows-banner', manualBanner === 'panel error: manual-boom', String(manualBanner));
+
+    const badgeClicked = await page.eval(`(() => {
+      const badge = document.querySelector('.panel-auto-errors');
+      if (!badge) return false;
+      badge.click();
+      return true;
+    })()`);
+    const badgeCleared = await waitFor(
+      async () => (await page.eval(`document.querySelector('.panel-auto-errors') === null`)) === true,
+      5000,
+      'auto error badge cleared on click',
+    );
+    check('panel-auto-error-badge-clears-on-click', badgeClicked === true && badgeCleared === true);
+
     // ---------- 9b) ready on the bound port before host iframe load keeps the bridge usable ----------
     await page.eval(`(() => {
       const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/early.html');
