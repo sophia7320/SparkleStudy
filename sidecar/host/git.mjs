@@ -2,11 +2,11 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppError, fail } from './errors.mjs';
-import { assertInternalPath, resolveWorkspacePath, writeInternalFile } from './paths.mjs';
+import { assertInternalPath, readInternalFile, resolveWorkspacePath, writeInternalFile } from './paths.mjs';
 
 // `**/` is required: a slash in `.sparkel/meta/` anchors it to the root and misses subject dirs.
 // Gitignore has no brace alternation, so the set is spelled out.
-export const DEFAULT_GITIGNORE = [
+const INTERNAL_IGNORE_PATTERNS = [
   '**/.sparkel/events.jsonl',
   '**/.sparkel/events*.jsonl',
   '**/.sparkel/events/',
@@ -14,8 +14,38 @@ export const DEFAULT_GITIGNORE = [
   '**/.sparkel/extracts/',
   '**/.sparkel/chat-sessions.json',
   '**/.sparkel/sessions/',
-  '',
-].join('\n');
+];
+export const DEFAULT_GITIGNORE = [...INTERNAL_IGNORE_PATTERNS, ''].join('\n');
+
+const EXCLUDE_BEGIN = '# sparkelstudy internal (managed)';
+const EXCLUDE_END = '# end sparkelstudy internal';
+
+// Local-only ignore rules so existing repos with their own .gitignore still ignore internal data.
+function syncExcludeBlock(root) {
+  assertInternalPath(root, path.join(root, '.git', 'info'), { createDirs: true, expect: 'dir' });
+  const excludePath = path.join(root, '.git', 'info', 'exclude');
+  const prior = assertInternalPath(root, excludePath, { allowMissing: true });
+  if (prior.exists && !prior.stat.isFile()) {
+    fail('E_PATH_OUTSIDE', '.git/info/exclude must be a regular file', { path: '.git/info/exclude' });
+  }
+  const existing = prior.exists ? readInternalFile(root, excludePath) : '';
+  const block = [EXCLUDE_BEGIN, ...INTERNAL_IGNORE_PATTERNS, EXCLUDE_END, ''].join('\n');
+  const start = existing.indexOf(EXCLUDE_BEGIN);
+  let next;
+  if (start >= 0) {
+    const endAt = existing.indexOf(EXCLUDE_END, start + EXCLUDE_BEGIN.length);
+    const tail =
+      endAt >= 0 ? existing.slice(endAt + EXCLUDE_END.length).replace(/^\n/, '') : '';
+    next = existing.slice(0, start) + block + tail;
+  } else if (existing === '') {
+    next = block;
+  } else {
+    next = (existing.endsWith('\n') ? existing : `${existing}\n`) + block;
+  }
+  if (next === existing) return { excludePath, updated: false };
+  writeInternalFile(root, excludePath, next);
+  return { excludePath, updated: true };
+}
 
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const DIFF_LIMIT = 64 * 1024;
@@ -133,8 +163,16 @@ export class GitService {
         writeInternalFile(root, ignorePath, DEFAULT_GITIGNORE);
         gitignoreCreated = true;
       }
+      const exclude = syncExcludeBlock(root);
       this.root = root;
-      return { reused, initialized, gitignore_created: gitignoreCreated, gitignore_path: ignorePath };
+      return {
+        reused,
+        initialized,
+        gitignore_created: gitignoreCreated,
+        gitignore_path: ignorePath,
+        exclude_updated: exclude.updated,
+        exclude_path: exclude.excludePath,
+      };
     });
   }
 

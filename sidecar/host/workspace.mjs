@@ -510,6 +510,7 @@ export class Host {
         non_empty: nonEmpty,
         git: { reused: gitInfo.reused, initialized: gitInfo.initialized },
         gitignore: { created: gitInfo.gitignore_created },
+        exclude: { updated: gitInfo.exclude_updated },
         cleanup,
       };
     } catch (e) {

@@ -42,14 +42,14 @@ npm run tauri dev
 ### 首次运行
 
 1. 选择已有目录或新建不存在的路径作为工作区（无默认位置；非空目录需确认）。
-2. 宿主写入 `config.json`，对非 git 目录执行 `git init`，并写入默认 `.gitignore`（已有则不覆盖）。
+2. 宿主写入 `config.json`，对非 git 目录执行 `git init`，并写入默认 `.gitignore`（已有则不覆盖）与 `.git/info/exclude` 受管忽略块（内部运行数据始终忽略）。
 3. 或在同一选择器的「从 Git 仓库载入」中填写仓库地址/本地路径与目标文件夹，克隆完成后自动切换为当前工作区（会先中止当前运行、子代理与审批）。
 4. 打开「设置」选择提供商与模型并填写 API Key，或在环境变量中提供密钥（如 DeepSeek 用 `DEEPSEEK_API_KEY`）。
 5. 顶栏「＋ 新建科目」创建科目目录与占位 `STRUCTURE.md`；之后即可在聊天页开始使用。
 
 ## 配置
 
-状态分为两层：设备全局目录默认 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖）包含 `config.json`、`secrets.json`（0600）、`ref-extracts/`；学习状态随工作区仓库走，聊天会话位于 `<workspace>/.sparkel/chat-sessions.json` 与 `<workspace>/.sparkel/sessions/`（默认 `.gitignore` 忽略，不入库；切换工作区时旧会话随旧工作区关闭并保留在其 `.sparkel/`，不同工作区互不可见；未加载工作区时聊天 RPC 返回 `E_NO_WORKSPACE`）。旧版 appdata 内的 `chat-sessions.json`/`sessions/` 不再读取，原样保留。
+状态分为两层：设备全局目录默认 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖）包含 `config.json`、`secrets.json`（0600）、`ref-extracts/`；学习状态随工作区仓库走，聊天会话位于 `<workspace>/.sparkel/chat-sessions.json` 与 `<workspace>/.sparkel/sessions/`（由默认 `.gitignore` 与 `.git/info/exclude` 受管忽略块忽略，不入库；切换工作区时旧会话随旧工作区关闭并保留在其 `.sparkel/`，不同工作区互不可见；未加载工作区时聊天 RPC 返回 `E_NO_WORKSPACE`）。旧版 appdata 内的 `chat-sessions.json`/`sessions/` 不再读取，原样保留。
 
 `config.json` 主要字段：
 
@@ -80,7 +80,7 @@ npm run tauri dev
 npm test
 ```
 
-`npm test` 先执行 `npm run build`（`tsc --noEmit` + `vite build`），再依次运行 `sidecar/*-test.mjs`：宿主与 sidecar 加固、文件/租约/事件、工作区 git 克隆载入、工作区本地会话与分层配置（`state-in-repo-test.mjs`）、面板画布与桥安全、文件预览、知识点、会话命名、思考等级、bash、技能等；其中 e2e 用例由 headless Chromium 驱动。无 `uv` 时相关检查标记 skipped；真实 DeepSeek 调用为显式 opt-in（`MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY`），默认测试不访问外部网络。
+`npm test` 先执行 `npm run build`（`tsc --noEmit` + `vite build`），再依次运行 `sidecar/*-test.mjs`：宿主与 sidecar 加固、文件/租约/事件、工作区 git 克隆载入、工作区本地会话与分层配置（`state-in-repo-test.mjs`）、内部数据忽略（`git-exclude-test.mjs`）、面板画布与桥安全、文件预览、知识点、会话命名、思考等级、bash、技能等；其中 e2e 用例由 headless Chromium 驱动。无 `uv` 时相关检查标记 skipped；真实 DeepSeek 调用为显式 opt-in（`MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY`），默认测试不访问外部网络。
 
 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或应用 URL 加 `?verify=1`）运行 iframe 沙箱、截图读回、sidecar 连接三项检查，结果写入本地 `verification/results.json` 与 `verification/panel-screenshot.png`（已 `.gitignore`）。
 
@@ -121,7 +121,7 @@ docs/                     架构、设计与 pi 升级文档
 - 截图仅走 iframe rasterizer，不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片；面板画布不支持触屏手势。
 - 面板草稿仅存 sidecar 内存，需显式保存落盘；sidecar 退出后草稿丢失。
 - 无 OCR：扫描版 PDF 不抽取文本；外部文件夹引用为会话级临时内存授权，重启即失效。
-- 聊天会话随工作区仓库的 `.sparkel/` 保存（默认 `.gitignore` 忽略）；不迁移旧版 appdata 会话；`sparkel.config.json` 不参与密钥存储。
+- 聊天会话随工作区仓库的 `.sparkel/` 保存（新建仓库写默认 `.gitignore`；已有仓库保留其 `.gitignore` 并由 `.git/info/exclude` 受管忽略块忽略内部数据）；不迁移旧版 appdata 会话；`sparkel.config.json` 不参与密钥存储。
 - `bash` 工具非沙箱，以当前用户身份执行任意命令；面板运行于无 same-origin、无网络权限的 iframe。
 - 单用户、单机；不提供远端/推送同步、多用户或家长/教师角色。
 - 知识点 `links` 仅支持同科目引用；`KNOWLEDGE.jsonl` 由 AI 通过文件工具维护，宿主只读。
