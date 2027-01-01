@@ -84,7 +84,7 @@ function createPanelCaptureTool(host) {
     name: 'panel_capture',
     label: 'Panel Capture',
     description:
-      'Capture a PNG of the panel (hidden WebView first, rasterizer/state fallback). Returns the image as a tool image content block plus metadata; when no image is possible returns state JSON with image_unavailable:true.',
+      'Capture a PNG of the panel viewport as currently viewed (iframe rasterizer applies the current pan/zoom view; hidden WebView path renders the starting view). Returns the image as a tool image content block plus metadata; when no image is possible returns state JSON with image_unavailable:true.',
     parameters: {
       type: 'object',
       properties: {
@@ -537,10 +537,10 @@ export function createWorkspaceTools(host, { subagents = null, model = null, app
       replay: 'safe',
     }),
     makeTool(host, {
-      name: 'panel_edit',
-      label: 'Panel Edit',
-      description:
-        'Edit the in-memory panel draft (str_replace {old,new} must match uniquely or E_CONFLICT; hashline {hashline:"LINE-HH",lines:[...]}). Does not write to disk; the frontend hot-reloads the iframe.',
+    name: 'panel_edit',
+    label: 'Panel Edit',
+    description:
+      'Edit the in-memory panel draft (str_replace {old,new} must match uniquely or E_CONFLICT; hashline {hashline:"LINE-HH",lines:[...]}). Does not write to disk; the frontend hot-reloads the iframe. Panels render as an infinite canvas inside #sparkel-world: coordinates are unbounded (negative/far positions allowed, no page size limit); body content is wrapped in #sparkel-viewport > #sparkel-world (world transform translate(x,y) scale(z), origin 0 0, initial view {x:0,y:0,scale:1}, world width 100vw for flow layout). window.sparkel.canvas provides getView(), setView({x,y,scale}), resetView(), centerOn(wx,wy), screenToWorld(sx,sy), worldToScreen(wx,wy); scale is clamped to 0.1-8. Users pan by left-dragging non-interactive background and zoom with the wheel at the cursor; a,button,input,select,textarea,label,summary,option,[contenteditable],[role=button],[role=link],[data-sparkel-interactive] etc. stay interactive (add data-sparkel-interactive to force it).',
       parameters: {
         type: 'object',
         properties: {

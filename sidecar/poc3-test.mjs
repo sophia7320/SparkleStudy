@@ -513,6 +513,11 @@ async function main() {
         render.srcdoc.includes("type === 'capture'") &&
         render.srcdoc.includes('rasterize') &&
         render.srcdoc.includes('captureMode') &&
+        render.srcdoc.includes('id="sparkel-viewport"') &&
+        render.srcdoc.includes('id="sparkel-world"') &&
+        render.srcdoc.includes('window.sparkel') &&
+        render.srcdoc.includes('canvas:') &&
+        render.srcdoc.includes('centerOn') &&
         bridgeParses &&
         renderClean &&
         render.srcdoc.includes('POC3 Saved Twice') &&
@@ -520,7 +525,9 @@ async function main() {
         renderLatte.srcdoc.includes('"theme":"latte"') &&
         containsMetaCsp(customDoc) &&
         customParses &&
-        customDoc.includes('<body><div>fragment-only</div></body>') &&
+        customDoc.includes('<body><div id="sparkel-viewport"') &&
+        customDoc.includes('<div id="sparkel-world"') &&
+        customDoc.includes('<div>fragment-only</div></div></div></body></html>') &&
         customDoc.includes('"captureMode":"hidden"'),
       `cspExact=${renderHasMeta} bridgeParses=${bridgeParses} latte=${renderLatte.srcdoc.includes('"theme":"latte"')} fragment=${customDoc.includes('fragment-only')}`,
     );

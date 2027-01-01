@@ -1,0 +1,1019 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const distDir = path.join(projectRoot, 'dist');
+const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome-stable';
+const GIT_OFF = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+const failures = [];
+const children = new Set();
+
+function check(name, pass, detail = '') {
+  if (pass) console.log(`PASS ${name}${detail ? ` — ${detail}` : ''}`);
+  else {
+    failures.push(`${name}${detail ? `: ${detail}` : ''}`);
+    console.log(`FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate, timeoutMs = 10000, label = 'condition') {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const value = await predicate();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await sleep(40);
+  }
+}
+
+function near(a, b, eps = 1e-6) {
+  return typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= eps;
+}
+
+const isRed = (p) => p && p[0] > 200 && p[1] < 60 && p[2] < 60;
+const isGreen = (p) => p && p[1] > 200 && p[0] < 60 && p[2] < 60;
+const isBlue = (p) => p && p[2] > 200 && p[0] < 60 && p[1] < 60;
+const isWhite = (p) => p && p[0] > 240 && p[1] > 240 && p[2] > 240;
+const isLegacyBg = (p) => p && Math.abs(p[0] - 253) <= 4 && Math.abs(p[1] - 246) <= 4 && Math.abs(p[2] - 227) <= 4;
+
+function startSidecar(env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(projectRoot, 'sidecar', 'server.mjs')], {
+      cwd: projectRoot,
+      env: { ...process.env, ...GIT_OFF, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.add(child);
+    let out = '';
+    let err = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      reject(new Error(`sidecar start timeout; stderr=${err.slice(0, 800)}`));
+    }, 15000);
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      const portMatch = /PORT=(\d+)/.exec(out);
+      const tokenMatch = /TOKEN=([0-9a-fA-F]+)/.exec(out);
+      if (portMatch && tokenMatch && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          port: Number(portMatch[1]),
+          token: tokenMatch[1],
+          async stop() {
+            if (child.exitCode !== null) return;
+            await new Promise((res) => {
+              const done = () => res();
+              child.once('exit', done);
+              child.kill('SIGTERM');
+              setTimeout(() => {
+                if (child.exitCode === null) child.kill('SIGKILL');
+              }, 1500).unref();
+              setTimeout(done, 3000).unref();
+            });
+            children.delete(child);
+          },
+        });
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      err += chunk;
+      if (process.env.PANEL_CANVAS_E2E_DEBUG) process.stderr.write(chunk);
+    });
+    child.once('exit', (code) => {
+      children.delete(child);
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`sidecar exited early code=${code} stderr=${err.slice(0, 1000)}`));
+      }
+    });
+  });
+}
+
+function rpcClient(port, token) {
+  const ok = async (method, params = {}) => {
+    const res = await fetch(`http://127.0.0.1:${port}/rpc/${encodeURIComponent(method)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(params ?? {}),
+    });
+    const body = await res.json();
+    if (!body || body.ok !== true) {
+      throw new Error(`RPC ${method} failed: ${body?.error?.code ?? 'unknown'} ${body?.error?.message ?? ''}`);
+    }
+    return body.result;
+  };
+  return { ok };
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+function startStaticServer() {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === '/') rel = '/index.html';
+    const abs = path.join(distDir, rel);
+    if (!abs.startsWith(distDir + path.sep)) {
+      res.writeHead(403);
+      res.end('forbidden');
+      return;
+    }
+    fs.readFile(abs, (err, data) => {
+      if (err) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': MIME[path.extname(abs)] ?? 'application/octet-stream',
+        'cache-control': 'no-store',
+      });
+      res.end(data);
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, port: server.address().port });
+    });
+  });
+}
+
+class CdpPage {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.handlers = [];
+    this.contexts = new Map();
+    this.mainFrameId = null;
+    this.childSessions = new Set();
+  }
+
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', () => reject(new Error('CDP websocket error')), { once: true });
+    });
+    this.ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(`CDP error: ${msg.error.message}`));
+        else resolve(msg.result);
+        return;
+      }
+      const sessionId = msg.sessionId ?? '';
+      if (msg.method === 'Runtime.executionContextCreated') {
+        const ctx = msg.params.context;
+        const aux = ctx.auxData ?? {};
+        this.contexts.set(`${sessionId}:${ctx.id}`, {
+          id: ctx.id,
+          frameId: aux.frameId ?? null,
+          isDefault: aux.isDefault === true,
+          sessionId: msg.sessionId ?? null,
+        });
+      } else if (msg.method === 'Runtime.executionContextDestroyed') {
+        this.contexts.delete(`${sessionId}:${msg.params.executionContextId}`);
+      } else if (msg.method === 'Runtime.executionContextsCleared') {
+        for (const [key, ctx] of [...this.contexts]) {
+          if ((ctx.sessionId ?? '') === sessionId) this.contexts.delete(key);
+        }
+      } else if (msg.method === 'Target.attachedToTarget') {
+        this.childSessions.add(msg.params.sessionId);
+        this.send('Runtime.enable', {}, msg.params.sessionId).catch(() => undefined);
+      } else if (msg.method === 'Target.detachedFromTarget') {
+        const detached = msg.params.sessionId;
+        this.childSessions.delete(detached);
+        for (const [key, ctx] of [...this.contexts]) {
+          if (ctx.sessionId === detached) this.contexts.delete(key);
+        }
+      }
+      for (const handler of this.handlers) handler(msg);
+    });
+  }
+
+  onEvent(handler) {
+    this.handlers.push(handler);
+  }
+
+  send(method, params = {}, sessionId = null) {
+    const id = this.nextId;
+    this.nextId += 1;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      const message = { id, method, params };
+      if (sessionId) message.sessionId = sessionId;
+      this.ws.send(JSON.stringify(message));
+    });
+  }
+
+  async evalContext(expression, context) {
+    const params = { expression, returnByValue: true, awaitPromise: true };
+    if (context) params.contextId = context.id;
+    const res = await this.send('Runtime.evaluate', params, context?.sessionId ?? null);
+    if (res.exceptionDetails) {
+      throw new Error(
+        `page eval error: ${res.exceptionDetails.text ?? ''} ${res.exceptionDetails.exception?.description ?? ''} :: ${expression.slice(0, 160)}`,
+      );
+    }
+    return res.result?.value;
+  }
+
+  async eval(expression) {
+    return this.evalContext(expression);
+  }
+
+  iframeContextId() {
+    let last = null;
+    for (const ctx of this.contexts.values()) {
+      if (ctx.isDefault && (ctx.sessionId || (ctx.frameId && ctx.frameId !== this.mainFrameId))) last = ctx;
+    }
+    return last;
+  }
+
+  async iframeEval(expression) {
+    const ctx = this.iframeContextId();
+    if (!ctx) throw new Error('no iframe execution context');
+    return this.evalContext(expression, ctx);
+  }
+
+  async waitFor(expression, label = expression, timeoutMs = 8000) {
+    return waitFor(async () => {
+      try {
+        return await this.eval(expression);
+      } catch {
+        return false;
+      }
+    }, timeoutMs, label);
+  }
+
+  async waitForIframe(expression, label = expression, timeoutMs = 8000) {
+    return waitFor(async () => {
+      try {
+        return await this.iframeEval(expression);
+      } catch {
+        return false;
+      }
+    }, timeoutMs, label);
+  }
+
+  async mouseMove(x, y, buttons = 0) {
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: buttons ? 'left' : 'none',
+      buttons,
+    });
+  }
+
+  async mouseDown(x, y) {
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+  }
+
+  async mouseUp(x, y) {
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+
+  async clickAt(x, y) {
+    await this.mouseMove(x, y);
+    await this.mouseDown(x, y);
+    await this.mouseUp(x, y);
+    await sleep(40);
+  }
+
+  async drag(x1, y1, x2, y2, steps = 5) {
+    await this.mouseMove(x1, y1);
+    await this.mouseDown(x1, y1);
+    for (let i = 1; i <= steps; i += 1) {
+      await this.mouseMove(x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps, 1);
+      await sleep(10);
+    }
+    await this.mouseUp(x2, y2);
+    await sleep(50);
+  }
+
+  async wheel(x, y, deltaY) {
+    await this.mouseMove(x, y);
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x,
+      y,
+      deltaX: 0,
+      deltaY,
+      modifiers: 0,
+    });
+    await sleep(50);
+  }
+
+  async close() {
+    try {
+      this.ws?.close();
+    } catch {
+      // already closed
+    }
+  }
+}
+
+async function launchChrome(profileDir) {
+  const child = spawn(
+    CHROME,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--disable-sync',
+      '--disable-translate',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--hide-scrollbars',
+      '--window-size=1440,1000',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profileDir}`,
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  children.add(child);
+  let err = '';
+  child.stderr.on('data', (chunk) => {
+    err += chunk;
+  });
+  const portFile = path.join(profileDir, 'DevToolsActivePort');
+  const portText = await waitFor(
+    () => (fs.existsSync(portFile) ? fs.readFileSync(portFile, 'utf8') : ''),
+    12000,
+    'Chrome DevToolsActivePort',
+  );
+  const debugPort = Number(portText.split('\n')[0]);
+  if (!debugPort) throw new Error(`Chrome did not expose a debugging port: ${err.slice(0, 400)}`);
+  const targets = await waitFor(
+    async () => {
+      try {
+        const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+        const list = await res.json();
+        const pages = list.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        return pages.length > 0 ? pages : null;
+      } catch {
+        return null;
+      }
+    },
+    8000,
+    'Chrome page target',
+  );
+  const page = new CdpPage(targets[0].webSocketDebuggerUrl);
+  await page.connect();
+  return {
+    page,
+    async stop() {
+      await page.close();
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // already exited
+      }
+      await sleep(150);
+      try {
+        if (child.exitCode === null) child.kill('SIGKILL');
+      } catch {
+        // already exited
+      }
+      children.delete(child);
+    },
+  };
+}
+
+async function setField(page, selectorExpr, value) {
+  const ok = await page.eval(`(() => {
+    const el = ${selectorExpr};
+    if (!el) return false;
+    const proto = el instanceof HTMLSelectElement
+      ? HTMLSelectElement.prototype
+      : el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    setter.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  if (!ok) throw new Error(`field not found: ${selectorExpr}`);
+}
+
+async function iframeRect(page) {
+  const rect = await page.eval(`(() => {
+    const f = document.querySelector('.panel-frame');
+    if (!f) return null;
+    const r = f.getBoundingClientRect();
+    return { left: r.left + f.clientLeft, top: r.top + f.clientTop, width: f.clientWidth, height: f.clientHeight };
+  })()`);
+  if (!rect || rect.width <= 0 || rect.height <= 0) throw new Error('panel iframe has no box');
+  return rect;
+}
+
+async function iframeView(page) {
+  return page.iframeEval('window.sparkel.canvas.getView()');
+}
+
+async function decodeCapture(page, base64, samples, region) {
+  const expr = `(async () => {
+    const img = new Image();
+    img.src = ${JSON.stringify(`data:image/png;base64,${base64}`)};
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    const px = (x, y) => {
+      const i = (Math.round(y) * c.width + Math.round(x)) * 4;
+      return [d[i], d[i + 1], d[i + 2], d[i + 3]];
+    };
+    const samples = ${JSON.stringify(samples)}.map(([x, y]) => px(x, y));
+    let regionCount = null;
+    const reg = ${JSON.stringify(region || null)};
+    if (reg) {
+      let count = 0;
+      for (let y = Math.max(0, Math.floor(reg.top)); y < Math.min(c.height, Math.ceil(reg.bottom)); y += 1) {
+        for (let x = Math.max(0, Math.floor(reg.left)); x < Math.min(c.width, Math.ceil(reg.right)); x += 1) {
+          const i = (y * c.width + x) * 4;
+          if (reg.test === 'blue' && d[i + 2] > 150 && d[i + 2] - d[i] > 80 && d[i + 2] - d[i + 1] > 80) count += 1;
+          if (reg.test === 'dark' && d[i] < 120 && d[i + 1] < 120 && d[i + 2] < 120) count += 1;
+        }
+      }
+      regionCount = count;
+    }
+    return { width: c.width, height: c.height, samples, regionCount };
+  })()`;
+  return page.eval(expr);
+}
+
+const CANVAS_PANEL = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#ffffff;color:#111111;font-family:sans-serif;}
+.box{position:absolute;width:60px;height:60px;}
+#red{left:100px;top:100px;background:#ff0000;}
+#neg{left:-300px;top:-200px;background:#00ff00;}
+#far{left:5000px;top:4000px;background:#0000ff;}
+#btn{position:absolute;left:240px;top:60px;width:80px;height:30px;}
+#inp{position:absolute;left:240px;top:110px;width:120px;}
+#flag{position:absolute;left:240px;top:160px;width:80px;height:30px;background:#ff00ff;}
+#label{position:absolute;left:300px;top:200px;font:700 40px sans-serif;line-height:1;color:#0000ff;}
+</style></head>
+<body>
+<p id="flow" style="margin:16px 0 0 8px;">FLOW_MARKER</p>
+<div id="red" class="box"></div>
+<div id="neg" class="box"></div>
+<div id="far" class="box"></div>
+<button id="btn" type="button">ClickMe</button>
+<input id="inp" value="abc">
+<div id="flag" data-sparkel-interactive></div>
+<div id="label">MMMM</div>
+<script>
+window.__clicks = 0;
+window.__flagClicks = 0;
+window.__inpDown = 0;
+window.__wheelPrevented = null;
+document.getElementById('btn').addEventListener('click', function () { window.__clicks += 1; });
+document.getElementById('flag').addEventListener('click', function () { window.__flagClicks += 1; });
+document.getElementById('inp').addEventListener('pointerdown', function () { window.__inpDown += 1; });
+window.addEventListener('wheel', function (ev) { window.__wheelPrevented = ev.defaultPrevented; window.__lastWheel = { x: ev.clientX, y: ev.clientY }; }, false);
+</script>
+</body></html>`;
+
+const SIMPLE_PANEL = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;padding:16px;background:#fdf6e3;color:#111111;font-family:sans-serif;}
+h1{font-size:28px;}
+</style></head>
+<body><h1>SIMPLE_MARKER</h1><p>OLD_FLOW_PANEL</p></body></html>`;
+
+async function main() {
+  if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+    throw new Error('dist/index.html missing: run npm run build first');
+  }
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sparkelstudy-panel-canvas-'));
+  const appdata = path.join(rootDir, 'appdata');
+  const ws = path.join(rootDir, 'ws');
+  fs.mkdirSync(path.join(ws, 'math'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'AGENTS.md'), '# AGENTS\nE2E\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'SOUL.md'), '# SOUL\nE2E\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\nE2E\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'canvas.html'), CANVAS_PANEL, 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'simple.html'), SIMPLE_PANEL, 'utf8');
+
+  const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
+  const rpc = rpcClient(sidecar.port, sidecar.token);
+  let staticServer = null;
+  let chrome = null;
+  try {
+    await rpc.ok('workspace.use', { path: ws, confirm: true });
+    await rpc.ok('config.update', { provider: 'faux', model: 'faux-1' });
+
+    const staticInfo = await startStaticServer();
+    staticServer = staticInfo.server;
+    chrome = await launchChrome(path.join(rootDir, 'chrome-profile'));
+    const page = chrome.page;
+    await page.send('Page.enable');
+    await page.send('Runtime.enable');
+    await page.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    const fakeTauri = `window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd) => {
+        if (cmd === 'sidecar_info') return { port: ${sidecar.port}, token: ${JSON.stringify(sidecar.token)}, pid: 0 };
+        throw new Error('unsupported invoke: ' + cmd);
+      },
+      transformCallback: (cb) => cb,
+      convertFileSrc: (p) => p,
+    };`;
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeTauri });
+    await page.send('Page.navigate', { url: `http://127.0.0.1:${staticInfo.port}/` });
+    await page.waitFor(`document.querySelectorAll('.shell-page-tab').length === 3`, 'shell tabs');
+    const tree = await page.send('Page.getFrameTree');
+    page.mainFrameId = tree.frameTree.frame.id;
+
+    await page.waitFor(
+      `[...document.querySelectorAll('select[aria-label="当前科目"] option')].some((o) => o.value === 'math')`,
+      'subjects loaded',
+    );
+    await setField(page, `document.querySelector('select[aria-label="当前科目"]')`, 'math');
+    await page.waitFor(`document.querySelector('select[aria-label="当前科目"]')?.value === 'math'`, 'subject math');
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('FLOW_MARKER') === true`,
+      'canvas panel iframe',
+    );
+    await page.waitForIframe(
+      `typeof window.sparkel === 'object' && !!window.sparkel.canvas && document.getElementById('label')?.textContent === 'MMMM'`,
+      'canvas panel script ready',
+    );
+    let rect = await iframeRect(page);
+
+    // ---------- 1) structure / initial view / legacy flow ----------
+    const init = await page.iframeEval(`(() => {
+      const vp = document.getElementById('sparkel-viewport');
+      const world = document.getElementById('sparkel-world');
+      const api = window.sparkel.canvas;
+      const wr = world.getBoundingClientRect();
+      const fr = document.getElementById('flow').getBoundingClientRect();
+      const inline = {
+        vpPosition: getComputedStyle(vp).position,
+        vpOverflow: getComputedStyle(vp).overflow,
+        worldTransform: getComputedStyle(world).transform,
+        worldWidth: Math.round(wr.width),
+        worldLeft: Math.round(wr.left),
+        worldTop: Math.round(wr.top),
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        flowLeft: fr.left,
+        flowTop: fr.top,
+        flowWidth: fr.width,
+        view: api.getView(),
+        methods: ['getView','setView','resetView','centerOn','screenToWorld','worldToScreen'].every((k) => typeof api[k] === 'function'),
+        minScale: api.MIN_SCALE,
+        maxScale: api.MAX_SCALE,
+      };
+      window.__savedIframeMarker = 1;
+      return inline;
+    })()`);
+    check(
+      'canvas-initial-structure',
+      init.vpPosition === 'fixed' &&
+        init.vpOverflow === 'hidden' &&
+        init.worldTransform === 'matrix(1, 0, 0, 1, 0, 0)' &&
+        Math.abs(init.worldWidth - init.innerWidth) <= 1 &&
+        init.worldLeft === 0 &&
+        init.worldTop === 0 &&
+        near(init.view.x, 0) &&
+        near(init.view.y, 0) &&
+        near(init.view.scale, 1) &&
+        init.methods &&
+        init.minScale === 0.1 &&
+        init.maxScale === 8 &&
+        init.flowWidth > 50 &&
+        init.flowLeft < 40 &&
+        init.flowTop < 60,
+      JSON.stringify(init),
+    );
+    const W = init.innerWidth;
+    const H = init.innerHeight;
+    const toPage = (x, y) => ({ x: Math.round(rect.left + x), y: Math.round(rect.top + y) });
+
+    // ---------- 2) interactive elements: click + drag do not pan ----------
+    const btnRect = await page.iframeEval(`(() => { const r = document.getElementById('btn').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const inpRect = await page.iframeEval(`(() => { const r = document.getElementById('inp').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const flagRect = await page.iframeEval(`(() => { const r = document.getElementById('flag').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+
+    const bPoint = toPage(btnRect.x, btnRect.y);
+    await page.clickAt(bPoint.x, bPoint.y);
+    await page.waitForIframe(`window.__clicks === 1`, 'button click counted');
+    const viewAfterClick = await iframeView(page);
+    const iPoint = toPage(inpRect.x, inpRect.y);
+    await page.clickAt(iPoint.x, iPoint.y);
+    await page.waitForIframe(`document.activeElement && document.activeElement.id === 'inp'`, 'input focused');
+    const focusOk = await page.iframeEval(`document.activeElement && document.activeElement.id === 'inp'`);
+    const fPoint = toPage(flagRect.x, flagRect.y);
+    await page.drag(fPoint.x, fPoint.y, fPoint.x + 50, fPoint.y + 40, 3);
+    const viewAfterFlagDrag = await iframeView(page);
+    await page.clickAt(fPoint.x, fPoint.y);
+    await page.waitForIframe(`window.__flagClicks === 1`, 'flag click counted');
+    await page.drag(iPoint.x, iPoint.y, iPoint.x + 60, iPoint.y + 30, 3);
+    const viewAfterInputDrag = await iframeView(page);
+    await page.drag(bPoint.x, bPoint.y, bPoint.x + 60, bPoint.y + 40, 3);
+    const viewAfterButtonDrag = await iframeView(page);
+    const interactiveState = await page.iframeEval(`({ clicks: window.__clicks, inpDown: window.__inpDown, flagClicks: window.__flagClicks })`);
+    check(
+      'canvas-interactive-no-pan',
+      near(viewAfterClick.x, 0) &&
+        near(viewAfterClick.y, 0) &&
+        near(viewAfterClick.scale, 1) &&
+        focusOk &&
+        interactiveState.inpDown >= 1 &&
+        near(viewAfterFlagDrag.x, 0) &&
+        near(viewAfterFlagDrag.y, 0) &&
+        near(viewAfterInputDrag.x, 0) &&
+        near(viewAfterInputDrag.y, 0) &&
+        near(viewAfterButtonDrag.x, 0) &&
+        near(viewAfterButtonDrag.y, 0) &&
+        interactiveState.clicks === 1 &&
+        interactiveState.flagClicks === 1 &&
+        viewAfterFlagDrag.scale === 1,
+      `afterClick=${JSON.stringify(viewAfterClick)} flag=${JSON.stringify(viewAfterFlagDrag)} input=${JSON.stringify(viewAfterInputDrag)} btn=${JSON.stringify(viewAfterButtonDrag)} state=${JSON.stringify(interactiveState)}`,
+    );
+
+    // ---------- 3) blank-background drag pans (no boundary clamp) ----------
+    await page.iframeEval('window.sparkel.canvas.resetView()');
+    const startX = Math.round(W * 0.55);
+    const startY = Math.round(H * 0.55);
+    const p1 = toPage(startX, startY);
+    const p2 = toPage(startX + 300, startY + 200);
+    await page.drag(p1.x, p1.y, p2.x, p2.y, 6);
+    const viewAfterDrag = await iframeView(page);
+    const negRect = await page.iframeEval(`(() => { const r = document.getElementById('neg').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()`);
+    check(
+      'canvas-blank-drag-pan-negative-content',
+      near(viewAfterDrag.x, 300, 2) &&
+        near(viewAfterDrag.y, 200, 2) &&
+        near(viewAfterDrag.scale, 1) &&
+        negRect.left < W &&
+        negRect.left + negRect.width > 0 &&
+        negRect.top < H &&
+        negRect.top + negRect.height > 0,
+      `view=${JSON.stringify(viewAfterDrag)} neg=${JSON.stringify(negRect)}`,
+    );
+
+    // accumulate far pan without clamping
+    for (let i = 0; i < 3; i += 1) {
+      const a = toPage(W - 120, H - 120);
+      const b = toPage(W - 720, H - 620);
+      await page.drag(a.x, a.y, b.x, b.y, 4);
+    }
+    const viewFarPan = await iframeView(page);
+    const farHelper = await page.iframeEval(`window.sparkel.canvas.setView({ x: -99999, y: 55555, scale: 1 }).x === -99999 && window.sparkel.canvas.getView().y === 55555`);
+    await page.iframeEval('window.sparkel.canvas.resetView()');
+    check(
+      'canvas-pan-unbounded',
+      viewFarPan.x < -1000 && viewFarPan.y < -1000 && farHelper === true,
+      `view=${JSON.stringify(viewFarPan)} helper=${farHelper}`,
+    );
+
+    // pointer leaves iframe mid-drag: no stuck pan
+    await page.iframeEval('window.sparkel.canvas.resetView()');
+    const leaveStart = toPage(Math.round(W * 0.6), Math.round(H * 0.6));
+    await page.mouseMove(leaveStart.x, leaveStart.y);
+    await page.mouseDown(leaveStart.x, leaveStart.y);
+    await page.mouseMove(leaveStart.x + 20, leaveStart.y + 20, 1);
+    await page.mouseMove(leaveStart.x + 30, rect.top - 30, 1);
+    await page.mouseUp(leaveStart.x + 30, rect.top - 30);
+    await sleep(80);
+    await page.mouseMove(leaveStart.x, leaveStart.y);
+    await sleep(60);
+    const leaveState = await page.iframeEval(`({
+      panning: document.getElementById('sparkel-viewport').classList.contains('sparkel-panning'),
+      view: window.sparkel.canvas.getView()
+    })`);
+    const viewAfterLeaveHover = await iframeView(page);
+    check(
+      'canvas-pan-ends-on-leave-release',
+      leaveState.panning === false && near(viewAfterLeaveHover.x, leaveState.view.x) && near(viewAfterLeaveHover.y, leaveState.view.y),
+      `state=${JSON.stringify(leaveState)} afterHover=${JSON.stringify(viewAfterLeaveHover)}`,
+    );
+    await page.iframeEval('window.sparkel.canvas.resetView()');
+
+    // ---------- 4) wheel zoom anchored at cursor + clamp + no outer scroll ----------
+    const outerScroll = await page.eval(`(() => {
+      const pagePanel = document.getElementById('page-panel');
+      if (pagePanel && !pagePanel.__testSpacer) {
+        const spacer = document.createElement('div');
+        spacer.style.height = '3000px';
+        pagePanel.appendChild(spacer);
+        pagePanel.__testSpacer = true;
+      }
+      if (pagePanel) pagePanel.scrollTop = 120;
+      return { top: pagePanel ? pagePanel.scrollTop : 0, doc: document.scrollingElement.scrollTop, win: window.scrollY };
+    })()`);
+    rect = await iframeRect(page);
+    const ax = Math.round(W * 0.5);
+    const ay = Math.round(H * 0.42);
+    const wheelPoint = toPage(ax, ay);
+    const localX = wheelPoint.x - rect.left;
+    const localY = wheelPoint.y - rect.top;
+    const beforeWheel = await page.iframeEval(`({ view: window.sparkel.canvas.getView() })`);
+    await page.wheel(wheelPoint.x, wheelPoint.y, -120);
+    const afterWheel = await page.iframeEval(`(() => {
+      const v = window.sparkel.canvas.getView();
+      const ev = window.__lastWheel || { x: 0, y: 0 };
+      const beforeWorld = {
+        x: (ev.x - ${beforeWheel.view.x}) / ${beforeWheel.view.scale},
+        y: (ev.y - ${beforeWheel.view.y}) / ${beforeWheel.view.scale}
+      };
+      return {
+        event: ev,
+        view: v,
+        beforeWorld,
+        afterWorld: window.sparkel.canvas.screenToWorld(ev.x, ev.y),
+        prevented: window.__wheelPrevented,
+        scrollTop: document.scrollingElement.scrollTop
+      };
+    })()`);
+    const scrollAfter = await page.eval(`(() => {
+      const pagePanel = document.getElementById('page-panel');
+      return { top: pagePanel ? pagePanel.scrollTop : 0, doc: document.scrollingElement.scrollTop, win: window.scrollY };
+    })()`);
+    const expectedScale = Math.exp(0.18);
+    check(
+      'canvas-wheel-zoom-anchor',
+      Math.abs(afterWheel.event.x - localX) <= 2 &&
+        Math.abs(afterWheel.event.y - localY) <= 2 &&
+        Math.abs(afterWheel.view.scale - expectedScale) < 0.02 &&
+        near(afterWheel.afterWorld.x, afterWheel.beforeWorld.x, 1e-6) &&
+        near(afterWheel.afterWorld.y, afterWheel.beforeWorld.y, 1e-6) &&
+        afterWheel.prevented === true &&
+        afterWheel.scrollTop === 0 &&
+        scrollAfter.top === outerScroll.top &&
+        scrollAfter.doc === outerScroll.doc &&
+        scrollAfter.win === outerScroll.win,
+      `local=${localX.toFixed(2)},${localY.toFixed(2)} after=${JSON.stringify(afterWheel)} scroll=${JSON.stringify(scrollAfter)} initialScroll=${JSON.stringify(outerScroll)}`,
+    );
+
+    await page.wheel(wheelPoint.x, wheelPoint.y, -5000);
+    const zoomMax = await iframeView(page);
+    await page.wheel(wheelPoint.x, wheelPoint.y, 8000);
+    const zoomMin = await iframeView(page);
+    check(
+      'canvas-zoom-clamp',
+      near(zoomMax.scale, 8) && near(zoomMin.scale, 0.1),
+      `max=${JSON.stringify(zoomMax)} min=${JSON.stringify(zoomMin)}`,
+    );
+    await page.iframeEval('window.sparkel.canvas.resetView()');
+
+    // ---------- 5) window.sparkel.canvas helper API ----------
+    const helper = await page.iframeEval(`(() => {
+      const api = window.sparkel.canvas;
+      const set1 = api.setView({ x: -100, y: 50, scale: 2 });
+      const world = document.getElementById('sparkel-world');
+      const transform = getComputedStyle(world).transform;
+      const s2w = api.screenToWorld(0, 0);
+      const w2s = api.worldToScreen(50, -25);
+      const ignored = api.setView({ x: NaN, y: 'bad', scale: NaN });
+      const centered = api.centerOn(1000, -500);
+      const centerScreen = api.worldToScreen(1000, -500);
+      const clampedHigh = api.setView({ scale: 99 }).scale;
+      const clampedLow = api.setView({ scale: 0.001 }).scale;
+      const reset = api.resetView();
+      return {
+        set1,
+        transform,
+        s2w,
+        w2s,
+        ignoredAfter: ignored,
+        centered,
+        centerScreen,
+        clampedHigh,
+        clampedLow,
+        reset,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+      };
+    })()`);
+    check(
+      'canvas-helper-api',
+      near(helper.set1.x, -100) &&
+        near(helper.set1.y, 50) &&
+        near(helper.set1.scale, 2) &&
+        helper.transform === 'matrix(2, 0, 0, 2, -100, 50)' &&
+        near(helper.s2w.x, 50, 1e-6) &&
+        near(helper.s2w.y, -25, 1e-6) &&
+        near(helper.w2s.x, 0, 1e-6) &&
+        near(helper.w2s.y, 0, 1e-6) &&
+        near(helper.ignoredAfter.x, -100) &&
+        near(helper.ignoredAfter.y, 50) &&
+        near(helper.ignoredAfter.scale, 2) &&
+        near(helper.centerScreen.x, helper.vw / 2, 1e-6) &&
+        near(helper.centerScreen.y, helper.vh / 2, 1e-6) &&
+        near(helper.centered.scale, 2) &&
+        near(helper.clampedHigh, 8) &&
+        near(helper.clampedLow, 0.1) &&
+        near(helper.reset.x, 0) &&
+        near(helper.reset.y, 0) &&
+        near(helper.reset.scale, 1),
+      JSON.stringify(helper),
+    );
+
+    // ---------- 6) capture matches current viewport (pan / zoom / far / negative) ----------
+    const capW = Math.min(1280, W);
+    const capture = async (mode, panelPath = 'math/canvas.html') => {
+      const args = { panel_path: panelPath, timeout_ms: 2500 };
+      if (mode) args.mode = mode;
+      return rpc.ok('panel_capture', args);
+    };
+
+    await page.iframeEval('window.sparkel.canvas.resetView()');
+    const capDefault = await capture();
+    const capDefaultPixels = await decodeCapture(page, capDefault.image, [[130, 130], [40, 80]]);
+    check(
+      'canvas-capture-default-view',
+      capDefault.mode === 'rasterizer' &&
+        capDefaultPixels.width === capW &&
+        capDefaultPixels.height === H &&
+        isRed(capDefaultPixels.samples[0]) &&
+        isWhite(capDefaultPixels.samples[1]),
+      `mode=${capDefault.mode} size=${capDefaultPixels.width}x${capDefaultPixels.height} samples=${JSON.stringify(capDefaultPixels.samples)}`,
+    );
+
+    await page.iframeEval('window.sparkel.canvas.setView({ x: -80, y: -60, scale: 1 })');
+    const capPan = await capture('rasterizer');
+    const capPanPixels = await decodeCapture(page, capPan.image, [[50, 70], [130, 130]]);
+    check(
+      'canvas-capture-panned',
+      capPan.mode === 'rasterizer' &&
+        capPanPixels.width === capW &&
+        capPanPixels.height === H &&
+        isRed(capPanPixels.samples[0]) &&
+        isWhite(capPanPixels.samples[1]),
+      `mode=${capPan.mode} samples=${JSON.stringify(capPanPixels.samples)}`,
+    );
+
+    await page.iframeEval('window.sparkel.canvas.setView({ x: 0, y: 0, scale: 2 })');
+    const labelRect = await page.iframeEval(`(() => {
+      const r = document.getElementById('label').getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    })()`);
+    const capZoom = await capture('rasterizer');
+    const capZoomPixels = await decodeCapture(page, capZoom.image, [[260, 260], [130, 130]], {
+      left: labelRect.left,
+      top: labelRect.top,
+      right: labelRect.right,
+      bottom: labelRect.bottom,
+      test: 'blue',
+    });
+    check(
+      'canvas-capture-zoomed-and-text-scaled',
+      capZoom.mode === 'rasterizer' &&
+        capZoomPixels.width === capW &&
+        capZoomPixels.height === H &&
+        isRed(capZoomPixels.samples[0]) &&
+        isWhite(capZoomPixels.samples[1]) &&
+        capZoomPixels.regionCount > 100,
+      `samples=${JSON.stringify(capZoomPixels.samples)} labelRect=${JSON.stringify(labelRect)} bluePixels=${capZoomPixels.regionCount}`,
+    );
+
+    await page.iframeEval('window.sparkel.canvas.centerOn(5030, 4030)');
+    const capFar = await capture('rasterizer');
+    const farCenter = [Math.round(W / 2), Math.round(H / 2)];
+    const capFarPixels = await decodeCapture(page, capFar.image, [farCenter, [40, 80]]);
+    check(
+      'canvas-capture-far-coordinates',
+      capFar.mode === 'rasterizer' &&
+        isBlue(capFarPixels.samples[0]) &&
+        isWhite(capFarPixels.samples[1]),
+      `center=${JSON.stringify(farCenter)} samples=${JSON.stringify(capFarPixels.samples)}`,
+    );
+
+    await page.iframeEval('window.sparkel.canvas.centerOn(-270, -170)');
+    const capNeg = await capture('rasterizer');
+    const capNegPixels = await decodeCapture(page, capNeg.image, [farCenter]);
+    check('canvas-capture-negative-coordinates', capNeg.mode === 'rasterizer' && isGreen(capNegPixels.samples[0]), `samples=${JSON.stringify(capNegPixels.samples)}`);
+
+    // ---------- 7) legacy simple flow panel still renders ----------
+    await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/simple.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('SIMPLE_MARKER') === true`,
+      'simple panel srcdoc',
+    );
+    await page.waitForIframe(`document.querySelector('h1')?.textContent === 'SIMPLE_MARKER'`, 'simple panel ready');
+    rect = await iframeRect(page);
+    const simpleInfo = await page.iframeEval(`(() => {
+      const world = document.getElementById('sparkel-world');
+      const wr = world.getBoundingClientRect();
+      const hr = document.querySelector('h1').getBoundingClientRect();
+      return {
+        hasViewport: !!document.getElementById('sparkel-viewport'),
+        hasWorld: !!world,
+        worldWidth: Math.round(wr.width),
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        h1: { left: hr.left, top: hr.top, right: hr.right, bottom: hr.bottom, width: hr.width, height: hr.height },
+        view: window.sparkel.canvas.getView(),
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+      };
+    })()`);
+    const capSimple = await capture('rasterizer', 'math/simple.html');
+    const simpleSamples = [[W - 30, H - 30], [Math.round(simpleInfo.h1.left + 10), Math.round(simpleInfo.h1.top + simpleInfo.h1.height / 2)]];
+    const simplePixels = await decodeCapture(page, capSimple.image, simpleSamples, {
+      left: simpleInfo.h1.left,
+      top: simpleInfo.h1.top,
+      right: simpleInfo.h1.right,
+      bottom: simpleInfo.h1.bottom,
+      test: 'dark',
+    });
+    check(
+      'legacy-simple-panel-renders',
+      simpleInfo.hasViewport &&
+        simpleInfo.hasWorld &&
+        Math.abs(simpleInfo.worldWidth - simpleInfo.innerWidth) <= 1 &&
+        near(simpleInfo.view.scale, 1) &&
+        simpleInfo.h1.width > 100 &&
+        simpleInfo.h1.left < 60 &&
+        simpleInfo.h1.top < 80 &&
+        isLegacyBg(simplePixels.samples[0]) &&
+        simplePixels.regionCount > 20 &&
+        capSimple.mode === 'rasterizer',
+      `info=${JSON.stringify(simpleInfo)} samples=${JSON.stringify(simplePixels.samples)} darkPixels=${simplePixels.regionCount}`,
+    );
+  } catch (e) {
+    failures.push(`unexpected: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
+    console.log(`FAIL unexpected — ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    if (chrome) await chrome.stop().catch(() => {});
+    if (staticServer) {
+      await new Promise((resolve) => staticServer.close(() => resolve()));
+    }
+    for (const child of children) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // already exited
+      }
+    }
+    await sidecar.stop().catch(() => {});
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+  if (failures.length > 0) {
+    console.log(`\n${failures.length} failure(s):`);
+    for (const f of failures) console.log(`- ${f}`);
+    process.exit(1);
+  }
+  console.log('\nAll panel canvas e2e checks passed.');
+  process.exit(0);
+}
+
+await main();

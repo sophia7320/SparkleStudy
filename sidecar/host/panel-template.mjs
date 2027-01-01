@@ -52,7 +52,7 @@ function themeStyle() {
     Object.entries(theme)
       .map(([key, value]) => `--ctp-${key}:${value};`)
       .join('');
-  return `:root,:root[data-theme='mocha']{${vars(PANEL_THEMES.mocha)}}:root[data-theme='latte']{${vars(PANEL_THEMES.latte)}}html,body{caret-color:transparent;}`;
+  return `:root,:root[data-theme='mocha']{${vars(PANEL_THEMES.mocha)}}:root[data-theme='latte']{${vars(PANEL_THEMES.latte)}}html,body{caret-color:transparent;}#sparkel-viewport.sparkel-panning,#sparkel-viewport.sparkel-panning *{user-select:none !important;-webkit-user-select:none !important;cursor:grabbing !important;}`;
 }
 
 const BRIDGE_SCRIPT = `(function () {
@@ -124,14 +124,185 @@ const BRIDGE_SCRIPT = `(function () {
     onInit: null,
     onTheme: null
   };
+  var MIN_SCALE = 0.1;
+  var MAX_SCALE = 8;
+  var worldView = { x: 0, y: 0, scale: 1 };
+  function clampScale(value) {
+    return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
+  }
+  function isFiniteNumber(value) {
+    return typeof value === 'number' && isFinite(value);
+  }
+  function worldElement() { return document.getElementById('sparkel-world'); }
+  function viewportElement() { return document.getElementById('sparkel-viewport'); }
+  function applyView() {
+    var el = worldElement();
+    if (!el || !el.style) return;
+    el.style.transform = 'translate(' + worldView.x + 'px,' + worldView.y + 'px) scale(' + worldView.scale + ')';
+  }
+  function getView() {
+    return { x: worldView.x, y: worldView.y, scale: worldView.scale };
+  }
+  function setView(next) {
+    if (next && typeof next === 'object') {
+      if (isFiniteNumber(next.x)) worldView.x = next.x;
+      if (isFiniteNumber(next.y)) worldView.y = next.y;
+      if (isFiniteNumber(next.scale)) worldView.scale = clampScale(next.scale);
+    }
+    applyView();
+    return getView();
+  }
+  function resetView() {
+    return setView({ x: 0, y: 0, scale: 1 });
+  }
+  function viewportSize() {
+    var vp = viewportElement();
+    return {
+      width: (vp && vp.clientWidth) || window.innerWidth || 0,
+      height: (vp && vp.clientHeight) || window.innerHeight || 0
+    };
+  }
+  function centerOn(wx, wy) {
+    if (isFiniteNumber(wx) && isFiniteNumber(wy)) {
+      var size = viewportSize();
+      worldView.x = size.width / 2 - wx * worldView.scale;
+      worldView.y = size.height / 2 - wy * worldView.scale;
+      applyView();
+    }
+    return getView();
+  }
+  function screenToWorld(sx, sy) {
+    return {
+      x: (Number(sx) - worldView.x) / worldView.scale,
+      y: (Number(sy) - worldView.y) / worldView.scale
+    };
+  }
+  function worldToScreen(wx, wy) {
+    return {
+      x: Number(wx) * worldView.scale + worldView.x,
+      y: Number(wy) * worldView.scale + worldView.y
+    };
+  }
+  var INTERACTIVE_SELECTOR = 'a,button,input,select,textarea,label,summary,option,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[data-sparkel-interactive]';
+  var panState = null;
+  var suppressClick = false;
+  function isInteractiveTarget(target) {
+    var el = target && target.nodeType === 1 ? target : target && target.parentElement;
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(el.closest(INTERACTIVE_SELECTOR));
+  }
+  function endPan(ev) {
+    if (!panState) return;
+    if (ev && typeof ev.pointerId === 'number' && ev.pointerId !== panState.id) return;
+    var vp = viewportElement();
+    if (vp) {
+      vp.classList.remove('sparkel-panning');
+      if (panState.id !== null && vp.hasPointerCapture && vp.hasPointerCapture(panState.id)) {
+        try { vp.releasePointerCapture(panState.id); } catch (e) {}
+      }
+    }
+    if (panState.moved) {
+      setTimeout(function () { suppressClick = false; }, 0);
+    }
+    panState = null;
+  }
+  function onPointerDown(ev) {
+    if (ev.button !== 0) return;
+    if (isInteractiveTarget(ev.target)) return;
+    suppressClick = false;
+    ev.preventDefault();
+    panState = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, moved: false };
+    var vp = viewportElement();
+    if (vp) {
+      vp.classList.add('sparkel-panning');
+      try { vp.setPointerCapture(ev.pointerId); } catch (e) {}
+    }
+  }
+  function onPointerMove(ev) {
+    if (!panState || ev.pointerId !== panState.id) return;
+    if ((ev.buttons & 1) === 0) {
+      endPan(ev);
+      return;
+    }
+    var dx = ev.clientX - panState.x;
+    var dy = ev.clientY - panState.y;
+    if (dx === 0 && dy === 0) return;
+    panState.x = ev.clientX;
+    panState.y = ev.clientY;
+    panState.moved = true;
+    suppressClick = true;
+    worldView.x += dx;
+    worldView.y += dy;
+    applyView();
+  }
+  function onPointerLeave(ev) {
+    if (panState && ev && ev.pointerId === panState.id) endPan(ev);
+  }
+  function zoomAt(sx, sy, nextScale) {
+    var scale = clampScale(nextScale);
+    var wx = (sx - worldView.x) / worldView.scale;
+    var wy = (sy - worldView.y) / worldView.scale;
+    worldView.scale = scale;
+    worldView.x = sx - wx * scale;
+    worldView.y = sy - wy * scale;
+    applyView();
+  }
+  function onWheel(ev) {
+    ev.preventDefault();
+    var dy = ev.deltaY || 0;
+    if (ev.deltaMode === 1) dy *= 16;
+    else if (ev.deltaMode === 2) dy *= (window.innerHeight || 800);
+    if (dy === 0) return;
+    zoomAt(ev.clientX, ev.clientY, worldView.scale * Math.exp(-dy * 0.0015));
+  }
+  function onContextMenu(ev) {
+    if (panState) ev.preventDefault();
+  }
+  function onClickCapture(ev) {
+    if (!suppressClick) return;
+    suppressClick = false;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+  function initCanvas() {
+    applyView();
+    var vp = viewportElement();
+    if (!vp || vp.__sparkelCanvasBound) return;
+    vp.__sparkelCanvasBound = true;
+    vp.addEventListener('pointerdown', onPointerDown, false);
+    vp.addEventListener('pointermove', onPointerMove, false);
+    vp.addEventListener('pointerup', endPan, false);
+    vp.addEventListener('pointercancel', endPan, false);
+    vp.addEventListener('lostpointercapture', endPan, false);
+    vp.addEventListener('pointerleave', onPointerLeave, false);
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    vp.addEventListener('contextmenu', onContextMenu, false);
+    vp.addEventListener('click', onClickCapture, true);
+    window.addEventListener('blur', function () { endPan(null); }, false);
+  }
   window.sparkel = {
     fetch: function (url) { return externalFetch(url); },
     fetchDataUrl: function (url) {
       return externalFetch(url).then(function (r) {
         return 'data:' + (r.mime || 'application/octet-stream') + ';base64,' + r.base64;
       });
+    },
+    canvas: {
+      getView: getView,
+      setView: setView,
+      resetView: resetView,
+      centerOn: centerOn,
+      screenToWorld: screenToWorld,
+      worldToScreen: worldToScreen,
+      MIN_SCALE: MIN_SCALE,
+      MAX_SCALE: MAX_SCALE
     }
   };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initCanvas);
+  } else {
+    initCanvas();
+  }
   function visibleColor(c) {
     return c && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)' ? c : null;
   }
@@ -166,7 +337,7 @@ const BRIDGE_SCRIPT = `(function () {
       }
     }
   }
-  function drawWords(ctx, node, cs, vw, vh) {
+  function drawWords(ctx, node, cs, box) {
     var text = node.nodeValue || '';
     var re = /\\S+/g;
     var m;
@@ -176,34 +347,43 @@ const BRIDGE_SCRIPT = `(function () {
       range.setEnd(node, m.index + m[0].length);
       var rr = range.getBoundingClientRect();
       if (rr.width <= 0 || rr.height <= 0) continue;
-      if (rr.right < 0 || rr.bottom < 0 || rr.left > vw || rr.top > vh) continue;
+      if (rr.right < box.left || rr.bottom < box.top || rr.left > box.right || rr.top > box.bottom) continue;
       ctx.font = cs.font;
       ctx.fillStyle = cs.color;
       ctx.textBaseline = 'middle';
       ctx.fillText(m[0], rr.left, rr.top + rr.height / 2);
     }
   }
-  function drawElement(ctx, el, vw, vh) {
+  function drawElement(ctx, el, box) {
     if (!el || el.nodeType !== 1) return;
     var tag = el.tagName;
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'META' || tag === 'LINK') return;
     var cs = window.getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return;
     var r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return;
-    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) return;
-    paintBox(ctx, cs, r);
+    var hasBox = r.width > 0 && r.height > 0;
+    var out = !hasBox || r.bottom < box.top || r.right < box.left || r.top > box.bottom || r.left > box.right;
+    if (out) {
+      // Visible-overflow containers may hold out-of-flow children outside their own box; recurse into them.
+      var mayOverflow =
+        tag === 'BODY' || tag === 'HTML' ||
+        (el.firstElementChild !== null && cs.overflowX === 'visible' && cs.overflowY === 'visible');
+      if (!mayOverflow) return;
+    } else {
+      paintBox(ctx, cs, r);
+    }
     if (tag === 'CANVAS') {
-      try { ctx.drawImage(el, r.left, r.top, r.width, r.height); } catch (e) {}
+      if (!out) try { ctx.drawImage(el, r.left, r.top, r.width, r.height); } catch (e) {}
       return;
     }
     if (tag === 'IMG') {
-      if (el.complete && el.naturalWidth > 0) {
+      if (!out && el.complete && el.naturalWidth > 0) {
         try { ctx.drawImage(el, r.left, r.top, r.width, r.height); } catch (e) {}
       }
       return;
     }
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      if (out) return;
       var val;
       if (tag === 'SELECT') {
         val = el.selectedOptions && el.selectedOptions[0] ? el.selectedOptions[0].textContent : '';
@@ -220,16 +400,36 @@ const BRIDGE_SCRIPT = `(function () {
     }
     var child = el.firstChild;
     while (child) {
-      if (child.nodeType === 3) drawWords(ctx, child, cs, vw, vh);
-      else if (child.nodeType === 1) drawElement(ctx, child, vw, vh);
+      if (child.nodeType === 3) drawWords(ctx, child, cs, box);
+      else if (child.nodeType === 1) drawElement(ctx, child, box);
       child = child.nextSibling;
     }
   }
   function rasterize() {
     return new Promise(function (resolve, reject) {
+      var world = worldElement();
+      var savedTransform = null;
       try {
         var vw = Math.max(1, Math.min(Math.round(window.innerWidth || 1280), 1280));
         var vh = Math.max(1, Math.round(window.innerHeight || 800));
+        var scale = worldView.scale;
+        var ox = worldView.x;
+        var oy = worldView.y;
+        if (!world) {
+          scale = 1;
+          ox = 0;
+          oy = 0;
+        }
+        if (world) {
+          savedTransform = world.style.transform;
+          world.style.transform = 'none';
+        }
+        var box = {
+          left: (0 - ox) / scale,
+          top: (0 - oy) / scale,
+          right: (vw - ox) / scale,
+          bottom: (vh - oy) / scale
+        };
         var canvas = document.createElement('canvas');
         canvas.width = vw;
         canvas.height = vh;
@@ -239,7 +439,18 @@ const BRIDGE_SCRIPT = `(function () {
         var bg = visibleColor(bodyStyle.backgroundColor) || visibleColor(rootStyle.backgroundColor) || '#ffffff';
         ctx.fillStyle = bg;
         ctx.fillRect(0, 0, vw, vh);
-        if (document.body) drawElement(ctx, document.body, vw, vh);
+        ctx.save();
+        ctx.setTransform(scale, 0, 0, scale, ox, oy);
+        var root = world || document.body;
+        if (root) drawElement(ctx, root, box);
+        ctx.restore();
+        if (world && document.body) {
+          var screenBox = { left: 0, top: 0, right: vw, bottom: vh };
+          var bodyKids = document.body.children;
+          for (var k = 0; k < bodyKids.length; k++) {
+            if (bodyKids[k].id !== 'sparkel-viewport') drawElement(ctx, bodyKids[k], screenBox);
+          }
+        }
         var dataUrl = canvas.toDataURL('image/png');
         resolve({
           png_base64: dataUrl.slice(dataUrl.indexOf(',') + 1),
@@ -248,6 +459,8 @@ const BRIDGE_SCRIPT = `(function () {
         });
       } catch (e) {
         reject(e);
+      } finally {
+        if (world && savedTransform !== null) world.style.transform = savedTransform;
       }
     });
   }
@@ -325,6 +538,22 @@ function injectIntoHead(html, snippet) {
   return `<!doctype html><html><head>${snippet}</head><body>${html}</body></html>`;
 }
 
+const VIEWPORT_OPEN =
+  '<div id="sparkel-viewport" style="position:fixed;left:0;top:0;right:0;bottom:0;overflow:hidden;">';
+const WORLD_OPEN =
+  '<div id="sparkel-world" style="position:absolute;left:0;top:0;width:100vw;transform-origin:0 0;transform:translate(0px,0px) scale(1);overflow:visible;">';
+
+function wrapWorld(html) {
+  const bodyMatch = /<body\b[^>]*>/i.exec(html);
+  if (!bodyMatch) return html;
+  const at = bodyMatch.index + bodyMatch[0].length;
+  const rest = html.slice(at);
+  const closeMatch = /<\/body\s*>/i.exec(rest);
+  const inner = closeMatch ? rest.slice(0, closeMatch.index) : rest;
+  const tail = closeMatch ? rest.slice(closeMatch.index) : '';
+  return `${html.slice(0, at)}${VIEWPORT_OPEN}${WORLD_OPEN}${inner}</div></div>${tail}`;
+}
+
 export function buildPanelDocument({
   code,
   panelId,
@@ -346,5 +575,5 @@ export function buildPanelDocument({
     `<meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}">` +
     `<style id="ss-theme">${themeStyle()}</style>` +
     `<script id="ss-bridge">${script}</script>`;
-  return injectIntoHead(typeof code === 'string' ? code : '', snippet);
+  return wrapWorld(injectIntoHead(typeof code === 'string' ? code : '', snippet));
 }
