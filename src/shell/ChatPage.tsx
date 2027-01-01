@@ -1,12 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri, rpc, SidecarRpcError, sidecarSseUrl } from '../sidecar-rpc';
+import { MarkdownText } from './MarkdownText';
 
 interface AssetItem {
   asset_id: string;
@@ -173,70 +169,6 @@ function readBase64(file: File): Promise<string> {
   reader.onerror = () => reject(reader.error ?? new Error('文件读取失败'));
   reader.readAsDataURL(file);
   return promise;
-}
-
-const markdownComponents = {
-  a: ({ node: _node, ...rest }: { node?: unknown } & React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
-    <a {...rest} target="_blank" rel="noopener noreferrer" />
-  ),
-};
-
-const mathRehypeOptions = { errorColor: 'var(--red)', strict: 'ignore' };
-
-// remark-math parses single-line `$$...$$` as inline math; promote standalone ones to display blocks.
-function remarkDisplayDollars() {
-  return (tree: { children: unknown[] }, file: { value?: unknown }) => {
-    const source = typeof file.value === 'string' ? file.value : '';
-    type MdNode = {
-      type: string;
-      value?: string;
-      children?: MdNode[];
-      position?: { start: { offset?: number }; end: { offset?: number } };
-    };
-    const nodes = tree.children as MdNode[];
-    tree.children = nodes.flatMap((node) => {
-      if (node.type !== 'paragraph' || node.children?.length !== 1) return [node];
-      const child = node.children[0];
-      if (child.type !== 'inlineMath') return [node];
-      const start = child.position?.start.offset;
-      const end = child.position?.end.offset;
-      if (start === undefined || end === undefined) return [node];
-      const raw = source.slice(start, end);
-      if (!raw.startsWith('$$') || !raw.endsWith('$$')) return [node];
-      const value = child.value ?? '';
-      return [
-        {
-          type: 'math',
-          value,
-          data: {
-            hName: 'pre',
-            hChildren: [
-              {
-                type: 'element',
-                tagName: 'code',
-                properties: { className: ['language-math', 'math-display'] },
-                children: [{ type: 'text', value }],
-              },
-            ],
-          },
-        },
-      ];
-    });
-  };
-}
-
-function MarkdownText({ text }: { text: string }) {
-  return (
-    <div className="chat-md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath, remarkDisplayDollars]}
-        rehypePlugins={[[rehypeKatex, mathRehypeOptions]]}
-        components={markdownComponents}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
-  );
 }
 
 function ToolBlock({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
@@ -1067,7 +999,7 @@ export function ChatPage({
             return (
               <div key={item.key} className="chat-msg chat-assistant">
                 <div className="chat-bubble chat-bubble-md">
-                  <MarkdownText text={item.text} />
+                  <MarkdownText text={item.text} streaming={item.streaming} base={base} />
                   {item.streaming && <span className="chat-cursor">▍</span>}
                 </div>
                 {item.cancelled && <span className="chat-cancelled">已取消</span>}

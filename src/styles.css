@@ -14,8 +14,10 @@
   --subtext1: #bac2de;
   --subtext0: #a6adc8;
   --mauve: #cba6f7;
+  --pink: #f5c2e7;
   --blue: #89b4fa;
   --sky: #89dceb;
+  --teal: #94e2d5;
   --green: #a6e3a1;
   --yellow: #f9e2af;
   --peach: #fab387;
@@ -43,8 +45,10 @@
   --subtext1: #5c5f77;
   --subtext0: #6c6f85;
   --mauve: #8839ef;
+  --pink: #ea76cb;
   --blue: #1e66f5;
   --sky: #04a5e5;
+  --teal: #179299;
   --green: #40a02b;
   --yellow: #df8e1d;
   --peach: #fe640b;
@@ -1615,23 +1619,31 @@ iframe {
 }
 
 .chat-md h1 {
-  font-size: 1.3em;
+  font-size: 1.26em;
   border-bottom: 1px solid var(--surface0);
   padding-bottom: 0.24em;
 }
 
 .chat-md h2 {
-  font-size: 1.17em;
+  font-size: 1.14em;
 }
 
 .chat-md h3 {
-  font-size: 1.07em;
+  font-size: 1.05em;
 }
 
-.chat-md h4,
-.chat-md h5,
+.chat-md h4 {
+  font-size: 0.98em;
+}
+
+.chat-md h5 {
+  font-size: 0.94em;
+  color: var(--subtext1);
+}
+
 .chat-md h6 {
-  font-size: 1em;
+  font-size: 0.9em;
+  color: var(--subtext0);
 }
 
 .chat-md ul,
@@ -1649,23 +1661,73 @@ iframe {
   margin: 0.2em 0;
 }
 
+.chat-md li > ul,
+.chat-md li > ol {
+  margin: 0.15em 0;
+}
+
+.chat-md li::marker {
+  color: var(--mauve);
+}
+
+.chat-md ul.contains-task-list {
+  padding-left: 0.25em;
+  list-style: none;
+}
+
+.chat-md li.task-list-item {
+  list-style: none;
+}
+
+.chat-md li.task-list-item > input[type='checkbox'] {
+  margin: 0 0.45em 0 0;
+  vertical-align: -0.12em;
+  accent-color: var(--mauve);
+}
+
 .chat-md blockquote {
   margin: 0.7em 0;
   padding: 6px 12px;
-  border-left: 2px solid var(--mauve);
+  border-left: 3px solid var(--mauve);
   color: var(--subtext1);
   background: var(--mantle);
   border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.chat-md blockquote > :first-child {
+  margin-top: 0;
+}
+
+.chat-md blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-md blockquote blockquote {
+  margin: 0.4em 0;
+  border-left-color: var(--mauve);
+}
+
+.chat-md del {
+  color: var(--subtext1);
+  text-decoration-thickness: 1px;
 }
 
 .chat-md a {
   color: var(--accent-text);
   text-decoration: underline;
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 
 .chat-md a:hover {
   text-decoration-thickness: 2px;
+}
+
+.chat-md .chat-link-blocked {
+  color: var(--subtext1);
+  text-decoration: underline dotted var(--overlay0);
+  text-underline-offset: 2px;
+  cursor: not-allowed;
 }
 
 .chat-md code {
@@ -1675,6 +1737,9 @@ iframe {
   color: var(--text);
   padding: 0.12em 0.38em;
   border-radius: var(--r-xs);
+  border: 1px solid color-mix(in srgb, var(--surface2) 45%, transparent);
+  box-decoration-break: clone;
+  overflow-wrap: anywhere;
 }
 
 .chat-md pre {
@@ -1690,6 +1755,7 @@ iframe {
 
 .chat-md pre code {
   background: none;
+  border: 0;
   padding: 0;
   border-radius: 0;
   font-size: 1em;
@@ -1697,21 +1763,186 @@ iframe {
   color: var(--text);
 }
 
-.chat-md table {
+.chat-md .chat-code {
+  margin: 0.75em 0;
+  border: 1px solid var(--surface0);
+  border-radius: var(--r-md);
+  background: var(--crust);
+  overflow: hidden;
+}
+
+.chat-md .chat-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  background: var(--mantle);
+  border-bottom: 1px solid var(--surface0);
+  font: 0.72rem/1.4 var(--font-mono);
+  color: var(--subtext0);
+}
+
+.chat-md .chat-code-lang {
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+}
+
+.chat-md .chat-code-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.chat-md .chat-code-btn {
+  appearance: none;
+  border: 1px solid var(--surface1);
+  background: var(--base);
+  color: var(--subtext1);
+  border-radius: var(--r-xs);
+  font: 0.72rem/1.3 var(--font-mono);
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.chat-md .chat-code-btn:hover {
+  color: var(--text);
+  border-color: var(--surface2);
+  background: var(--surface0);
+}
+
+.chat-md .chat-code-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.chat-md .chat-code-note {
+  padding: 4px 10px;
+  font-size: 0.72rem;
+  color: var(--subtext0);
+  background: color-mix(in srgb, var(--yellow) 8%, var(--mantle));
+  border-bottom: 1px solid var(--surface0);
+}
+
+.chat-md .chat-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: auto;
+  max-height: min(60vh, 420px);
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.chat-md .chat-code-pre code {
   display: block;
+  min-width: max-content;
+  white-space: pre;
+}
+
+.chat-md .chat-code.wrap .chat-code-pre code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-md .hljs-comment,
+.chat-md .hljs-quote {
+  color: var(--overlay0);
+  font-style: italic;
+}
+
+.chat-md .hljs-keyword,
+.chat-md .hljs-selector-tag,
+.chat-md .hljs-literal,
+.chat-md .hljs-doctag {
+  color: var(--mauve);
+}
+
+.chat-md .hljs-string,
+.chat-md .hljs-regexp,
+.chat-md .hljs-addition {
+  color: var(--green);
+}
+
+.chat-md .hljs-number,
+.chat-md .hljs-symbol,
+.chat-md .hljs-bullet,
+.chat-md .hljs-link {
+  color: var(--peach);
+}
+
+.chat-md .hljs-title,
+.chat-md .hljs-section {
+  color: var(--blue);
+}
+
+.chat-md .hljs-title.function_,
+.chat-md .hljs-title.class_,
+.chat-md .hljs-built_in,
+.chat-md .hljs-type {
+  color: var(--yellow);
+}
+
+.chat-md .hljs-attr,
+.chat-md .hljs-attribute,
+.chat-md .hljs-variable,
+.chat-md .hljs-template-variable,
+.chat-md .hljs-property {
+  color: var(--teal);
+}
+
+.chat-md .hljs-meta,
+.chat-md .hljs-tag,
+.chat-md .hljs-name {
+  color: var(--pink);
+}
+
+.chat-md .hljs-params,
+.chat-md .hljs-operator,
+.chat-md .hljs-punctuation {
+  color: var(--subtext1);
+}
+
+.chat-md .hljs-emphasis {
+  font-style: italic;
+}
+
+.chat-md .hljs-strong {
+  font-weight: 700;
+}
+
+.chat-md .hljs-deletion {
+  color: var(--red);
+}
+
+.chat-md .chat-table-wrap {
+  margin: 0.75em 0;
   max-width: 100%;
   overflow-x: auto;
-  margin: 0.7em 0;
+}
+
+.chat-md table {
+  display: table;
+  width: 100%;
+  min-width: 20rem;
   border-collapse: collapse;
   font-size: 0.875rem;
-  line-height: 1.5;
+  line-height: 1.55;
+  border-spacing: 0;
 }
 
 .chat-md th,
 .chat-md td {
   border: 1px solid var(--surface0);
   padding: 5px 10px;
+  min-width: 6.5em;
   text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .chat-md th {
@@ -1720,10 +1951,109 @@ iframe {
   font-weight: 600;
 }
 
+.chat-md tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--mantle) 42%, transparent);
+}
+
 .chat-md hr {
   border: none;
   border-top: 1px solid var(--surface0);
   margin: 1em 0;
+}
+
+.chat-md img.chat-md-img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(60vh, 480px);
+  margin: 0.55em 0;
+  border: 1px solid var(--surface0);
+  border-radius: var(--r-sm);
+  background: var(--mantle);
+  object-fit: contain;
+}
+
+.chat-md .chat-img-fallback {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.4em 0;
+  padding: 4px 8px;
+  border: 1px dashed var(--surface2);
+  border-radius: var(--r-sm);
+  background: var(--mantle);
+  color: var(--subtext0);
+  font-size: 0.8em;
+  overflow-wrap: anywhere;
+}
+
+.chat-md .chat-mermaid-body {
+  padding: 10px;
+  background: var(--base);
+  overflow-x: auto;
+}
+
+.chat-md .chat-mermaid-body svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.chat-md sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: super;
+}
+
+.chat-md .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.chat-md section[data-footnotes] {
+  margin-top: 1em;
+  padding-top: 0.5em;
+  border-top: 1px solid var(--surface0);
+  color: var(--subtext1);
+  font-size: 0.9em;
+}
+
+.chat-md section[data-footnotes] h2 {
+  margin: 0 0 0.35em;
+  font-size: 0.95em;
+}
+
+.chat-md section[data-footnotes] ol {
+  margin: 0.25em 0;
+  padding-left: 1.4em;
+}
+
+.chat-md section[data-footnotes] p {
+  margin: 0.25em 0;
+  line-height: 1.65;
+}
+
+.chat-md [data-footnote-ref] {
+  text-decoration: none;
+  padding: 0 0.12em;
+}
+
+.chat-md [data-footnote-backref] {
+  margin-left: 0.25em;
+  text-decoration: none;
+}
+
+.chat-md li[id^='user-content-fn-']:target {
+  background: color-mix(in srgb, var(--yellow) 12%, transparent);
+  border-radius: var(--r-xs);
 }
 
 .chat-md .katex {

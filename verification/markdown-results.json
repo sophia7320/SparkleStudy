@@ -1,0 +1,633 @@
+{
+  "checks": {
+    "headings_levels": {
+      "ok": true,
+      "detail": {
+        "h1": true,
+        "h6": true,
+        "strong": true,
+        "em": true,
+        "del": "删除线",
+        "nestedUl": 2,
+        "nestedOl": 1,
+        "quote": 2,
+        "hr": true,
+        "taskList": true,
+        "tasks": 3,
+        "tasksChecked": 1,
+        "tasksUnchecked": 2,
+        "inlineCode": "const answer = 42;"
+      }
+    },
+    "text_styles": {
+      "ok": true,
+      "detail": {
+        "h1": true,
+        "h6": true,
+        "strong": true,
+        "em": true,
+        "del": "删除线",
+        "nestedUl": 2,
+        "nestedOl": 1,
+        "quote": 2,
+        "hr": true,
+        "taskList": true,
+        "tasks": 3,
+        "tasksChecked": 1,
+        "tasksUnchecked": 2,
+        "inlineCode": "const answer = 42;"
+      }
+    },
+    "nested_lists": {
+      "ok": true,
+      "detail": {
+        "h1": true,
+        "h6": true,
+        "strong": true,
+        "em": true,
+        "del": "删除线",
+        "nestedUl": 2,
+        "nestedOl": 1,
+        "quote": 2,
+        "hr": true,
+        "taskList": true,
+        "tasks": 3,
+        "tasksChecked": 1,
+        "tasksUnchecked": 2,
+        "inlineCode": "const answer = 42;"
+      }
+    },
+    "blockquote_hr": {
+      "ok": true,
+      "detail": {
+        "h1": true,
+        "h6": true,
+        "strong": true,
+        "em": true,
+        "del": "删除线",
+        "nestedUl": 2,
+        "nestedOl": 1,
+        "quote": 2,
+        "hr": true,
+        "taskList": true,
+        "tasks": 3,
+        "tasksChecked": 1,
+        "tasksUnchecked": 2,
+        "inlineCode": "const answer = 42;"
+      }
+    },
+    "task_list": {
+      "ok": true,
+      "detail": {
+        "h1": true,
+        "h6": true,
+        "strong": true,
+        "em": true,
+        "del": "删除线",
+        "nestedUl": 2,
+        "nestedOl": 1,
+        "quote": 2,
+        "hr": true,
+        "taskList": true,
+        "tasks": 3,
+        "tasksChecked": 1,
+        "tasksUnchecked": 2,
+        "inlineCode": "const answer = 42;"
+      }
+    },
+    "code_blocks_highlight": {
+      "ok": true,
+      "detail": {
+        "count": 5,
+        "pythonLang": "python",
+        "pythonHljs": 12,
+        "pythonKeyword": 4,
+        "pythonString": 1,
+        "bashLang": "bash",
+        "bashHljs": 4,
+        "copyBtns": 3,
+        "wrapBtn": true,
+        "preOverflow": "auto",
+        "preMaxHeight": "420px"
+      }
+    },
+    "code_lang_labels": {
+      "ok": true,
+      "detail": {
+        "count": 5,
+        "pythonLang": "python",
+        "pythonHljs": 12,
+        "pythonKeyword": 4,
+        "pythonString": 1,
+        "bashLang": "bash",
+        "bashHljs": 4,
+        "copyBtns": 3,
+        "wrapBtn": true,
+        "preOverflow": "auto",
+        "preMaxHeight": "420px"
+      }
+    },
+    "code_copy_button": {
+      "ok": true,
+      "detail": {
+        "count": 5,
+        "pythonLang": "python",
+        "pythonHljs": 12,
+        "pythonKeyword": 4,
+        "pythonString": 1,
+        "bashLang": "bash",
+        "bashHljs": 4,
+        "copyBtns": 3,
+        "wrapBtn": true,
+        "preOverflow": "auto",
+        "preMaxHeight": "420px"
+      }
+    },
+    "code_scroll": {
+      "ok": true,
+      "detail": {
+        "count": 5,
+        "pythonLang": "python",
+        "pythonHljs": 12,
+        "pythonKeyword": 4,
+        "pythonString": 1,
+        "bashLang": "bash",
+        "bashHljs": 4,
+        "copyBtns": 3,
+        "wrapBtn": true,
+        "preOverflow": "auto",
+        "preMaxHeight": "420px"
+      }
+    },
+    "copy_feedback": {
+      "ok": true,
+      "detail": "已复制"
+    },
+    "copy_clipboard_matches": {
+      "ok": true,
+      "detail": "clipboard len=134, expected len=134"
+    },
+    "code_wrap_toggle": {
+      "ok": true,
+      "detail": {
+        "wrapped": true,
+        "ws": "pre-wrap",
+        "btns": [
+          "不换行",
+          "已复制"
+        ]
+      }
+    },
+    "table_wrapper": {
+      "ok": true,
+      "detail": {
+        "wrapped": true,
+        "display": "table",
+        "leftAlign": "left",
+        "centerAlign": "center",
+        "rightAlign": "right",
+        "wrapWhiteSpace": "normal",
+        "overflowWrap": "anywhere",
+        "wrapOverflowX": "auto",
+        "thBg": "rgb(24, 24, 37)"
+      }
+    },
+    "table_alignment": {
+      "ok": true,
+      "detail": {
+        "wrapped": true,
+        "display": "table",
+        "leftAlign": "left",
+        "centerAlign": "center",
+        "rightAlign": "right",
+        "wrapWhiteSpace": "normal",
+        "overflowWrap": "anywhere",
+        "wrapOverflowX": "auto",
+        "thBg": "rgb(24, 24, 37)"
+      }
+    },
+    "table_cell_wrap": {
+      "ok": true,
+      "detail": {
+        "wrapped": true,
+        "display": "table",
+        "leftAlign": "left",
+        "centerAlign": "center",
+        "rightAlign": "right",
+        "wrapWhiteSpace": "normal",
+        "overflowWrap": "anywhere",
+        "wrapOverflowX": "auto",
+        "thBg": "rgb(24, 24, 37)"
+      }
+    },
+    "autolink_literal": {
+      "ok": true,
+      "detail": {
+        "autolink": true,
+        "footnotesSection": true,
+        "refs": 2,
+        "targets": [
+          {
+            "href": "#user-content-fn-1",
+            "exists": true
+          },
+          {
+            "href": "#user-content-fn-note",
+            "exists": true
+          }
+        ],
+        "backrefs": 2
+      }
+    },
+    "footnotes": {
+      "ok": true,
+      "detail": {
+        "autolink": true,
+        "footnotesSection": true,
+        "refs": 2,
+        "targets": [
+          {
+            "href": "#user-content-fn-1",
+            "exists": true
+          },
+          {
+            "href": "#user-content-fn-note",
+            "exists": true
+          }
+        ],
+        "backrefs": 2
+      }
+    },
+    "footnote_jump": {
+      "ok": true,
+      "detail": {
+        "href": "#user-content-fn-1",
+        "hash": "#user-content-fn-1",
+        "targetMatches": true,
+        "shellScroll": 0,
+        "streamScroll": 1299
+      }
+    },
+    "math_katex_rendered": {
+      "ok": true,
+      "detail": {
+        "katexCount": 4,
+        "displayCount": 2,
+        "codeHasKatex": false,
+        "keepInline": true,
+        "keepDollar": true,
+        "bashRawMath": true,
+        "katexColor": "rgb(205, 214, 244)",
+        "textColor": "rgb(205, 214, 244)",
+        "hasError": false
+      }
+    },
+    "math_code_exclusion": {
+      "ok": true,
+      "detail": {
+        "katexCount": 4,
+        "displayCount": 2,
+        "codeHasKatex": false,
+        "keepInline": true,
+        "keepDollar": true,
+        "bashRawMath": true,
+        "katexColor": "rgb(205, 214, 244)",
+        "textColor": "rgb(205, 214, 244)",
+        "hasError": false
+      }
+    },
+    "math_color_inherit": {
+      "ok": true,
+      "detail": {
+        "katexCount": 4,
+        "displayCount": 2,
+        "codeHasKatex": false,
+        "keepInline": true,
+        "keepDollar": true,
+        "bashRawMath": true,
+        "katexColor": "rgb(205, 214, 244)",
+        "textColor": "rgb(205, 214, 244)",
+        "hasError": false
+      }
+    },
+    "math_no_katex_error": {
+      "ok": true,
+      "detail": {
+        "katexCount": 4,
+        "displayCount": 2,
+        "codeHasKatex": false,
+        "keepInline": true,
+        "keepDollar": true,
+        "bashRawMath": true,
+        "katexColor": "rgb(205, 214, 244)",
+        "textColor": "rgb(205, 214, 244)",
+        "hasError": false
+      }
+    },
+    "external_link_attrs": {
+      "ok": true,
+      "detail": {
+        "ext": {
+          "target": "_blank",
+          "rel": "noopener noreferrer",
+          "href": "https://example.com/docs?q=1"
+        },
+        "badLinkCount": 0,
+        "blocked": [
+          "test@example.com",
+          "XSS 链接",
+          "data"
+        ]
+      }
+    },
+    "bad_links_blocked": {
+      "ok": true,
+      "detail": {
+        "ext": {
+          "target": "_blank",
+          "rel": "noopener noreferrer",
+          "href": "https://example.com/docs?q=1"
+        },
+        "badLinkCount": 0,
+        "blocked": [
+          "test@example.com",
+          "XSS 链接",
+          "data"
+        ]
+      }
+    },
+    "workspace_image": {
+      "ok": true,
+      "detail": {
+        "imgSrc": "data:image/png;base64,iVBORw0K",
+        "alt": "工作区图片",
+        "naturalWidth": 160,
+        "maxWidth": "100%",
+        "maxHeight": "480px",
+        "fallbacks": [
+          "图片未加载：远程图片（远程图片默认不加载（example.com））",
+          "图片未加载：缺失图片（file not found）",
+          "图片未加载：越界（图片路径越界）"
+        ],
+        "rawImgCount": 0,
+        "hasScript": 0,
+        "hasOnErrorAttr": 0
+      }
+    },
+    "image_size_limit": {
+      "ok": true,
+      "detail": {
+        "imgSrc": "data:image/png;base64,iVBORw0K",
+        "alt": "工作区图片",
+        "naturalWidth": 160,
+        "maxWidth": "100%",
+        "maxHeight": "480px",
+        "fallbacks": [
+          "图片未加载：远程图片（远程图片默认不加载（example.com））",
+          "图片未加载：缺失图片（file not found）",
+          "图片未加载：越界（图片路径越界）"
+        ],
+        "rawImgCount": 0,
+        "hasScript": 0,
+        "hasOnErrorAttr": 0
+      }
+    },
+    "remote_and_bad_images_blocked": {
+      "ok": true,
+      "detail": {
+        "imgSrc": "data:image/png;base64,iVBORw0K",
+        "alt": "工作区图片",
+        "naturalWidth": 160,
+        "maxWidth": "100%",
+        "maxHeight": "480px",
+        "fallbacks": [
+          "图片未加载：远程图片（远程图片默认不加载（example.com））",
+          "图片未加载：缺失图片（file not found）",
+          "图片未加载：越界（图片路径越界）"
+        ],
+        "rawImgCount": 0,
+        "hasScript": 0,
+        "hasOnErrorAttr": 0
+      }
+    },
+    "raw_html_not_rendered": {
+      "ok": true,
+      "detail": {
+        "imgSrc": "data:image/png;base64,iVBORw0K",
+        "alt": "工作区图片",
+        "naturalWidth": 160,
+        "maxWidth": "100%",
+        "maxHeight": "480px",
+        "fallbacks": [
+          "图片未加载：远程图片（远程图片默认不加载（example.com））",
+          "图片未加载：缺失图片（file not found）",
+          "图片未加载：越界（图片路径越界）"
+        ],
+        "rawImgCount": 0,
+        "hasScript": 0,
+        "hasOnErrorAttr": 0
+      }
+    },
+    "mermaid_renders": {
+      "ok": true,
+      "detail": {
+        "svgCount": 2,
+        "blocks": 2,
+        "svgHtml": [
+          3777,
+          2018
+        ],
+        "fallbackNotes": [
+          "Mermaid 渲染失败：No diagram type detected matching given configuration for text: invalid diagram syntax {{{"
+        ],
+        "injection": 0,
+        "badImg": 0,
+        "xss": null
+      }
+    },
+    "mermaid_invalid_fallback": {
+      "ok": true,
+      "detail": {
+        "svgCount": 2,
+        "blocks": 2,
+        "svgHtml": [
+          3777,
+          2018
+        ],
+        "fallbackNotes": [
+          "Mermaid 渲染失败：No diagram type detected matching given configuration for text: invalid diagram syntax {{{"
+        ],
+        "injection": 0,
+        "badImg": 0,
+        "xss": null
+      }
+    },
+    "mermaid_injection_blocked": {
+      "ok": true,
+      "detail": {
+        "svgCount": 2,
+        "blocks": 2,
+        "svgHtml": [
+          3777,
+          2018
+        ],
+        "fallbackNotes": [
+          "Mermaid 渲染失败：No diagram type detected matching given configuration for text: invalid diagram syntax {{{"
+        ],
+        "injection": 0,
+        "badImg": 0,
+        "xss": null
+      }
+    },
+    "no_xss_executed": {
+      "ok": true,
+      "detail": "undefined"
+    },
+    "chat_run_called": {
+      "ok": true,
+      "detail": 1
+    },
+    "stream_step_1_alive": {
+      "ok": true,
+      "detail": {
+        "cursor": true,
+        "text": "流式渲染\n正在生成 **粗体▍",
+        "codeBlocks": 0,
+        "mermaidPending": false,
+        "error": false
+      }
+    },
+    "stream_step_2_alive": {
+      "ok": true,
+      "detail": {
+        "cursor": true,
+        "text": "流式渲染\n正在生成 粗体 内容 与 `p▍",
+        "codeBlocks": 0,
+        "mermaidPending": false,
+        "error": false
+      }
+    },
+    "stream_step_3_alive": {
+      "ok": true,
+      "detail": {
+        "cursor": true,
+        "text": "流式渲染\n正在生成 粗体 内容 与 partial 代码\n列一列二▍",
+        "codeBlocks": 0,
+        "mermaidPending": false,
+        "error": false
+      }
+    },
+    "stream_step_4_alive": {
+      "ok": true,
+      "detail": {
+        "cursor": true,
+        "text": "流式渲染\n正在生成 粗体 内容 与 partial 代码\n列一列二值12\npython换行复制def partial(x):\n    return x[:3\n▍",
+        "codeBlocks": 1,
+        "mermaidPending": false,
+        "error": false
+      }
+    },
+    "stream_step_5_alive": {
+      "ok": true,
+      "detail": {
+        "cursor": true,
+        "text": "流式渲染\n正在生成 粗体 内容 与 partial 代码\n列一列二值12\npython换行复制def partial(x):\n    return x[:3\n\n",
+        "codeBlocks": 1,
+        "mermaidPending": false,
+        "error": false
+      }
+    },
+    "stream_step_6_alive": {
+      "ok": true,
+      "detail": {
+        "cursor": true,
+        "text": "流式渲染\n正在生成 粗体 内容 与 partial 代码\n列一列二值12\npython换行复制def partial(x):\n    return x[:3\n\n",
+        "codeBlocks": 2,
+        "mermaidPending": true,
+        "error": false
+      }
+    },
+    "stream_pending_mermaid_not_rendered": {
+      "ok": true,
+      "detail": {
+        "cursor": true,
+        "mermaidPending": true,
+        "svgInsideLast": 0
+      }
+    },
+    "stream_final_rendered": {
+      "ok": true,
+      "detail": {
+        "html": 5032,
+        "mermaidSvg": 1,
+        "codeHljs": 5,
+        "table": true,
+        "katex": 1,
+        "footnote": true,
+        "cursor": false
+      }
+    },
+    "latte_theme": {
+      "ok": true,
+      "detail": {
+        "theme": "latte",
+        "base": "#eff1f5",
+        "codeBg": "rgb(220, 224, 232)",
+        "mermaidSvg": 3,
+        "xss": null
+      }
+    },
+    "font_size_22_layout": {
+      "ok": true,
+      "detail": {
+        "rootFont": "22px",
+        "baseVar": "22px",
+        "btnW": 45.671875,
+        "btnH": 24.59375
+      }
+    },
+    "font_size_12_layout": {
+      "ok": true,
+      "detail": {
+        "rootFont": "12px",
+        "baseVar": "12px",
+        "btnW": 31.265625,
+        "btnH": 15.21875
+      }
+    },
+    "font_size_16_layout": {
+      "ok": true,
+      "detail": {
+        "rootFont": "16px",
+        "baseVar": "16px",
+        "btnW": 37.03125,
+        "btnH": 18.96875
+      }
+    },
+    "narrow_table_scroll": {
+      "ok": true,
+      "detail": {
+        "wrapClient": 306,
+        "wrapScroll": 365,
+        "bodyOverflow": false
+      }
+    },
+    "page_errors_none": {
+      "ok": true,
+      "detail": []
+    },
+    "console_errors_none": {
+      "ok": true,
+      "detail": []
+    }
+  },
+  "errors": [],
+  "screenshots": [
+    "markdown-mocha.png",
+    "markdown-mocha-bottom.png",
+    "markdown-streaming-mocha.png",
+    "markdown-latte.png",
+    "markdown-latte-bottom.png",
+    "markdown-narrow-mocha.png"
+  ]
+}
