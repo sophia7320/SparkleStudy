@@ -177,7 +177,7 @@ appdata 内固定文件与子目录（`config.json`、`secrets.json`、`ref-extr
   - 回落 2（无图像）：返回 `state` JSON 语义快照并在工具结果注明 `image_unavailable:true`。
 - **编辑**：`panel_edit` 与 `panel_save` 一样先校验 writer epoch（旧 run 返回 `E_CONFLICT`），支持 `str_replace`（`old` 必须唯一匹配，否则 `E_CONFLICT`）与 `hashline`（`{hashline:"12-3f", lines:[...]}`，格式同 hashline 约定：行号 + 内容哈希前 2 位）；AI 先用 `fs_grep/panel_get` 查影响。
 - **即时生效 vs 保存**：`panel_edit` 只改内存草稿并立即热重载 iframe 预览（draft 标记 `dirty=true`）；**不落盘**。`panel_save`（AI）或 UI 保存按钮调用资源模型提交（拿租约→tmp→rename→version+1）。`panel_reload(discard)` 丢弃草稿回到 committed 版本并重载。
-- **草稿生命周期**：仅存在于 sidecar 内存；丢失条件 = 下次保存、显式 reload、sidecar 退出/崩溃（UI 保存前提示“未保存”）；重开应用从 committed 代码启动（不恢复界面状态，也不恢复草稿）。
+- **草稿生命周期**：仅存在于 sidecar 内存；丢失条件 = 下次保存、显式 reload、切换工作区、sidecar 退出/崩溃（UI 保存前提示“未保存”）；切换工作区前 UI 经 `panel_list` 检查 `dirty` 草稿并弹窗确认，用户取消则不打开选择器（检查失败时放行）；重开应用从 committed 代码启动（不恢复界面状态，也不恢复草稿）。
 - **与 pi-durable 提交协调**：pi-durable 每步 commit 只持久化会话/事件状态，**不等于**工作区保存；工作区唯一变更入口是工具提交（`panel_save`/`fs_write`/`fs_edit`），draft 永远不随 step commit 落盘。未保存 draft 在 run 结束时保留在内存，直到下次保存、显式 reload 或 sidecar 退出。
 
 ## 7. 子代理

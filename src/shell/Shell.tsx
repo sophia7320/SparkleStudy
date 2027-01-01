@@ -222,6 +222,19 @@ export function Shell() {
   const modelLabel =
     config?.provider && config?.model ? `${config.provider}/${config.model}` : '未配置模型';
 
+  const openWorkspacePicker = async () => {
+    if (base && workspaceDir) {
+      try {
+        const res = await rpc<{ panels: { dirty?: boolean }[] }>(base, 'panel_list');
+        const dirty = res.panels.filter((p) => p.dirty === true).length;
+        if (dirty > 0 && !window.confirm(`有 ${dirty} 个未保存的面板草稿，切换工作区会丢弃它们，继续？`)) return;
+      } catch {
+        // best-effort check: never block the picker when panel_list fails
+      }
+    }
+    setPickerOpen(true);
+  };
+
   const showWorkspacePicker = pickerOpen || (wsLoaded && workspaceDir === null);
 
   const onboardingVisible =
@@ -304,7 +317,7 @@ export function Shell() {
           <button
             type="button"
             className="ws-secondary shell-small-btn"
-            onClick={() => setPickerOpen(true)}
+            onClick={() => void openWorkspacePicker()}
           >
             {workspaceDir ? '切换工作区' : '选择工作区'}
           </button>

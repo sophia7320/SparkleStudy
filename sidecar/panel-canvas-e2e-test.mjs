@@ -2037,6 +2037,54 @@ async function main() {
       JSON.stringify(n2Reloaded),
     );
     await page.eval(`window.fetch = window.__n2OrigFetch; true`);
+
+    // ---------- 10) workspace switch dirty draft guard ----------
+    const dirtyPanels = await rpc.ok('panel_list', {});
+    check(
+      'workspace-switch-fixture-has-dirty-draft',
+      Array.isArray(dirtyPanels.panels) && dirtyPanels.panels.some((p) => p.dirty === true),
+      `panels=${JSON.stringify(dirtyPanels.panels.map((p) => ({ path: p.path, dirty: p.dirty })))}`,
+    );
+    await page.eval(`(() => {
+      window.__confirmCalls = [];
+      window.__origConfirm = window.confirm;
+      window.confirm = (msg) => { window.__confirmCalls.push(msg); return false; };
+      return true;
+    })()`);
+    await clickButtonByText(page, '.shell-topbar button', '切换工作区');
+    await waitFor(
+      () => page.eval(`window.__confirmCalls.length === 1`),
+      5000,
+      'dirty draft confirm shown',
+    );
+    const switchCancel = await page.eval(`({
+      overlays: document.querySelectorAll('.ws-overlay').length,
+      msg: window.__confirmCalls[0] ?? '',
+    })`);
+    check(
+      'workspace-switch-dirty-cancel-keeps-picker-closed',
+      switchCancel.overlays === 0 && /未保存/.test(switchCancel.msg),
+      JSON.stringify(switchCancel),
+    );
+    await page.eval(`(() => {
+      window.confirm = (msg) => { window.__confirmCalls.push(msg); return true; };
+      return true;
+    })()`);
+    await clickButtonByText(page, '.shell-topbar button', '切换工作区');
+    await page.waitFor(
+      `document.querySelectorAll('.ws-overlay').length === 1`,
+      'workspace picker opened after confirm',
+    );
+    const switchConfirm = await page.eval(`({
+      overlays: document.querySelectorAll('.ws-overlay').length,
+      calls: window.__confirmCalls.length,
+    })`);
+    check(
+      'workspace-switch-dirty-confirm-opens-picker',
+      switchConfirm.overlays === 1 && switchConfirm.calls === 2,
+      JSON.stringify(switchConfirm),
+    );
+    await page.eval(`window.confirm = window.__origConfirm; true`);
   } catch (e) {
     failures.push(`unexpected: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     console.log(`FAIL unexpected — ${e instanceof Error ? e.message : String(e)}`);
