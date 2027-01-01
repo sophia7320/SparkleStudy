@@ -571,7 +571,7 @@ export function createWorkspaceTools(
     makeTool(host, {
       name: 'res_status',
       label: 'Resource Status',
-      description: 'Show resource version, updated_at and current writing lease (all leases when path omitted).',
+      description: 'Show resource version, updated_at and own writing lease (own leases when path omitted).',
       parameters: {
         type: 'object',
         properties: { path: { type: 'string' } },

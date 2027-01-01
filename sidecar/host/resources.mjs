@@ -293,6 +293,13 @@ export class ResourceStore {
   /** End-of-subagent cleanup: return granted leases to their parents and release all self-held leases. */
   releaseSubagent(writer, { releaseGrants = false } = {}) {
     this.sweep();
+    for (const lease of this.leases.values()) {
+      if (lease.grant_stack && lease.grant_stack.includes(writer)) {
+        const stack = lease.grant_stack.filter((w) => w !== writer);
+        if (stack.length > 0) lease.grant_stack = stack;
+        else delete lease.grant_stack;
+      }
+    }
     let released = 0;
     let returned = 0;
     for (const [rel, lease] of [...this.leases]) {
@@ -311,6 +318,7 @@ export class ResourceStore {
         released += 1;
       }
     }
+    if (typeof writer === 'string' && writer) this.endedOwners.add(writer);
     for (const [rel, queue] of [...this.waiters]) {
       const kept = [];
       for (const waiter of queue) {

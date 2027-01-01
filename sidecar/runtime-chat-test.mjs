@@ -290,6 +290,7 @@ async function main() {
       POC_MOCK_TPS: '3000',
       POC_DATA_DIR: pocData,
       SPARKEL_APPROVAL_TIMEOUT_MS: '6000',
+      SPARKEL_TEST_RPC_HOOKS: '1',
     });
     const A = client(sidecar.port, sidecar.token);
     sse = openSse(sidecar.port, sidecar.token, '/events');
@@ -397,7 +398,8 @@ async function main() {
         statusOwn.leases?.length === 1 &&
         statusOwn.leases[0].lease_id === lockA.lease_id &&
         statusOther.leases?.length === 0 &&
-        statusPath.writing?.writer === 'wA' &&
+        statusPath.writing === null &&
+        statusPath.writer === null &&
         !statusPathText.includes(lockA.lease_id) &&
         !statusPathText.includes(lockB.lease_id),
       `renew=${renewWrong.code} release=${releaseWrong.code} own=${statusOwn.leases?.length} other=${statusOther.leases?.length} pathWriting=${statusPath.writing?.writer}`,

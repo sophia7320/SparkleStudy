@@ -37,7 +37,11 @@ export function confinedRealPath(root, target, opts = {}) {
  * symlinks leaving the workspace or aliasing `.git`/`.sparkel`, and any
  * `.git` segment (and `.sparkel` unless allowed).
  */
-export function resolveWorkspacePath(root, rawPath, { allowRoot = false, allowSparkel = false } = {}) {
+export function resolveWorkspacePath(
+  root,
+  rawPath,
+  { allowRoot = false, allowSparkel = false, rejectSymlinkDirs = false } = {},
+) {
   if (typeof rawPath !== 'string' || rawPath.length === 0) {
     fail('E_INVALID_ARG', 'path must be a non-empty string');
   }
@@ -58,6 +62,23 @@ export function resolveWorkspacePath(root, rawPath, { allowRoot = false, allowSp
     if (!allowRoot) fail('E_INVALID_ARG', 'path must point inside the workspace');
   } else if (!allowSparkel && segments.includes('.sparkel')) {
     fail('E_PATH_OUTSIDE', 'access to .sparkel is not allowed for file tools', { path: rawPath });
+  }
+
+  if (rejectSymlinkDirs) {
+    let cur = root;
+    for (const segment of segments) {
+      cur = path.join(cur, segment);
+      let st;
+      try {
+        st = fs.lstatSync(cur);
+      } catch (e) {
+        if (e.code === 'ENOENT' || e.code === 'ENOTDIR') break;
+        throw e;
+      }
+      if (st.isSymbolicLink()) {
+        fail('E_PATH_OUTSIDE', 'symbolic links are not allowed for write operations', { path: rawPath });
+      }
+    }
   }
 
   // Symlink escape: the nearest existing ancestor (or target) must resolve inside the workspace.
@@ -176,7 +197,7 @@ export function mkdirInternal(root, abs) {
 }
 
 /** Atomic host-internal write: safe parent chain, O_EXCL|O_NOFOLLOW temp, fsync, rename. */
-export function writeInternalFile(root, abs, data, { mode = 0o644 } = {}) {
+export function writeInternalFile(root, abs, data, { mode = 0o644, exactMode = false } = {}) {
   const parent = path.dirname(path.resolve(abs));
   assertInternalPath(root, parent, { createDirs: true, expect: 'dir' });
   const target = path.join(parent, path.basename(abs));
@@ -201,6 +222,7 @@ export function writeInternalFile(root, abs, data, { mode = 0o644 } = {}) {
   let fd;
   try {
     fd = fs.openSync(tmp, flags, mode);
+    if (exactMode) fs.fchmodSync(fd, mode);
     fs.writeFileSync(fd, data);
     fs.fsyncSync(fd);
   } catch (e) {
@@ -304,17 +326,47 @@ export function readFileBounded(abs, { maxBytes = null, encoding = 'utf8', rel =
   }
 }
 
-/** Atomic append for host-internal files (rewrite via temp + rename). */
+/** Direct O(1) append for host-internal regular files (safe parent chain, O_APPEND|O_NOFOLLOW). */
 export function appendInternalFile(root, abs, data) {
-  let existing;
+  const parent = path.dirname(path.resolve(abs));
+  assertInternalPath(root, parent, { createDirs: true, expect: 'dir' });
+  const target = path.join(parent, path.basename(abs));
+  const rel = toPosixRel(root, target);
   try {
-    existing = readInternalFile(root, abs, { encoding: null });
+    const st = fs.lstatSync(target);
+    if (st.isSymbolicLink()) {
+      fail('E_PATH_OUTSIDE', 'internal paths must not use symbolic links', { path: rel });
+    }
+    if (!st.isFile()) {
+      fail('E_PATH_OUTSIDE', 'internal path is not a regular file', { path: rel });
+    }
   } catch (e) {
-    if (e.code !== 'E_NOT_FOUND') throw e;
-    existing = Buffer.alloc(0);
+    if (e.code !== 'ENOENT') throw e;
   }
   const chunk = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
-  return writeInternalFile(root, abs, Buffer.concat([existing, chunk]));
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_APPEND |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(target, flags, 0o644);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) fail('E_PATH_OUTSIDE', 'internal path is not a regular file', { path: rel });
+    fs.writeFileSync(fd, chunk);
+    fs.fsyncSync(fd);
+  } catch (e) {
+    if (e.code === 'ELOOP') {
+      fail('E_PATH_OUTSIDE', 'internal paths must not use symbolic links', { path: rel });
+    }
+    throw e;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+  return { abs: target, rel };
 }
 
 export function renameInternal(root, fromAbs, toAbs) {

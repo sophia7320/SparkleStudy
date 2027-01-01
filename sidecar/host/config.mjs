@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +10,7 @@ import { fail } from './errors.mjs';
 import { DEFAULT_EVENTS_MAX_BYTES } from './events.mjs';
 import { DEFAULT_PROMPT_MAX_FILE_CHARS } from './prompt.mjs';
 import { normalizeAllowlist, sanitizeAllowlist } from '../external.mjs';
+import { assertInternalPath, readInternalFile, writeInternalFile } from './paths.mjs';
 
 const PROMPT_MAX_FILE_CHARS_MIN = 1000;
 const PROMPT_MAX_FILE_CHARS_MAX = 200000;
@@ -146,10 +146,10 @@ export class ConfigStore {
     if (this.data) return this.data;
     const base = defaultConfig();
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.path, 'utf8'));
+      const parsed = JSON.parse(readInternalFile(this.dir, this.path));
       this.data = { ...base, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
     } catch (e) {
-      if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+      if (e.code !== 'E_NOT_FOUND' && !(e instanceof SyntaxError)) throw e;
       this.data = base;
       this.save();
       return this.data;
@@ -183,17 +183,17 @@ export class ConfigStore {
     return this.data;
   }
 
-  save() {
-    fs.mkdirSync(this.dir, { recursive: true });
-    const tmp = `${this.path}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.sparkel-tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', flag: 'wx' });
-    fs.renameSync(tmp, this.path);
+  save(data = this.data) {
+    if (!fs.existsSync(this.dir)) fs.mkdirSync(this.dir, { recursive: true });
+    writeInternalFile(this.dir, this.path, JSON.stringify(data, null, 2));
   }
 
   setWorkspaceDir(dir) {
     const cfg = this.load();
-    cfg.workspace_dir = dir;
-    this.save();
+    const next = clone(cfg);
+    next.workspace_dir = dir;
+    this.save(next);
+    this.data = next;
   }
 
   update(patch = {}) {
@@ -297,8 +297,8 @@ export class ConfigStore {
     }
     // workspace_dir is owned by workspace.use; config.update preserves it.
     next.workspace_dir = cfg.workspace_dir;
+    this.save(next);
     this.data = next;
-    this.save();
     return clone(next);
   }
 }
@@ -312,21 +312,41 @@ export class SecretStore {
 
   load() {
     if (this.data) return this.data;
+    let raw = null;
+    let existed = false;
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.path, 'utf8'));
-      this.data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      raw = readInternalFile(this.dir, this.path);
+      existed = true;
     } catch (e) {
-      if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+      if (e.code !== 'E_NOT_FOUND') throw e;
+    }
+    if (raw === null) {
       this.data = {};
+    } else {
+      try {
+        const parsed = JSON.parse(raw);
+        this.data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        this.data = {};
+      }
     }
     // Tighten an existing secrets file/directory even when it was created with looser permissions.
-    try {
-      fs.chmodSync(this.path, 0o600);
-    } catch {
-      // not present yet
+    if (existed) {
+      try {
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+        const fd = fs.openSync(this.path, flags);
+        try {
+          fs.fchmodSync(fd, 0o600);
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {
+        // best-effort tightening; never follow a swapped symlink
+      }
     }
     try {
-      fs.chmodSync(this.dir, 0o700);
+      const st = fs.lstatSync(this.dir);
+      if (st.isDirectory() && !st.isSymbolicLink()) fs.chmodSync(this.dir, 0o700);
     } catch {
       // directory not present yet
     }
@@ -334,17 +354,17 @@ export class SecretStore {
   }
 
   save() {
-    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(this.dir)) fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    assertInternalPath(this.dir, this.path, { allowMissing: true });
     try {
       fs.chmodSync(this.dir, 0o700);
     } catch {
       // best effort
     }
-    const tmp = `${this.path}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.sparkel-tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    fs.chmodSync(tmp, 0o600);
-    fs.renameSync(tmp, this.path);
-    fs.chmodSync(this.path, 0o600);
+    writeInternalFile(this.dir, this.path, JSON.stringify(this.data, null, 2), {
+      mode: 0o600,
+      exactMode: true,
+    });
   }
 
   get(providerId) {
