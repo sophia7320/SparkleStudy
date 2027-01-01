@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri, readSidecarSse, rpc, SidecarRpcError } from '../sidecar-rpc';
 import { MarkdownText, clearWorkspaceImageCache, invalidateWorkspaceImage } from './MarkdownText';
+import { ToolResultView } from './ToolResultView';
 
 interface AssetItem {
   asset_id: string;
@@ -210,7 +211,7 @@ function ToolBlock({
         {item.resultSummary && (
           <div className="chat-tool-line">
             <span className="chat-tool-label">结果：</span>
-            <MarkdownText text={item.resultSummary} base={base} />
+            <ToolResultView text={item.resultSummary} base={base} />
           </div>
         )}
         {item.error && <div className="chat-tool-error">{item.error}</div>}
