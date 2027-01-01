@@ -1509,6 +1509,92 @@ async function main() {
       scrollAfterSend.gap <= 48 && scrollAfterSend.button === false,
       JSON.stringify(scrollAfterSend),
     );
+
+    // ---------- assistant message copy ----------
+    await waitIdle(page);
+    await page.eval(`(() => {
+      window.__copyAttempts = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (text) => { window.__copyAttempts.push(String(text)); } },
+      });
+      return true;
+    })()`);
+    const copyPrompt = '**copy-bold** and \`copy-code\` check';
+    await sendChat(page, copyPrompt);
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-msg.chat-assistant')).some((el) => (el.querySelector('.chat-bubble')?.textContent ?? '').includes('copy-bold'))`,
+      'copy-check assistant reply',
+      12000,
+    );
+    await waitIdle(page);
+    const copyPresent = await page.eval(`(() => {
+      const last = Array.from(document.querySelectorAll('.chat-msg.chat-assistant')).pop();
+      const btn = last?.querySelector('.chat-copy-btn');
+      return {
+        assistants: document.querySelectorAll('.chat-msg.chat-assistant').length,
+        buttons: document.querySelectorAll('.chat-msg.chat-assistant .chat-copy-btn').length,
+        userButtons: document.querySelectorAll('.chat-msg.chat-user .chat-copy-btn').length,
+        aria: btn?.getAttribute('aria-label') ?? '',
+        label: btn?.textContent ?? '',
+      };
+    })()`);
+    check(
+      'assistant-copy-button-present',
+      copyPresent.assistants > 0 &&
+        copyPresent.buttons === copyPresent.assistants &&
+        copyPresent.userButtons === 0 &&
+        copyPresent.aria === '复制这条回复' &&
+        copyPresent.label === '复制',
+      JSON.stringify(copyPresent),
+    );
+    await clickSelector(
+      page,
+      `Array.from(document.querySelectorAll('.chat-msg.chat-assistant .chat-copy-btn')).pop()`,
+    );
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-msg.chat-assistant .chat-copy-btn')).pop()?.textContent === '已复制'`,
+      'copy feedback shown',
+      3000,
+    );
+    const copyDone = await page.eval(`({
+      attempts: window.__copyAttempts,
+      label: Array.from(document.querySelectorAll('.chat-msg.chat-assistant .chat-copy-btn')).pop()?.textContent ?? '',
+    })`);
+    check(
+      'assistant-copy-text-and-feedback',
+      copyDone.label === '已复制' &&
+        copyDone.attempts.length === 1 &&
+        copyDone.attempts[0] === 'MVP1 faux reply: **copy-bold** and \`copy-code\` check',
+      JSON.stringify(copyDone),
+    );
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-msg.chat-assistant .chat-copy-btn')).pop()?.textContent === '复制'`,
+      'copy feedback reverted',
+      4000,
+    );
+    await page.eval(`(() => {
+      window.__origExecCommand = document.execCommand;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async () => { throw new Error('clipboard denied'); } },
+      });
+      document.execCommand = () => false;
+      return true;
+    })()`);
+    await clickSelector(
+      page,
+      `Array.from(document.querySelectorAll('.chat-msg.chat-assistant .chat-copy-btn')).pop()`,
+    );
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-msg.chat-assistant .chat-copy-btn')).pop()?.textContent === '复制失败'`,
+      'copy failure feedback shown',
+      3000,
+    );
+    await page.eval(`(() => {
+      document.execCommand = window.__origExecCommand;
+      return true;
+    })()`);
   } finally {
     if (chrome) await chrome.stop().catch(() => {});
     if (staticServer) {

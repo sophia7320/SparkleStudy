@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri, readSidecarSse, rpc, SidecarRpcError } from '../sidecar-rpc';
-import { MarkdownText, clearWorkspaceImageCache, invalidateWorkspaceImage } from './MarkdownText';
+import { MarkdownText, clearWorkspaceImageCache, copyText, invalidateWorkspaceImage } from './MarkdownText';
 import { ToolResultView } from './ToolResultView';
 
 interface AssetItem {
@@ -127,6 +127,32 @@ interface Thread {
 
 function messageOf(e: unknown): string {
   return e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
+}
+
+function AssistantCopyButton({ text }: { text: string }) {
+  const [state, setState] = useState<'idle' | 'ok' | 'fail'>('idle');
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  const onCopy = async () => {
+    const ok = await copyText(text);
+    setState(ok ? 'ok' : 'fail');
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setState('idle'), 1500);
+  };
+
+  return (
+    <button
+      type="button"
+      className="chat-copy-btn"
+      aria-label="复制这条回复"
+      title={state === 'fail' ? '复制失败' : '复制这条回复'}
+      onClick={() => void onCopy()}
+    >
+      {state === 'ok' ? '已复制' : state === 'fail' ? '复制失败' : '复制'}
+    </button>
+  );
 }
 
 const MUTATING_TOOLS: Record<string, true> = {
@@ -1684,7 +1710,12 @@ export function ChatPage({
                     <MarkdownText text={item.text} streaming={item.streaming} base={base} />
                     {item.streaming && <span className="chat-cursor">▍</span>}
                   </div>
-                  {item.cancelled && <span className="chat-cancelled">已取消</span>}
+                  {(item.cancelled || !item.streaming) && (
+                    <div className="chat-assistant-actions">
+                      {item.cancelled && <span className="chat-cancelled">已取消</span>}
+                      {!item.streaming && <AssistantCopyButton text={item.text} />}
+                    </div>
+                  )}
                 </div>
               );
             }

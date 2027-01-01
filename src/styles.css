@@ -2284,10 +2284,37 @@ iframe {
   }
 }
 
-.chat-cancelled {
-  font-size: var(--fs-2xs);
-  color: var(--text-muted);
+.chat-assistant-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding-left: 16px;
+}
+
+.chat-assistant-actions .chat-cancelled {
+  padding-left: 0;
+}
+
+.chat-copy-btn {
+  appearance: none;
+  border: 1px solid var(--surface1);
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: var(--r-xs);
+  font-size: var(--fs-2xs);
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.chat-copy-btn:hover {
+  color: var(--text);
+  border-color: var(--surface2);
+  background: var(--surface0);
+}
+
+.chat-copy-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
 }
 
 .chat-attachments {
