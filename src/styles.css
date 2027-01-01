@@ -1610,6 +1610,7 @@ iframe {
   border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--surface1));
   border-radius: 12px 12px 4px 12px;
   max-width: min(85%, 28rem);
+  text-align: justify;
 }
 
 .chat-assistant {
@@ -1642,6 +1643,7 @@ iframe {
 .chat-md p {
   margin: 0.55em 0;
   line-height: 1.75;
+  text-align: justify;
 }
 
 .chat-md h1,
@@ -1693,6 +1695,7 @@ iframe {
 .chat-md li {
   margin: 0.25em 0;
   line-height: 1.75;
+  text-align: justify;
 }
 
 .chat-md li > p {
@@ -1730,6 +1733,7 @@ iframe {
   color: var(--subtext1);
   background: var(--mantle);
   border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  text-align: justify;
 }
 
 .chat-md blockquote > :first-child {
