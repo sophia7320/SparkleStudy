@@ -1,6 +1,6 @@
 # SparkelStudy
 
-SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、知识点视图、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md`、根/各科目的 `KNOWLEDGE.jsonl` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、知识点只读解析、外部只读引用、外部资源代理、事件日志、资料摄入、高危确认、子代理、git 与 bash 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
+SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、知识点视图、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md`、根/各科目的 `KNOWLEDGE.jsonl` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、知识点只读解析、外部只读引用、外部资源代理、事件日志、资料摄入、高危确认、子代理、git 与 bash 等能力。宿主另提供内置技能机制：`sidecar/skills/<name>/SKILL.md`（frontmatter `name`/`description`）随软件打包，AI 用只读工具 `skill_list`/`skill_read` 按需读取，系统提示词默认只列名称与简介（渐进披露）；当前内置 `sparkelstudy` 技能介绍软件本身。完整设计与约束见 [docs/design.md](docs/design.md)。
 
 ## 前置
 
@@ -57,7 +57,7 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
@@ -69,7 +69,7 @@ npm test
 npm run tauri build
 ```
 
-构建前会执行 `npm run build && node scripts/stage-sidecar.mjs`。`stage-sidecar.mjs` 将当前 Node 可执行文件拷贝为 Tauri `externalBin`（`src-tauri/binaries/sparkelstudy-node-<target-triple>`），并把 `server.mjs`、`sidecar/host`、`sidecar/pi-adapter` 及其生产依赖闭包放入 `src-tauri/sidecar-runtime`（打包为资源目录 `sidecar`）。release 版从可执行文件同目录的 `sparkelstudy-node` 与资源目录的 `sidecar/server.mjs` 启动 sidecar，不依赖系统 Node。产物位于 `src-tauri/target/release/bundle/`。
+构建前会执行 `npm run build && node scripts/stage-sidecar.mjs`。`stage-sidecar.mjs` 将当前 Node 可执行文件拷贝为 Tauri `externalBin`（`src-tauri/binaries/sparkelstudy-node-<target-triple>`），并把 `server.mjs`、`sidecar/host`、`sidecar/pi-adapter`、`sidecar/skills` 及其生产依赖闭包放入 `src-tauri/sidecar-runtime`（打包为资源目录 `sidecar`）。release 版从可执行文件同目录的 `sparkelstudy-node` 与资源目录的 `sidecar/server.mjs` 启动 sidecar，不依赖系统 Node。产物位于 `src-tauri/target/release/bundle/`。
 
 ## 目录结构
 
@@ -79,10 +79,12 @@ sidecar/
   server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、token 鉴权
   host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git、bash
   pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
+  skills/<name>/SKILL.md  内置只读技能（随 staging 打包；skill_list/skill_read 读取）
   poc1-test.mjs … poc5-test.mjs, mvp1-test.mjs   测试脚本
   external-test.mjs, risk-confirm-test.mjs        外部资源代理与高危确认测试脚本
   ref-read-test.mjs                               外部只读引用测试脚本
   bash-test.mjs                                   bash 工具测试脚本
+  skill-test.mjs                                  内置技能机制测试脚本
   knowledge-test.mjs, knowledge-e2e-test.mjs     知识点 sidecar 与 headless Chromium 端到端测试
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包

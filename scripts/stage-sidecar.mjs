@@ -26,7 +26,7 @@ fs.chmodSync(nodeBin, 0o755);
 // 2. Sidecar sources.
 fs.rmSync(stage, { recursive: true, force: true });
 fs.mkdirSync(stage, { recursive: true });
-for (const item of ['server.mjs', 'host', 'pi-adapter']) {
+for (const item of ['server.mjs', 'host', 'pi-adapter', 'skills']) {
   fs.cpSync(path.join(root, 'sidecar', item), path.join(stage, item), { recursive: true });
 }
 
