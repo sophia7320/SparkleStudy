@@ -69,6 +69,7 @@ const RPC_METHODS = {
   panel_capture: (p) => host.panelCapture(p),
   panel_capture_reply: (p) => host.panelCaptureReply(p),
   'events.query': (p) => host.eventQuery(p),
+  'knowledge.list': (p) => host.knowledgeList(p),
   'asset.upload': (p) => host.assetUpload(p),
   asset_list: (p) => host.assetList(p),
   asset_read: (p) => host.assetRead(p),

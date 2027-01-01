@@ -41,7 +41,7 @@
 config.json                 # provider、模型、workspace_dir、theme、limits
 secrets.json                # API key，chmod 0600（默认方案；细节见 §14）
 sessions/                   # pi-durable JSONL 会话存储（openNodeJsonlStorage + fsync）
-chat-sessions.json          # 聊天会话元数据：按科目（根用 "."）记录会话列表、标题、时间与各科目当前选中的 conversation_id
+chat-sessions.json          # 聊天会话元数据：按科目（根用 "."）记录会话列表、标题、时间、当前 conversation_id 与可选 knowledge 字段
 logs/sidecar.log
 ```
 
@@ -53,8 +53,10 @@ logs/sidecar.log
   .sparkel/                            # 根级宿主保留数据（根文件 meta；subject 缺省的 events/uploads/extracts）
     meta/<sha256(rel)>.json            # 根文件资源元数据（git 忽略）
   AGENTS.md  SOUL.md  preferences.md   # 根文件，AI 维护，用户可改
+  KNOWLEDGE.jsonl                      # 固定文件名，AI 维护，宿主只读解析（根科目知识点）
   <subject>/                           # 科目目录，AI 创建命名
     STRUCTURE.md                       # 固定文件名，AI 维护，用户只读
+    KNOWLEDGE.jsonl                    # 固定文件名，AI 维护，宿主只读解析（科目知识点）
     ...                                # 其余全部由 AI 组织：笔记/题目/掌握度/panel 代码等
     .sparkel/                          # 宿主保留的本机数据（固定内部结构）
       events.jsonl                     # 宿主 + AI append-only 事件日志（git 忽略）
@@ -70,6 +72,7 @@ logs/sidecar.log
 - 可见性：用户界面可列出并读取工作区全部文件（含根及科目目录下的 `.sparkel/`）；`.sparkel/` 内容在 UI 中只读，`.git/` 始终隐藏且不可读。AI 文件工具（`fs_*`）仍禁止访问 `.sparkel/`、`.git/`（§4）。
 - 面板代码存放在工作区内 AI 选定路径（STRUCTURE.md 说明布局；清单以工作区 `*.html` 扫描为准），不走 `.sparkel/`。
 - 掌握度判断层是普通文件（AI 用通用文件工具写），无宿主专用接口。
+- 知识点固定文件 `KNOWLEDGE.jsonl`：根科目为 `<workspace>/KNOWLEDGE.jsonl`，科目为 `<subject>/KNOWLEDGE.jsonl`；由 AI 通过现有 `fs_*` 工具写/追加，**宿主只读解析，不提供写 RPC**。JSONL 每行一个知识点对象：必填 `id`（科目内唯一字符串）、`statement`（高信息密度的语句）；可选 `detail`（工作区相对路径的详细解释文件）、`panel`（工作区相对路径的 `.html` 展示页）、`tags`（字符串数组）、`links`（同科目知识点引用数组，元素 `{to, type?, label?}`，`to` 为同科目知识点 `id`；跨科目引用不支持）、`created_at`、`updated_at`。容错：无效 JSON 行、非对象行、缺必填字段或字段为空的行、重复 `id` 的行（首个有效记录生效）跳过并计入 `skipped`（不报错）；`detail`/`panel` 越出工作区、含 `.git`/`.sparkel`、为绝对路径或 `panel` 非 `.html` 时忽略该字段并计入 `invalid_paths`（记录保留）；结构非法的 `links` 元素丢弃并计入 `invalid_links`；指向同科目不存在 `id` 的链接保留并标记 `unresolved:true`（不视为解析失败）；`backlinks` 由已解析链接派生为 `{from, type?, label?}`。`detail_exists`/`panel_exists` 按读取时工作区内是否为普通文件计算。
 - 端口发现：Rust `spawn node` 后读取 stdout 首行 `PORT=<n> TOKEN=<hex>`，存入 `SidecarState`，前端启动时 `invoke("sidecar_info")` 取得；开发模式可用 `VITE_SIDECAR_PORT/TOKEN`。sidecar 异常退出时 Rust 回报 `error` 给顶栏。
 
 - 鉴权传递：sidecar 全部 HTTP 业务路由（CORS 预检 OPTIONS 除外）校验启动 token（定时安全比较）：请求头 `Authorization: Bearer <hex>` 或 `x-sparkel-token`；SSE 与隐藏截图页面用 query `?token=<hex>`；缺失或错误返回 401 JSON。
@@ -112,13 +115,14 @@ logs/sidecar.log
 
 **宿主 RPC**（`POST /rpc/<method>`，请求/响应信封见 §2；参数与返回同 §4 同名工具，除非另注）：
 - 配置与密钥：`config.get`、`config.update`、`secrets.set {provider, api_key}` → `{provider, stored:true}`、`providers.list`（形状见 §11）。
-- 会话（科目 1:N 会话；元数据持久化在 appdata `chat-sessions.json`，pi-durable 会话存储按 conversation_id 独立）：`chat.run {message, subject?, conversation_id?}`（带 conversation_id 时在该会话上运行；省略时用该科目当前选中会话，并在必要时创建默认会话；subject 与 conversation_id 归属科目不一致返回 `E_INVALID_ARG`；同一会话忙返回 `E_CONFLICT`，不同会话可并行运行）、`chat.history {subject?, conversation_id?}` → `{conversation_id, subject, messages:[{message_id, role, blocks}]}`（只返回该会话 reset 之后的消息）、`chat.reset {subject?, conversation_id?}`（只重置该会话）、`run.cancel {run_id}`（按 run_id 定位会话并中止）、`chat.sessions.list {subject?}` → `{subject, active_conversation_id, sessions:[{conversation_id, title, created_at, updated_at}]}`、`chat.sessions.create {subject?}`（在科目下新建会话并设为当前）、`chat.sessions.select {conversation_id}`、`chat.sessions.rename {conversation_id, title}`、`chat.sessions.delete {conversation_id}`（删除元数据并中止该会话；会话文件仍留在 durable 存储；删空后自动补一个默认会话）。
+- 会话（科目 1:N 会话；元数据持久化在 appdata `chat-sessions.json`，pi-durable 会话存储按 conversation_id 独立）：`chat.run {message, subject?, conversation_id?}`（带 conversation_id 时在该会话上运行；省略时用该科目当前选中会话，并在必要时创建默认会话；subject 与 conversation_id 归属科目不一致返回 `E_INVALID_ARG`；同一会话忙返回 `E_CONFLICT`，不同会话可并行运行）、`chat.history {subject?, conversation_id?}` → `{conversation_id, subject, messages:[{message_id, role, blocks}]}`（只返回该会话 reset 之后的消息）、`chat.reset {subject?, conversation_id?}`（只重置该会话）、`run.cancel {run_id}`（按 run_id 定位会话并中止）、`chat.sessions.list {subject?}` → `{subject, active_conversation_id, sessions:[{conversation_id, title, created_at, updated_at, knowledge?}]}`（`knowledge` 仅在该会话带知识点元数据时出现，形状 `{id, statement}`）、`chat.sessions.create {subject?, knowledge?}`（在科目下新建会话并设为当前；`knowledge` 为可选 `{id, statement}`，两者必须为非空字符串，否则 `E_INVALID_ARG`；元数据存入 `chat-sessions.json` 的会话记录并随 list 返回，重启保留，旧记录不含该字段保持兼容）、`chat.sessions.select {conversation_id}`、`chat.sessions.rename {conversation_id, title}`、`chat.sessions.delete {conversation_id}`（删除元数据并中止该会话；会话文件仍留在 durable 存储；删空后自动补一个默认会话）。
 - 工作区：`workspace.get`、`workspace.inspect {path}`、`workspace.use {path, confirm?}`。
 - 文件/资源：`fs_read`、`fs_write`、`fs_edit`、`fs_grep`、`fs_list`、`fs_delete`、`res_lock`、`res_renew`、`res_release`、`res_status`；用户界面只读读取：`user_list {path, recursive?}` → `{entries:[{name,type,size}]}`（包含 `.sparkel/`、排除 `.git/`）、`user_read {path}` → 文本 `{kind:"text", content, version, truncated}`｜图片 `{kind:"image", mime, data_base64, size, version}`｜其他二进制 `{kind:"binary", size, version}`（不报错）。
 - 面板：`panel_list`、`panel_get`、`panel_edit`、`panel_save`、`panel_reload`、`panel_render`、`panel_theme`、`panel_bridge`、`panel_events`、`panel_capture`、`panel_capture_reply`。
 - 素材：`asset.upload`、`asset_list`、`asset_read`。
 - git：`git_status`、`git_diff`、`git_log`、`git_commit`。
 - 事件：`events.query`（复用 `event_query` 逻辑，参数 `subject?`、`kind?`、`limit?` 默认 100、`offset?` 默认 0、`since_id?`、`from_ts?`、`to_ts?`）→ `{events:[{id,ts,subject,kind,actor,source,payload}]}`，读取当前日志 + 归档日志并统一最新在前分页；`subject` 缺省查根事件日志。
+- 知识点（只读解析 `KNOWLEDGE.jsonl`，无写 RPC）：`knowledge.list {subject?, all?}` → 单科目 `{subject, file, exists, items:[{id, statement, detail, panel, detail_exists, panel_exists, tags, links, backlinks, created_at, updated_at}], skipped, invalid_paths, invalid_links}`（`subject` 缺省为根科目，`file` 为工作区相对路径）；`all:true` → `{all:true, groups:[{subject|null, file, exists, items, skipped, invalid_paths, invalid_links}], total, skipped, invalid_paths, invalid_links}`（只包含 `KNOWLEDGE.jsonl` 存在的根/科目分组，根在前、科目名升序）。名称合法但不存在的科目返回 `exists:false` 的空列表（无错误）；非法 subject（含 `/`、`..` 等）按路径校验返回 `E_PATH_OUTSIDE` 或 `E_INVALID_ARG`；`all` 非布尔返回 `E_INVALID_ARG`。解析规则见 §3。
 
 **资源语义**：
 - 写独占：租约带心跳（宿主每 10s 续期），**60s 无续期自动释放**；持有者崩溃/取消时租约随 run 结束释放。`writer` 取值：主 run 为 `run-<task_id>`（run 级），子代理为 `subagent_id`。
@@ -179,7 +183,7 @@ logs/sidecar.log
 - **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（如 `fs_delete`、覆盖 `AGENTS.md/SOUL.md/preferences.md`）是否启用见 §14（v1 默认不弹窗，靠事件日志可追溯）。
 - **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
 - **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
-- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 事实性工作区现状（宿主检测：缺少哪些根文件或三项均存在、科目目录列表或“暂无”）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。宿主不写入任何模板内容或教学规则，现状信息仅供 AI 自行决定是否创建文件。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
+- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定、事实性「知识点记录」约定：`KNOWLEDGE.jsonl` 位置/字段/容错与 `links` 约定、可在适当时机写入高信息密度知识点，不包含教学流程或教学法要求）+ 事实性工作区现状（宿主检测：缺少哪些根文件或三项均存在、科目目录列表或“暂无”、当前知识点文件路径及是否存在）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。宿主不写入任何模板内容或教学规则，现状信息仅供 AI 自行决定是否创建文件。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
 - **会话模型**：每个科目（根用 `.`）可拥有多个会话（科目 1:N 会话），每个会话是一个独立的 pi-durable conversation（根科目首个会话复用 durable root conversation 以兼容旧数据，其余经 `harness.createConversation({ownership:{kind:"ownerless"}})` 创建，agent 配置含 chat 扩展/工具/模型/maxTurns）。科目 ↔ conversation 列表及 `active_conversation_id` 存 appdata `chat-sessions.json`，重启后保留；首次访问某科目时懒创建默认会话。run/history/reset 以 conversation_id 为准，system prompt 仍按该会话所属科目（或请求传入的 subject 校验）重建。每个会话独立 watch 归一化、独立 run 状态与待发队列；不同会话的 run 可并行，cancel 按 run_id 只中止所属会话及其子代理。
 - **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`、`conversation_id`、`subject?`）：
   - `run.started {run_id, subject, model}`
@@ -203,7 +207,8 @@ logs/sidecar.log
 
 ## 10. 前端外壳与关键交互
 
-- **布局**：顶栏（当前科目选择下拉、provider/模型显示与切换、agent 运行状态点 + “停止”按钮、主题切换）；左侧可折叠窄栏（宽 240px，可收起；根文件入口 + 事件入口 + 科目列表 + 文件树）；主区顶部为页面标签（「面板」/「聊天」，默认停在「面板」）。「面板」页按当前科目显示面板 tabs（顶部标注当前科目名；每 tab 面板名 + 版本号 + 脏标记；只列当前科目面板，根级面板在「根（无科目）」下；每科目记住当前选中面板与草稿/dirty 状态；工具栏：保存、重载、全屏；当前科目无面板时显示欢迎提示，提示 AI 可在该科目目录创建 `*.html` 面板）；「聊天」页占据整个主区：消息区可滚动，底部固定输入区（文本输入 + 上传附件按钮 + 发送/停止）。两页保持挂载，切页不丢失聊天/流式状态与面板 iframe 交互状态。
+- **布局**：顶栏（当前科目选择下拉、provider/模型显示与切换、agent 运行状态点 + “停止”按钮、主题切换）；左侧可折叠窄栏（宽 240px，可收起；根文件入口 + 事件入口 + 科目列表 + 文件树）；主区顶部为页面标签（「面板」/「聊天」/「知识点」，默认停在「面板」）。「面板」页按当前科目显示面板 tabs（顶部标注当前科目名；每 tab 面板名 + 版本号 + 脏标记；只列当前科目面板，根级面板在「根（无科目）」下；每科目记住当前选中面板与草稿/dirty 状态；工具栏：保存、重载、全屏；当前科目无面板时显示欢迎提示，提示 AI 可在该科目目录创建 `*.html` 面板）；「聊天」页占据整个主区：消息区可滚动，底部固定输入区（文本输入 + 上传附件按钮 + 发送/停止）。三页保持挂载，切页不丢失聊天/流式状态、面板 iframe 交互状态与知识点视图状态。
+- **知识点页**：默认显示当前科目（根科目对应根 `KNOWLEDGE.jsonl`），可开启「全部科目」按科目分组显示（根在前、科目名升序；只显示存在文件的分组）。工具条：列表/图视图切换、搜索框（匹配 `statement`/`id`/`tags`）、标签过滤下拉、「全部科目」开关、刷新按钮；状态行显示条数、`skipped`/无效路径/无效链接计数与加载态；空状态提示对应 `KNOWLEDGE.jsonl` 路径。每次切到知识点标签、或标签处于激活时刷新 token 变化（聊天 run 结束、写入类工具结束）重新调用 `knowledge.list`，也可手动刷新。列表视图按科目分组，每条主显示 `statement`，附 `id`、标签（点击过滤）、`detail`/`panel` 文件存在性说明；有出链/入链时分别列出（出链显示 `to`/类型/标签，悬空链接标注「未解析」且不可跳转；点击已解析出链或入链选中对应知识点并滚动到该条；选中后顶部详情卡显示该项与三个操作）。每条（及选中详情卡）三个操作：**查看解释**（`detail_exists` 时启用，在「面板」页的文件视图中打开 `detail` 文件，复用现有查看/编辑/删除路径；否则禁用并带原因 title）；**打开展示页**（`panel_exists` 时启用，切到「面板」标签、把当前科目切到该面板所属科目，并经 `PanelWorkspace` 的 `openRequest {path, seq}` 打开指定面板路径；否则禁用）；**问 AI**（在该知识点所属科目经 `chat.sessions.create {subject?, knowledge:{id, statement}}` 新建带 `knowledge` 元数据的会话并自动发送 `请解释这个知识点（id=<id>）：<statement>`，切到「聊天」页；同一知识点再次点击每次新建一个会话，不复用旧会话）。聊天页会话头部在所属会话带 `knowledge` 时显示知识点标记（含 `id` 与截断 `statement`）。图视图：`<svg>` 确定性力导向布局（无第三方依赖）；每个知识点一个节点（标签为 `statement` 截断，按科目着色），`links` 为有向边（箭头、`type`/`label` 文本与 `<title>` 悬停提示）；悬空链接画到小号虚线幽灵节点（`kg-node-ghost`），孤立节点（无任何入/出/悬空链）以虚线描边与半透明填充区分（`kg-node-isolated`）；点击节点选中并显示详情卡与三个操作；悬停节点高亮自身与邻接节点/相邻边、其余置淡；搜索与标签过滤同样作用于节点集合（目标被过滤掉的边不画）；滚轮与按钮缩放（0.4–2.5）、拖拽背景平移、重置视图；工具条显示节点/边/悬空链计数，空数据显示空状态。
 - **根文件**：AGENTS.md / SOUL.md / preferences.md 可查看可编辑（编辑区 + 保存按钮 → `fs_write` 提交并记 `system.preference_edit` / `system.root_file_edit`）；STRUCTURE.md 只读展示。
 - **工作区选择**：启动时 `workspace_dir` 未设置 → 整页选择界面：选择已有文件夹 / 新建文件夹（输入路径）；非空目录确认；已有 git 仓库复用（宿主初始化见 §3）；顶栏提供“切换工作区”入口（最小实现）。
 - **首次引导空状态**：工作区已配置但缺少任一 `AGENTS.md` / `SOUL.md` / `preferences.md` 或无科目目录（由前端 `fs_list` 根目录结果判定）时，「面板」页显示轻量引导卡片（不阻塞其他操作）：说明缺少的根文件 / 尚无科目目录，提供可编辑的预置首条消息与主按钮「让 AI 初始化工作区」，以及「忽略」关闭（按工作区路径记在 localStorage，不写 config）。点击主按钮切换当前科目为根（无科目）、切到「聊天」页并在根科目发起 `chat.run`（发送预置或编辑后的消息）；宿主不创建任何模板文件，AI 通过现有 `fs_*` 工具自行创建。工作区文件/科目存在后引导自动消失。运行期间与结束后（`tool.ended` 的写入类工具、`run.ended`）左侧科目列表、文件树与面板清单自动刷新。
@@ -212,8 +217,8 @@ logs/sidecar.log
 - **聊天**：自写消息流；消息气泡、可折叠工具调用块（name/args 摘要/状态/结果摘要，图片结果内联缩略图）、附件卡片、错误行内展示可重试。
 - **字号**：设置弹窗提供「界面字号」（12–22 px，整数/数值输入，默认 16），保存经 `config.update` 写入 `font_size` 并持久化；前端以根字号 CSS 变量 `--font-size-base` 驱动 `html` 字号，其余界面文本统一使用 rem/em，保存后即时生效（不重启），刷新/切换标签后保持；覆盖顶栏、侧栏文件树、文件查看/编辑、事件页、聊天消息（含 Markdown）、工具块与输入框；面板 iframe 内 AI 编写的 HTML 不随调。Mocha/Latte 两主题共用该变量。
 - **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
-- **聊天会话**：顶栏科目下拉显示当前科目名；聊天页顶部显示当前科目 + 会话下拉（该科目会话列表，持久化上次选中项）+「新建会话」按钮。切换科目/会话只切换当前展示的会话：未加载过的会话向 `chat.history` 拉取，已访问过的会话在内存中按 conversation_id 分桶缓存并继续接收 SSE 更新，切回时保留历史与运行中状态；流式事件按 conversation_id + run_id 路由到对应会话桶，别的会话的 delta 不会画进当前聊天页；后台运行结束或切回时该会话状态正确。发送携带当前 conversation_id，`chat.run` 只在该会话运行；`chat.reset` 只重置当前会话。
-- **当前实现现状**：面板页已按当前科目隔离面板清单、选中面板与渲染内容（根级面板归「根（无科目）」）；聊天已按科目 + 会话隔离（见上条）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；侧栏文件树按 `user_list` 返回的路径以 `/` 构造嵌套树（同层目录在前、名称升序；层级缩进；目录节点带箭头与 `aria-expanded`，点击或键盘可展开/收起，展开状态在重渲染与打开文件时保持；根文件单列入口且不在树中重复出现；含根与各科目 `.sparkel/` 及 `meta`/`uploads`/`extracts` 子树），列出工作区全部文件，`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
+- **聊天会话**：顶栏科目下拉显示当前科目名；聊天页顶部显示当前科目 + 知识点标记（当前会话带 `knowledge` 时）+ 会话下拉（该科目会话列表，持久化上次选中项）+「新建会话」按钮。切换科目/会话只切换当前展示的会话：未加载过的会话向 `chat.history` 拉取，已访问过的会话在内存中按 conversation_id 分桶缓存并继续接收 SSE 更新，切回时保留历史与运行中状态；流式事件按 conversation_id + run_id 路由到对应会话桶，别的会话的 delta 不会画进当前聊天页；后台运行结束或切回时该会话状态正确。发送携带当前 conversation_id，`chat.run` 只在该会话运行；`chat.reset` 只重置当前会话。
+- **当前实现现状**：面板页已按当前科目隔离面板清单、选中面板与渲染内容（根级面板归「根（无科目）」）；聊天已按科目 + 会话隔离（见上条）；主区默认停在「面板」页，通过顶部标签切换到「聊天」或「知识点」页，聊天页取代原右侧抽屉；知识点页已实现列表/图视图、搜索与标签过滤、全部科目分组、出链/入链与悬空链接显示、查看解释/打开展示页/问 AI 三个操作与跳转、切标签与 run 结束刷新；聊天会话可带 `knowledge` 元数据并在头部显示知识点标记；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；侧栏文件树按 `user_list` 返回的路径以 `/` 构造嵌套树（同层目录在前、名称升序；层级缩进；目录节点带箭头与 `aria-expanded`，点击或键盘可展开/收起，展开状态在重渲染与打开文件时保持；根文件单列入口且不在树中重复出现；含根与各科目 `.sparkel/` 及 `meta`/`uploads`/`extracts` 子树），列出工作区全部文件，`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
 
 ## 11. 配置与密钥
 
