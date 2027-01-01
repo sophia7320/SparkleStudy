@@ -4,7 +4,7 @@
 
 **v1 交付**：通用文件 + 资源模型、可编程面板（含读回与截图）、通用子代理、根文件（AGENTS.md / SOUL.md / preferences.md）、掌握度（事件层 + 判断层）、资料摄入（图片 / 文本 / PDF）、工作区选择与 git 初始化（宿主 `git init` + 默认 `.gitignore`）、git 工具（提交由 AI 决定）、Provider 可切换的单用户桌面应用。
 
-**非目标 / 后置**：多用户、登录、家长 / 教师角色；系统级教学流程或规则引擎；代码沙箱（执行用户/AI 代码）；定时 / 提醒 / 时间触发；跨平台打包（仅验证 Linux WebKitGTK）；面板外部资源代理白名单（仅预留接口）；OCR（扫描版 PDF 暂不抽取）；掌握度历史快照；自动保存；git 远端与推送同步。
+**非目标 / 后置**：多用户、登录、家长 / 教师角色；系统级教学流程或规则引擎；代码沙箱（执行用户/AI 代码）；定时 / 提醒 / 时间触发；跨平台打包（仅验证 Linux WebKitGTK）；OCR（扫描版 PDF 暂不抽取）；掌握度历史快照；自动保存；git 远端与推送同步。
 
 ## 2. 架构总览
 
@@ -76,7 +76,7 @@ logs/sidecar.log
 
 ## 4. 工具面（AI 可用工具，全部经适配层）
 
-所有工具返回 `{ ok: true, ... }` 或 `{ ok:false, error:{ code, message, data? } }`；错误码：`E_PATH_OUTSIDE`、`E_NOT_FOUND`、`E_LOCK_TIMEOUT`、`E_LEASE_LOST`、`E_CONFLICT`、`E_INVALID_ARG`、`E_LIMIT`、`E_CANCELLED`、`E_NO_ASSET`、`E_GIT`（`data.stderr` 附 stderr 摘要）、`E_CONFIRM_REQUIRED`（非空目录初始化需确认）、`E_INTERNAL`（未归类异常）。
+所有工具返回 `{ ok: true, ... }` 或 `{ ok:false, error:{ code, message, data? } }`；错误码：`E_PATH_OUTSIDE`、`E_NOT_FOUND`、`E_LOCK_TIMEOUT`、`E_LEASE_LOST`、`E_CONFLICT`、`E_INVALID_ARG`、`E_LIMIT`、`E_CANCELLED`、`E_NO_ASSET`、`E_GIT`（`data.stderr` 附 stderr 摘要）、`E_CONFIRM_REQUIRED`（非空目录初始化需确认）、`E_NOT_ALLOWED`（主机不在白名单或为 loopback/私网）、`E_BAD_URL`、`E_TOO_LARGE`、`E_TIMEOUT`、`E_FETCH`（外部资源代理）、`E_INTERNAL`（未归类异常）。
 
 **路径边界**：所有 path 相对 `workspace_dir`，规范化后必须落在工作区内（拒绝 `..`、绝对路径、symlink 逃逸）；AI 文件工具（`fs_*`）禁止访问 `.sparkel/`、`.git/`（返回 `E_PATH_OUTSIDE`），`.sparkel/` 仅允许工具内经专用接口访问；用户界面只读 RPC `user_list`/`user_read` 允许 `.sparkel/`、始终拒绝 `.git/`。
 
@@ -112,6 +112,7 @@ logs/sidecar.log
 
 **宿主 RPC**（`POST /rpc/<method>`，请求/响应信封见 §2；参数与返回同 §4 同名工具，除非另注）：
 - 配置与密钥：`config.get`、`config.update`、`secrets.set {provider, api_key}` → `{provider, stored:true}`、`providers.list`（形状见 §11）。
+- 外部资源代理：`external.fetch {url}` → `{status, mime, base64, final_url}`。仅 http/https GET，无请求体；主机名须命中 `config.external_allowlist`（精确主机或 `*.example.com` 通配子域，通配不匹配根域）；每跳重定向重新校验目标 URL 与白名单，最多 5 跳；总超时 10s、响应体上限 5MB；loopback/私网地址（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`fc00::/7`、`fe80::/10` 等）无论是否写入白名单都拒绝（防 SSRF），DNS 解析结果同样校验并固定解析后的地址连接。错误码：`E_BAD_URL`、`E_NOT_ALLOWED`（白名单未命中或私网）、`E_TOO_LARGE`、`E_TIMEOUT`、`E_FETCH`（网络/DNS/重定向过多）。
 - 会话（科目 1:N 会话；元数据持久化在 appdata `chat-sessions.json`，pi-durable 会话存储按 conversation_id 独立）：`chat.run {message, subject?, conversation_id?}`（带 conversation_id 时在该会话上运行；省略时用该科目当前选中会话，并在必要时创建默认会话；subject 与 conversation_id 归属科目不一致返回 `E_INVALID_ARG`；同一会话忙返回 `E_CONFLICT`，不同会话可并行运行）、`chat.history {subject?, conversation_id?}` → `{conversation_id, subject, messages:[{message_id, role, blocks}]}`（只返回该会话 reset 之后的消息）、`chat.reset {subject?, conversation_id?}`（只重置该会话）、`run.cancel {run_id}`（按 run_id 定位会话并中止）、`chat.sessions.list {subject?}` → `{subject, active_conversation_id, sessions:[{conversation_id, title, created_at, updated_at}]}`、`chat.sessions.create {subject?}`（在科目下新建会话并设为当前）、`chat.sessions.select {conversation_id}`、`chat.sessions.rename {conversation_id, title}`、`chat.sessions.delete {conversation_id}`（删除元数据并中止该会话；会话文件仍留在 durable 存储；删空后自动补一个默认会话）。
 - 工作区：`workspace.get`、`workspace.inspect {path}`、`workspace.use {path, confirm?}`。
 - 文件/资源：`fs_read`、`fs_write`、`fs_edit`、`fs_grep`、`fs_list`、`fs_delete`、`res_lock`、`res_renew`、`res_release`、`res_status`；用户界面只读读取：`user_list {path, recursive?}` → `{entries:[{name,type,size}]}`（包含 `.sparkel/`、排除 `.git/`）、`user_read {path}` → 文本 `{kind:"text", content, version, truncated}`｜图片 `{kind:"image", mime, data_base64, size, version}`｜其他二进制 `{kind:"binary", size, version}`（不报错）。
@@ -146,10 +147,11 @@ logs/sidecar.log
 ## 6. 可编程面板
 
 - **存放与清单**：面板为单文件 HTML（内联 CSS/JS），存放在工作区内 AI 选定路径，STRUCTURE.md 说明布局；宿主递归扫描工作区全部 `*.html` 生成面板清单（排除 `.sparkel/`、`.git/`，按相对路径排序，经 RPC `panel_list` 返回，每项含 `subject` 字段：路径首段为所属科目，根级 `.html` 归根/无科目 `subject:null`，与事件/文件工具的首段归属一致）。前端按当前科目组织面板 tabs：只显示当前科目的面板，根级面板在「根（无科目）」下显示；每科目记住当前选中的面板与草稿/dirty 状态；切科目后旧科目的在途渲染、桥消息与流式更新不串入当前科目；当前科目无面板时显示欢迎提示（提示 AI 可在该科目目录创建 `*.html` 面板）。
-- **运行**：`<iframe sandbox="allow-scripts" srcdoc="...">`（无 `allow-same-origin`、无 `allow-top-navigation`），`srcdoc` 头部注入 `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'">`（已实测阻断外网）。外部资源仅经宿主白名单代理（后置；预留 bridge 消息 `proxy.fetch`，v1 不实现并返回 `proxy_disabled`）。
+- **运行**：`<iframe sandbox="allow-scripts" srcdoc="...">`（无 `allow-same-origin`、无 `allow-top-navigation`），`srcdoc` 头部注入 `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'">`（已实测阻断外网，CSP 不放宽直连）。外部资源仅经宿主代管代理：面板发桥消息 `fetch`，前端收到后调 sidecar RPC `external.fetch`，再以 `fetch.reply` 回 postMessage；白名单与限制见 §4/§11/§12。
+- **面板辅助 API**：面板模板注入 `window.sparkel.fetch(url)`（返回 `Promise<{status, mime, base64, final_url}>`，被拒时 reject 的 `Error` 带 `code`）与 `window.sparkel.fetchDataUrl(url)`（返回 `Promise<data: URL>`）。
 - **桥消息**（postMessage，统一 `{ "v":1, "ns":"ss", "type":"...", "id?":"...", "payload":{...} }`，iframe↔前端；前端再经 WS 转发给 sidecar）：
-  - iframe→宿主：`ready`、`state`（`{state:{...}}` 任意 JSON，宿主落事件）、`event`（`{kind,data}` 用户操作，落 `panel.event`）、`error`（`{message,stack?}`）、`capture.reply`（`{id,mime,png_base64?}` 或 `{error}`）。
-  - 宿主→iframe：`init`（`{panelId, theme, data:{}|null}`，仅代码初始状态，不注入上次界面状态）、`state.request`、`capture`（`{id}`）、`theme.change`（`{theme}`）。
+  - iframe→宿主：`ready`、`state`（`{state:{...}}` 任意 JSON，宿主落事件）、`event`（`{kind,data}` 用户操作，落 `panel.event`）、`error`（`{message,stack?}`）、`capture.reply`（`{id,mime,png_base64?}` 或 `{error}`）、`fetch`（`{id,payload:{url}}` 由前端转 `external.fetch`）。
+  - 宿主→iframe：`init`（`{panelId, theme, data:{}|null}`，仅代码初始状态，不注入上次界面状态）、`state.request`、`capture`（`{id}`）、`theme.change`（`{theme}`）、`fetch.reply`（`{id,payload:{ok:true,status,mime,base64,final_url}}` 或 `{id,payload:{ok:false,error:{code,message}}}`）。
 - **截图方案（选定：platform_native）**：主路线 `platform_native` 使用平台原生 WebView 截图 API：macOS WKWebView、Windows WebView2，返回 PNG base64；不改变侧栏 iframe 状态。Linux WebKitGTK 下隐藏窗口快照不可用，直接进入回落 1。
   - `panel_capture` 流程：请求 → 宿主渲染当前面板代码与界面状态（等待 ready/渲染完成）→ 平台原生截图 → 限额校验（宽 ≤1280，base64 <2MB，超限按 1280→960→720 逐级重试；单次超时上限 3s）→ 返回 `{image,width,height}`。
   - 回落 1（rasterizer）：平台原生截图不可用或失败时，宿主向 iframe 发 `capture`；iframe 内由面板模板注入（宿主在 srcdoc 前部统一注入，不依赖 AI 编写）自包含 rasterizer：遍历 DOM 计算样式盒模型 → Canvas 2D 绘制文本/背景/边框/渐变 → 克隆 canvas 内容及 data/blob 图片 → 返回 PNG base64。覆盖普通布局、文本、图片、`<canvas>`、表单；不覆盖阴影、滤镜、3D 变换、SVG、异步加载图片；仅绘制当前视口。
@@ -218,6 +220,7 @@ logs/sidecar.log
 ## 11. 配置与密钥
 
 - `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", font_size:16, prompt_max_file_chars:16000, events_max_bytes:2000000, limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`font_size` 为界面字号（px，数值 12–22，默认 16），由设置弹窗经 `config.update` 修改；缺省或越界值读取时回落默认 16，`config.update` 传入范围外值返回 `E_INVALID_ARG`。`prompt_max_file_chars` 为系统提示词单文件字符上限（整数 1000–200000，默认 16000；`config.get` 可见，`config.update` 可改，越界/非整数返回 `E_INVALID_ARG`，读取到非法持久化值时回落默认）。`events_max_bytes` 为事件日志轮转阈值（整数 1–1,000,000,000 字节，默认 2,000,000；`config.get`/`config.update` 同上校验）。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入 config（固定默认 50，§7）。`asset.upload` RPC 的 HTTP body 上限 72MB。
+- `external_allowlist`：`string[]`，默认 `[]`（空列表拒绝对外代理全部请求）；条目为主机名（如 `api.example.com`，精确匹配）或 `*.example.com`（仅匹配子域，不匹配 `example.com` 本身）；`config.update` 校验格式（去空白、转小写、去重，非法项返回 `E_INVALID_ARG`），非法/损坏值读取时回落 `[]`；设置弹窗提供列表、添加与删除。
 - 密钥：v1 默认 `secrets.json`（0600，不入手工 git，工作区外）；`api_key_env` 支持从环境变量读取优先。OS keyring 作为增强候选（细节见 §14）。
 - 主题：Catppuccin Mocha（深）/ Latte（浅）CSS 变量，`<html data-theme>` 切换，iframe `theme.change` 同步；面板模板注入 `--ctp-*` 变量。
 - `providers.list` RPC 返回 `[{ id, name, models: [{ id, name }] }]`（pi-ai 内置 provider/model 目录，过滤无模型的 provider）。
@@ -229,15 +232,15 @@ logs/sidecar.log
 - git：所有 git 操作在宿主进程内单队列串行；无仓库/命令失败返回 `E_GIT`（`data.stderr` 摘要）；git 工具受路径边界约束，仅操作工作区仓库。
 - 租约心跳 10s，TTL 60s；进程崩溃后 meta 中残留 `writing` 在下次启动清理为 `null`，`.tmp` 转 orphan。
 - 取消：run 取消信号经 Harness abort（`harness.abortTask` / `root.abort`）→ 中断工具、释放租约（未保存面板草稿保留）；已完成的原子提交不回滚。
-- 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；系统提示词单文件 `prompt_max_file_chars`（默认 16000）；事件日志按 `events_max_bytes`（默认 2,000,000 字节）轮转归档。
-- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 工具只能访问工作区（`.sparkel`/`.git` 对 AI 工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB。
+- 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；系统提示词单文件 `prompt_max_file_chars`（默认 16000）；事件日志按 `events_max_bytes`（默认 2,000,000 字节）轮转归档；外部代理单次 GET 超时 10s、响应体 5MB、重定向最多 5 跳。
+- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 工具只能访问工作区（`.sparkel`/`.git` 对 AI 工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB；外部资源代理只能访问 `external_allowlist` 中的 http/https 主机，loopback/私网地址永久拒绝（SSRF 防护），重定向逐跳校验且 DNS 解析地址同样校验。
 - 无系统级沙箱执行 AI 代码：面板只跑在 iframe 内；其他代码执行留待后置工具箱。
 
 ## 13. POC 验证项与验收点（按风险排序）
 
-POC 1–6 已跑通。
+POC 1–7 已跑通。
 
-- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
+- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/mvp1-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
 - **测试接口与自检页**：`/poc/run`、`/poc/events` 与 `POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS` 环境变量仅用于 poc1/poc3/poc4 测试（faux provider）；不存在 POC 演示 UI、`/poc/info` 与 `/poc/client-report` 路由。开发自检页 `VerifyApp`（`src/VerifyApp.tsx`、`src/verify.ts` 三项自检）仅在 `?verify=1` 或 `VITE_AUTOCLOSE=1` 时挂载。
 
 1. **pi 接入**（已通过）：三包精确锁版跑通带工具调用的对话；provider 切换（mock/faux 与至少一个真实 provider）成功；pi-durable 重启后恢复会话并跳过已完成工具；`openNodeJsonlStorage`（JSONL + fsync）与 `harness.resume()` 生效。
@@ -246,6 +249,7 @@ POC 1–6 已跑通。
 4. **子代理**（已通过）：`task` 并行 2 个子代理、嵌套 1 层；取消父级联取消；租约授予后子代理写、归还；结果回收为父工具结果；子会话仅推 `subagent.status`。
 5. **摄入**（已通过）：上传 PDF 用 pdfjs-dist legacy build 抽取分页文本（`p001` 起，状态 `ok|partial|no_text`）；上传图片作为 image tool result（含 `model_no_vision` 分支）；文本直读；引用标记显示；`asset_list` 含 `extract_status`/`page_count`；subject 缺省落根 `.sparkel`。
 6. **工作区与 git**（已通过）：首次启动选/建工作区 → `config.workspace_dir` 写入；非空目录返回 `E_CONFIRM_REQUIRED` 需确认；宿主 `git init` + 默认 `.gitignore`（`.sparkel/` 下 `events*.jsonl`、`events/`、`meta/`、`extracts/` 被忽略，`.sparkel/uploads/` 与内容文件被跟踪）；已有仓库复用；AI 调 `git_commit` 成功、`git_status`/`git_diff`（指定 `commit` 返回该提交 patch）/`git_log` 可见；无 identity 时兜底生效；路径越界/无仓库返回 `E_GIT`；appdata 位于 `~/.local/share/com.sparkelstudy.app/`。
+7. **外部资源代理**（已通过）：`external_allowlist` 默认空拒、精确/通配匹配、非法项 `E_INVALID_ARG`、配置持久化；`external.fetch` 校验非 http(s)/私网/loopback（即使写入白名单也拒）、逐跳重定向白名单与 5 跳上限、5MB 上限、10s 超时、base64/status/mime/final_url 返回、DNS 私网解析拒绝；面板模板注入 `window.sparkel.fetch`/`fetchDataUrl` 且 CSP 保持 `connect-src 'none'`。
 - **未验证风险**：Linux 隐藏 WebView 路径（WebKitGTK 隐藏窗口快照不可用，rasterizer 回落已验证）；macOS WKWebView / Windows WebView2 平台原生截图；真实 provider 的视觉与子代理（POC 以 faux provider 覆盖）；Tauri 文件选择器真实点选；`externalBin` 打包 Node sidecar。
 
 ## 14. 待定 / 需用户确认（开放问题；POC 验证项见 §13）
@@ -253,6 +257,5 @@ POC 1–6 已跑通。
 1. 默认 `provider`/模型与密钥细节（文件 vs keyring vs 纯环境变量）。
 2. 单条事件删除语义（墓碑行 vs 禁止删除）。
 3. 扫描版 PDF 是否需要 OCR（v1 后置，依赖本机工具属“缺依赖”风险）。
-4. 面板外部资源代理白名单是否进入 v1 之后第一个版本。
-5. git 远端与推送是否需要（v1 仅本地仓库、由 AI 决定提交）。
-6. 高危确认是否启用（`fs_delete`、覆盖 `AGENTS.md`/`SOUL.md`/`preferences.md` 是否要求用户确认；v1 默认不弹窗，靠事件日志可追溯）。
+4. git 远端与推送是否需要（v1 仅本地仓库、由 AI 决定提交）。
+5. 高危确认是否启用（`fs_delete`、覆盖 `AGENTS.md`/`SOUL.md`/`preferences.md` 是否要求用户确认；v1 默认不弹窗，靠事件日志可追溯）。

@@ -20,6 +20,7 @@ import { PanelHost } from './panels.mjs';
 import { resolveWorkspacePath } from './paths.mjs';
 import { ResourceStore } from './resources.mjs';
 import { assetList, assetRead, assetUpload } from './ingest.mjs';
+import { fetchExternal } from '../external.mjs';
 
 function expandFolderPath(raw) {
   if (typeof raw !== 'string' || raw.trim().length === 0) {
@@ -360,6 +361,14 @@ export class Host {
   }
   panelBridge(args) {
     return this.panels.bridge(args ?? {});
+  }
+  async externalFetch(args = {}) {
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+      fail('E_INVALID_ARG', 'params must be an object');
+    }
+    const cfg = this.config.load();
+    const allowlist = Array.isArray(cfg.external_allowlist) ? cfg.external_allowlist : [];
+    return fetchExternal(args.url, { allowlist });
   }
   panelEvents() {
     return this.panels.events();

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fail } from './errors.mjs';
 import { DEFAULT_EVENTS_MAX_BYTES } from './events.mjs';
 import { DEFAULT_PROMPT_MAX_FILE_CHARS } from './prompt.mjs';
+import { normalizeAllowlist, sanitizeAllowlist } from '../external.mjs';
 
 const PROMPT_MAX_FILE_CHARS_MIN = 1000;
 const PROMPT_MAX_FILE_CHARS_MAX = 200000;
@@ -44,6 +45,7 @@ export function defaultConfig() {
     font_size: 16,
     prompt_max_file_chars: DEFAULT_PROMPT_MAX_FILE_CHARS,
     events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
+    external_allowlist: [],
     limits: {
       max_subagents: 4,
       max_depth: 3,
@@ -115,6 +117,7 @@ export class ConfigStore {
     if (!validEventsMaxBytes(this.data.events_max_bytes)) {
       this.data.events_max_bytes = base.events_max_bytes;
     }
+    this.data.external_allowlist = sanitizeAllowlist(this.data.external_allowlist);
     return this.data;
   }
 
@@ -191,6 +194,9 @@ export class ConfigStore {
         );
       }
       next.events_max_bytes = patch.events_max_bytes;
+    }
+    if (patch.external_allowlist !== undefined) {
+      next.external_allowlist = normalizeAllowlist(patch.external_allowlist);
     }
     if (patch.limits !== undefined) {
       if (typeof patch.limits !== 'object' || patch.limits === null || Array.isArray(patch.limits)) {
