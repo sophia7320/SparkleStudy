@@ -600,6 +600,29 @@ export function createWorkspaceTools(host, { subagents = null, model = null, app
     ...createRefTools(host, getVisionSupport),
     createBashTool(host),
     makeTool(host, {
+      name: 'skill_list',
+      label: 'Skill List',
+      description:
+        'List built-in software skills (read-only): returns {skills:[{name, description}]}. Use skill_read to read a skill body.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      method: 'skillList',
+      replay: 'safe',
+    }),
+    makeTool(host, {
+      name: 'skill_read',
+      label: 'Skill Read',
+      description:
+        'Read a built-in software skill by name (read-only). Returns {name, description, content}; content is the full SKILL.md text including frontmatter. Progressive disclosure: the system prompt only lists names and descriptions. Errors: E_INVALID_ARG for names not matching [a-z0-9][a-z0-9-]*, E_SKILL_NOT_FOUND for unknown skills.',
+      parameters: {
+        type: 'object',
+        properties: { name: { type: 'string' } },
+        required: ['name'],
+        additionalProperties: false,
+      },
+      method: 'skillRead',
+      replay: 'safe',
+    }),
+    makeTool(host, {
       name: 'git_status',
       label: 'Git Status',
       description: 'Show staged, modified and untracked files in the workspace repository.',

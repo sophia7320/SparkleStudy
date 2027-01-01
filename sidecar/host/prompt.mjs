@@ -2,8 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSubject } from './events.mjs';
 import { knowledgeFilePath, knowledgeRelPath } from './knowledge.mjs';
+import { listSkills } from './skills.mjs';
 
 export const DEFAULT_PROMPT_MAX_FILE_CHARS = 16000;
+const SKILL_DESCRIPTION_MAX_CHARS = 120;
+
+function truncate(text, max) {
+  return text.length <= max ? text : `${text.slice(0, max)}…`;
+}
 
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
 const HIDDEN_DIRS = new Set(['.git', '.sparkel']);
@@ -58,6 +64,7 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 事件日志：event_append / event_query，读写对应科目或根目录的 .sparkel/events.jsonl。',
     '- 根文件 AGENTS.md、SOUL.md、preferences.md 由你维护，用户也可以直接编辑。',
     '- bash：用 /bin/bash -c 执行命令，cwd 默认工作区根且必须位于工作区内，stdin 已关闭；非沙箱，以当前用户身份运行，可访问该用户可访问的一切路径；返回 exit_code、stdout、stderr、timed_out、duration_ms、truncated 等字段。',
+    '- 内置技能：skill_list / skill_read 只读列出与读取随软件打包的内置技能正文；默认提示词只给名称与简介，需要时用 skill_read {name} 读取。',
     '- 其余工具（资源锁、面板、子代理、素材、git）按其说明使用。',
     '',
     '知识点记录：',
@@ -69,6 +76,13 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
   const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);
   const subjectDirs = listSubjectDirs(root);
   const knowledgeRel = knowledgeRelPath(subject);
+  const skills = listSkills();
+  const skillSummary =
+    skills.length > 0
+      ? skills
+          .map((skill) => `${skill.name} — ${truncate(skill.description, SKILL_DESCRIPTION_MAX_CHARS)}`)
+          .join('；')
+      : '暂无';
   let knowledgeExists = false;
   try {
     knowledgeExists = fs.statSync(knowledgeFilePath(root, subject)).isFile();
@@ -78,6 +92,7 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
   lines.push(
     '',
     '本机工具（事实）：bash、uv、python3 可用。复杂文件解析、读取与理解（如 PDF、表格、编码、大文件）推荐用 `uv run python ...`；需要临时依赖时可用 `uv run --with <pkg> python ...`。',
+    `内置技能（用 skill_read {name} 读取完整正文；skill_list 可列出）：${skillSummary}`,
     '',
     '工作区现状（宿主检测）：',
     `- 根文件：${missingRoot.length > 0 ? `缺少 ${missingRoot.join('、')}` : `${ROOT_FILES.join('、')} 均已存在`}`,

@@ -22,6 +22,7 @@ import { resolveWorkspacePath } from './paths.mjs';
 import { RefStore } from './refs.mjs';
 import { ResourceStore } from './resources.mjs';
 import { listKnowledge } from './knowledge.mjs';
+import { listSkills, readSkill } from './skills.mjs';
 import { assetList, assetRead, assetUpload } from './ingest.mjs';
 import { fetchExternal } from '../external.mjs';
 
@@ -394,6 +395,14 @@ export class Host {
   knowledgeList(args) {
     const { root } = this.requireRoot();
     return listKnowledge(root, args ?? {});
+  }
+
+  // ---------- built-in skill tools (read-only) ----------
+  skillList() {
+    return { skills: listSkills() };
+  }
+  skillRead(args = {}) {
+    return readSkill(args.name);
   }
 
   // ---------- asset tools ----------
