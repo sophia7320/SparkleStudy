@@ -520,30 +520,19 @@ async function clickButtonByText(page, selector, text) {
   if (!ok) throw new Error(`button not found: ${selector} contains ${text}`);
 }
 async function waitBridgeInitialized(page, label) {
-  const reloadButton = `Array.from(document.querySelectorAll('.panel-actions button')).find((el) => el.textContent.includes('重载'))`;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const state = await waitFor(async () => {
-      try {
-        const disabled = await page.eval(
-          `document.querySelector('.panel-error')?.textContent.includes('桥接已停用') === true`,
-        );
-        if (disabled) return 'disabled';
-        if (await page.iframeEval('Boolean(window.ss && window.ss.lastInit)')) return 'ready';
-        return null;
-      } catch {
-        return null;
-      }
-    }, 8000, `${label} bridge ready`);
-    if (state === 'ready') return;
-    // Chrome can deliver the panel's load-time ready before the host's iframe onLoad, which the host
-    // treats as a navigation; reload to get a clean handshake instead of failing the capture checks.
-    await clickSelector(page, reloadButton);
-    await page
-      .waitFor(`document.querySelector('.panel-error') === null`, `${label} reload clears bridge error`, 5000)
-      .catch(() => undefined);
-    await sleep(50);
-  }
-  throw new Error(`${label} bridge ready: panel load handshake failed after reloads`);
+  const state = await waitFor(async () => {
+    try {
+      const disabled = await page.eval(
+        `document.querySelector('.panel-error')?.textContent.includes('桥接已停用') === true`,
+      );
+      if (disabled) return 'disabled';
+      if (await page.iframeEval('Boolean(window.ss && window.ss.lastInit)')) return 'ready';
+      return null;
+    } catch {
+      return null;
+    }
+  }, 8000, `${label} bridge ready`);
+  if (state === 'disabled') throw new Error(`${label} bridge disabled on load (navigation falsely detected)`);
 }
 
 const waitChatIdle = (page) =>
@@ -734,6 +723,23 @@ window.ss.post('fetch', { url: 'http://127.0.0.1:9/pre-ready' }, 'pre-ready-fetc
 window.__sendReady = function () { window.__origReady.call(window.ss); };
 </script></body></html>`;
 
+const EARLY_READY_PANEL = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;padding:16px;background:#ffffff;color:#111111;font-family:sans-serif;}
+</style></head>
+<body><div id="early">EARLY_READY_PANEL</div>
+<script>
+window.__earlyReplies = [];
+window.addEventListener('message', function (ev) {
+  var d = ev.data || {};
+  if (d.type === 'fetch.reply') window.__earlyReplies.push(d);
+});
+window.ss.ready();
+window.ss.state({ early_ready_state: 1 });
+window.ss.event('early_ready_event', { data: {} });
+window.ss.post('fetch', { url: 'http://127.0.0.1:9/early-ready' }, 'early-ready-fetch');
+</script></body></html>`;
+
 const N2_TARGET_PANEL = `<!doctype html>
 <html><head><meta charset="utf-8"><style>
 body{margin:0;padding:16px;background:#ffffff;color:#111111;font-family:sans-serif;}
@@ -784,6 +790,7 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'math', 'simple.html'), SIMPLE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'probe.html'), PROBE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'zbridge.html'), BRIDGE_PANEL, 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'early.html'), EARLY_READY_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'n2target.html'), N2_TARGET_PANEL, 'utf8');
 
   let sidecar = null;
@@ -1534,6 +1541,41 @@ async function main() {
       capReloaded.image_unavailable === true &&
         capReloaded.attempts?.some((a) => a.error === 'panel_reloaded'),
       JSON.stringify(capReloaded),
+    );
+
+    // ---------- 9b) ready on the bound port before host iframe load keeps the bridge usable ----------
+    await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/early.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('EARLY_READY_PANEL') === true`,
+      'early ready panel srcdoc',
+    );
+    await page.eval(`(() => { window.__earlyFrame = document.querySelector('.panel-frame'); return true; })()`);
+    await waitBridgeInitialized(page, 'early-ready');
+    await waitFor(async () => {
+      const [log, urls, replies] = await Promise.all([
+        rpc.ok('panel_events'),
+        page.eval(`window.__externalFetchUrls.slice()`),
+        page.iframeEval(`window.__earlyReplies`),
+      ]);
+      return (
+        log.events.some((e) => e.type === 'state' && e.payload?.state?.early_ready_state === 1) &&
+        log.events.some((e) => e.type === 'event' && e.payload?.kind === 'early_ready_event') &&
+        urls.some((u) => String(u).includes('early-ready')) &&
+        replies.some((r) => r.id === 'early-ready-fetch' && typeof r.payload?.ok === 'boolean')
+      );
+    }, 5000, 'early ready first-screen messages');
+    const earlyState = await page.eval(`(() => ({
+      error: document.querySelector('.panel-error')?.textContent ?? null,
+      sameFrame: document.querySelector('.panel-frame') === window.__earlyFrame,
+    }))()`);
+    check(
+      'bridge-early-ready-before-load-usable',
+      earlyState.error === null && earlyState.sameFrame === true,
+      JSON.stringify(earlyState),
     );
 
     // ---------- 10) R-01: pre-load forged ready then navigate external is rejected ----------

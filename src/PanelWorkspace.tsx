@@ -78,7 +78,6 @@ export function PanelWorkspace({
   const bridgeGenRef = useRef(0);
   const navigatedRef = useRef(false);
   const loadedOnceRef = useRef(false);
-  const preLoadReadyRef = useRef(false);
   const pendingBridgeRef = useRef<BridgeMessage[]>([]);
   const activeRef = useRef<PanelRenderResult | null>(null);
   const pendingRasterRef = useRef<Set<string>>(new Set());
@@ -134,7 +133,6 @@ export function PanelWorkspace({
       bridgeReadyRef.current = false;
       navigatedRef.current = false;
       loadedOnceRef.current = false;
-      preLoadReadyRef.current = false;
       pendingBridgeRef.current = [];
       initSentRef.current = false;
     },
@@ -175,29 +173,6 @@ export function PanelWorkspace({
       return false;
     }
   }, []);
-
-  const armLoaded = useCallback(() => {
-    if (
-      navigatedRef.current ||
-      loadedOnceRef.current ||
-      !loadSeenRef.current ||
-      !bridgeBootRef.current ||
-      preLoadReadyRef.current
-    ) {
-      return;
-    }
-    loadedOnceRef.current = true;
-    if (!initSentRef.current) {
-      initSentRef.current = true;
-      sendToPanel({
-        v: 1,
-        ns: 'ss',
-        type: 'init',
-        payload: { panelId: activePathRef.current, theme: themeRef.current, data: null },
-      });
-    }
-    sendToPanel({ v: 1, ns: 'ss', type: 'theme.change', payload: { theme: themeRef.current } });
-  }, [sendToPanel]);
 
   const refreshList = useCallback(async () => {
     const b = baseRef.current;
@@ -376,128 +351,151 @@ export function PanelWorkspace({
     [logBridge, postCaptureReply, sendToPanel],
   );
 
-  const handleBridgeMessage = useCallback(
-    (data: BridgeMessage) => {
-      const process = (msg: BridgeMessage) => {
-        if (msg.v !== 1 || msg.ns !== 'ss' || typeof msg.type !== 'string') return;
-        const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
-        const b = baseRef.current;
-        const path = activePathRef.current;
-        const type = msg.type;
+  const processBridgeMessage = useCallback(
+    (msg: BridgeMessage) => {
+      if (msg.v !== 1 || msg.ns !== 'ss' || typeof msg.type !== 'string') return;
+      const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
+      const b = baseRef.current;
+      const path = activePathRef.current;
+      const type = msg.type;
 
-        if (type === 'ready') {
-          if (bridgeReadyRef.current || navigatedRef.current) return;
-          // R-01: only accept ready after the iframe's first load event, so a document that
-          // calls ready() during parse and then navigates cannot arm the bridge.
-          if (!loadedOnceRef.current) {
-            preLoadReadyRef.current = true;
+      if (type === 'fetch') {
+        const id = typeof msg.id === 'string' ? msg.id : '';
+        if (!id) return;
+        const url = typeof payload.url === 'string' ? payload.url : '';
+        const gen = bridgeGenRef.current;
+        const reply = (body: Record<string, unknown>) => {
+          if (
+            bridgeGenRef.current !== gen ||
+            navigatedRef.current ||
+            !loadedOnceRef.current ||
+            !bridgeReadyRef.current ||
+            activePathRef.current !== path
+          ) {
             return;
           }
-          bridgeReadyRef.current = true;
-          logBridge('ready');
-          if (!initSentRef.current) {
-            initSentRef.current = true;
-            sendToPanel({
-              v: 1,
-              ns: 'ss',
-              type: 'init',
-              payload: { panelId: path, theme: themeRef.current, data: null },
-            });
-          }
-          const queued = pendingBridgeRef.current;
-          pendingBridgeRef.current = [];
-          for (const item of queued) process(item);
+          sendToPanel({ v: 1, ns: 'ss', type: 'fetch.reply', id, payload: { id, ...body } }, true);
+        };
+        if (!b || !path) {
+          reply({ ok: false, error: { code: 'E_FETCH', message: 'sidecar not ready' } });
           return;
         }
-
-        if (!bridgeReadyRef.current) {
-          if (pendingBridgeRef.current.length < 64) pendingBridgeRef.current.push(msg);
-          return;
-        }
-
-        if (type === 'fetch') {
-          const id = typeof msg.id === 'string' ? msg.id : '';
-          if (!id) return;
-          const url = typeof payload.url === 'string' ? payload.url : '';
-          const gen = bridgeGenRef.current;
-          const reply = (body: Record<string, unknown>) => {
-            if (
-              bridgeGenRef.current !== gen ||
-              navigatedRef.current ||
-              !loadedOnceRef.current ||
-              !bridgeReadyRef.current ||
-              activePathRef.current !== path
-            ) {
-              return;
-            }
-            sendToPanel({ v: 1, ns: 'ss', type: 'fetch.reply', id, payload: { id, ...body } }, true);
-          };
-          if (!b || !path) {
-            reply({ ok: false, error: { code: 'E_FETCH', message: 'sidecar not ready' } });
-            return;
-          }
-          logBridge(`fetch ${url}`);
-          void rpc<{ status: number; mime: string; base64: string; final_url: string }>(b, 'external.fetch', {
-            url,
+        logBridge(`fetch ${url}`);
+        void rpc<{ status: number; mime: string; base64: string; final_url: string }>(b, 'external.fetch', {
+          url,
+        })
+          .then((res) => {
+            logBridge(`fetch ok ${res.status} ${url}`);
+            reply({ ok: true, ...res });
           })
-            .then((res) => {
-              logBridge(`fetch ok ${res.status} ${url}`);
-              reply({ ok: true, ...res });
-            })
-            .catch((e) => {
-              const code = e instanceof SidecarRpcError ? e.code : 'E_FETCH';
-              const message = e instanceof Error ? e.message : String(e);
-              logBridge(`fetch failed ${code} ${url}`);
-              reply({ ok: false, error: { code, message } });
-            });
-          return;
-        }
+          .catch((e) => {
+            const code = e instanceof SidecarRpcError ? e.code : 'E_FETCH';
+            const message = e instanceof Error ? e.message : String(e);
+            logBridge(`fetch failed ${code} ${url}`);
+            reply({ ok: false, error: { code, message } });
+          });
+        return;
+      }
 
-        if (type === 'capture.reply') {
-          const id = typeof msg.id === 'string' ? msg.id : typeof payload.id === 'string' ? payload.id : '';
-          if (!id || !pendingRasterRef.current.has(id)) return;
-          pendingRasterRef.current.delete(id);
-          if (typeof payload.png_base64 === 'string') {
-            logBridge(`capture.rasterizer ok ${String(payload.width)}x${String(payload.height)}`);
-            void postCaptureReply({
-              request_id: id,
-              ok: true,
-              image_base64: payload.png_base64,
-              width: payload.width,
-              height: payload.height,
-              mode: 'rasterizer',
-            });
-          } else {
-            logBridge(`capture.rasterizer failed: ${String(payload.error ?? 'unknown')}`);
-            void postCaptureReply({
-              request_id: id,
-              ok: false,
-              error: String(payload.error ?? 'rasterizer_error'),
-            });
-          }
-          return;
+      if (type === 'capture.reply') {
+        const id = typeof msg.id === 'string' ? msg.id : typeof payload.id === 'string' ? payload.id : '';
+        if (!id || !pendingRasterRef.current.has(id)) return;
+        pendingRasterRef.current.delete(id);
+        if (typeof payload.png_base64 === 'string') {
+          logBridge(`capture.rasterizer ok ${String(payload.width)}x${String(payload.height)}`);
+          void postCaptureReply({
+            request_id: id,
+            ok: true,
+            image_base64: payload.png_base64,
+            width: payload.width,
+            height: payload.height,
+            mode: 'rasterizer',
+          });
+        } else {
+          logBridge(`capture.rasterizer failed: ${String(payload.error ?? 'unknown')}`);
+          void postCaptureReply({
+            request_id: id,
+            ok: false,
+            error: String(payload.error ?? 'rasterizer_error'),
+          });
         }
+        return;
+      }
 
-        if (type === 'state' || type === 'event' || type === 'error') {
-          if (type === 'event') logBridge(`event ${String(payload.kind ?? '')}`);
-          else if (type === 'state') logBridge('state');
-          else {
-            logBridge(`error ${String(payload.message ?? '')}`);
-            setError(`panel error: ${String(payload.message ?? '')}`);
-          }
-          if (!b || !path) return;
-          void rpc(b, 'panel_bridge', {
-            panel_path: path,
-            type,
-            ...(typeof msg.id === 'string' ? { id: msg.id } : {}),
-            payload,
-          }).catch((e) => setError(errorText(e)));
+      if (type === 'state' || type === 'event' || type === 'error') {
+        if (type === 'event') logBridge(`event ${String(payload.kind ?? '')}`);
+        else if (type === 'state') logBridge('state');
+        else {
+          logBridge(`error ${String(payload.message ?? '')}`);
+          setError(`panel error: ${String(payload.message ?? '')}`);
         }
-      };
-      process(data);
+        if (!b || !path) return;
+        void rpc(b, 'panel_bridge', {
+          panel_path: path,
+          type,
+          ...(typeof msg.id === 'string' ? { id: msg.id } : {}),
+          payload,
+        }).catch((e) => setError(errorText(e)));
+      }
     },
     [logBridge, postCaptureReply, sendToPanel],
   );
+
+  const flushPendingBridge = useCallback(() => {
+    if (navigatedRef.current || !bridgeReadyRef.current || !loadedOnceRef.current) return;
+    const queued = pendingBridgeRef.current;
+    pendingBridgeRef.current = [];
+    for (const item of queued) processBridgeMessage(item);
+  }, [processBridgeMessage]);
+
+  const handleBridgeMessage = useCallback(
+    (data: BridgeMessage) => {
+      if (data.v !== 1 || data.ns !== 'ss' || typeof data.type !== 'string') return;
+      if (data.type === 'ready') {
+        if (bridgeReadyRef.current || navigatedRef.current) return;
+        // The port is bound only by this document's one-time boot, so ready on it proves the
+        // original document even when it races ahead of the host iframe's first load.
+        bridgeReadyRef.current = true;
+        logBridge('ready');
+        if (!loadedOnceRef.current) return;
+        if (!initSentRef.current) {
+          initSentRef.current = true;
+          sendToPanel({
+            v: 1,
+            ns: 'ss',
+            type: 'init',
+            payload: { panelId: activePathRef.current, theme: themeRef.current, data: null },
+          });
+        }
+        flushPendingBridge();
+        return;
+      }
+      if (!bridgeReadyRef.current || !loadedOnceRef.current) {
+        if (pendingBridgeRef.current.length < 64) pendingBridgeRef.current.push(data);
+        return;
+      }
+      processBridgeMessage(data);
+    },
+    [logBridge, sendToPanel, flushPendingBridge, processBridgeMessage],
+  );
+
+  const armLoaded = useCallback(() => {
+    if (navigatedRef.current || loadedOnceRef.current || !loadSeenRef.current || !bridgeBootRef.current) {
+      return;
+    }
+    loadedOnceRef.current = true;
+    if (!initSentRef.current) {
+      initSentRef.current = true;
+      sendToPanel({
+        v: 1,
+        ns: 'ss',
+        type: 'init',
+        payload: { panelId: activePathRef.current, theme: themeRef.current, data: null },
+      });
+    }
+    sendToPanel({ v: 1, ns: 'ss', type: 'theme.change', payload: { theme: themeRef.current } });
+    flushPendingBridge();
+  }, [sendToPanel, flushPendingBridge]);
 
   // Bridge: window messages only carry the one-time boot (which transfers the private port) and a
   // navigating notice; all privileged bridge traffic must arrive on the port bound at boot.
@@ -588,8 +586,9 @@ export function PanelWorkspace({
 
   const iframeLoaded = () => {
     if (navigatedRef.current) return;
-    // Any second load, or a load after a pre-load ready/forged state, means the original document was replaced.
-    if (loadSeenRef.current || loadedOnceRef.current || preLoadReadyRef.current) {
+    // Only a second or later load means the original document was replaced; the first load pairs
+    // with a ready that may have arrived on the bound port before this event.
+    if (loadSeenRef.current) {
       markNavigated();
       return;
     }
