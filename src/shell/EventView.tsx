@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { rpc, SidecarRpcError } from '../sidecar-rpc';
 
 interface EventEntry {
@@ -35,51 +35,95 @@ function payloadSummary(payload: unknown): string {
   return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
+const PAGE_SIZE = 100;
+
 export function EventView({ base, workspaceDir, subject, onBack, onError }: Props) {
   const [events, setEvents] = useState<EventEntry[]>([]);
   const [kinds, setKinds] = useState<string[]>([]);
   const [kind, setKind] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const seqRef = useRef(0);
+  const moreInFlightRef = useRef(false);
 
   useEffect(() => {
     setKind('');
     setKinds([]);
   }, [subject, workspaceDir]);
 
+  useEffect(() => () => {
+    seqRef.current += 1;
+  }, []);
+
   useEffect(() => {
+    const seq = ++seqRef.current;
+    moreInFlightRef.current = false;
+    setLoadingMore(false);
+    setMoreError(null);
+    setHasMore(false);
+    setEvents([]);
     if (!base || !workspaceDir) {
-      setEvents([]);
       setLoading(false);
       return;
     }
     let alive = true;
     setLoading(true);
     setError(null);
-    const params: Record<string, unknown> = { limit: 100 };
+    const params: Record<string, unknown> = { limit: PAGE_SIZE };
     if (subject) params.subject = subject;
     if (kind) params.kind = kind;
     void rpc<{ events: EventEntry[] }>(base, 'events.query', params)
       .then((res) => {
-        if (!alive) return;
+        if (!alive || seq !== seqRef.current) return;
         const list = res.events ?? [];
         setEvents(list);
+        setHasMore(list.length === PAGE_SIZE);
         if (!kind) setKinds([...new Set(list.map((e) => e.kind))].sort());
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || seq !== seqRef.current) return;
         const message = errorText(e);
         setError(message);
         onError(message);
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && seq === seqRef.current) setLoading(false);
       });
     return () => {
       alive = false;
     };
   }, [base, workspaceDir, subject, kind, refreshKey, onError]);
+
+  const loadMore = () => {
+    if (!base || !workspaceDir || loading || loadingMore || !hasMore || moreInFlightRef.current) return;
+    const seq = seqRef.current;
+    moreInFlightRef.current = true;
+    setLoadingMore(true);
+    setMoreError(null);
+    const params: Record<string, unknown> = { limit: PAGE_SIZE, offset: events.length };
+    if (subject) params.subject = subject;
+    if (kind) params.kind = kind;
+    void rpc<{ events: EventEntry[] }>(base, 'events.query', params)
+      .then((res) => {
+        if (seq !== seqRef.current) return;
+        const list = res.events ?? [];
+        setEvents((prev) => [...prev, ...list]);
+        setHasMore(list.length === PAGE_SIZE);
+      })
+      .catch((e) => {
+        if (seq !== seqRef.current) return;
+        setMoreError(errorText(e));
+      })
+      .finally(() => {
+        if (seq !== seqRef.current) return;
+        moreInFlightRef.current = false;
+        setLoadingMore(false);
+      });
+  };
 
   return (
     <section className="file-view event-view">
@@ -123,21 +167,43 @@ export function EventView({ base, workspaceDir, subject, onBack, onError }: Prop
       ) : events.length === 0 ? (
         <div className="panel-placeholder">暂无事件</div>
       ) : (
-        <ul className="event-list">
-          {events.map((e) => (
-            <li key={e.id} className="event-row">
-              <div className="event-meta">
-                <span className="event-ts">{e.ts}</span>
-                <span className="event-kind">{e.kind}</span>
-                <span className="event-actor">{e.actor}</span>
-                <span className="event-source">{e.source}</span>
-              </div>
-              <div className="event-payload" title={payloadSummary(e.payload)}>
-                {payloadSummary(e.payload)}
-              </div>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="event-list">
+            {events.map((e) => (
+              <li key={e.id} className="event-row">
+                <div className="event-meta">
+                  <span className="event-ts">{e.ts}</span>
+                  <span className="event-kind">{e.kind}</span>
+                  <span className="event-actor">{e.actor}</span>
+                  <span className="event-source">{e.source}</span>
+                </div>
+                <div className="event-payload" title={payloadSummary(e.payload)}>
+                  {payloadSummary(e.payload)}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {(hasMore || loadingMore || moreError) && (
+            <div className="event-more">
+              <button
+                type="button"
+                className="ws-secondary shell-small-btn"
+                onClick={loadMore}
+                disabled={loadingMore}
+              >
+                {loadingMore ? '加载中…' : '加载更多'}
+              </button>
+              {moreError && (
+                <span className="event-more-error" role="alert">
+                  {moreError}
+                </span>
+              )}
+            </div>
+          )}
+          {!hasMore && !loadingMore && !moreError && events.length >= PAGE_SIZE && (
+            <div className="event-more-hint">没有更多了</div>
+          )}
+        </>
       )}
     </section>
   );
