@@ -240,6 +240,7 @@ export function Shell() {
             aria-labelledby="page-tab-panel"
             className="shell-page shell-page-panel"
             hidden={page !== 'panel'}
+            inert={page !== 'panel'}
           >
             {eventsOpen ? (
               <EventView
