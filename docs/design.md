@@ -174,7 +174,7 @@ logs/sidecar.log
 ## 8. pi 集成与系统提示词组装
 
 - **依赖**：`@earendil-works/pi-ai`（模型/流式/provider 抽象）、`@earendil-works/pi-agent-core`（已安装，未直接实例化以避免双 loop）、`@earendil-works/pi-durable`（Harness 的 `GenerationTask`/`ToolTask` 驱动 agent loop，会话/事件持久化）。**不使用** `pi-coding-agent` 作内核主体。`package.json` 对三者用精确版本（`--save-exact`，无 `^`）。
-- **适配层** `sidecar/pi-adapter/`：唯一 import pi 包的地方；负责 provider 解析与注册（pi-ai provider 注册表，含 faux 测试 provider）、Harness 会话打开/恢复与事件归一化、工作区工具与子代理任务定义（`defineExtension`/`defineTool`/`defineTask`）。pi-durable 升级只需改这一层（其标记 Experimental 且周更 breaking）。
+- **适配层** `sidecar/pi-adapter/`：唯一 import pi 包的地方；负责 provider 解析与注册（pi-ai provider 注册表，含 faux 测试 provider）、Harness 会话打开/恢复与事件归一化、工作区工具与子代理任务定义（`defineExtension`/`defineTool`/`defineTask`）。pi-durable 升级只需改这一层（其标记 Experimental 且周更 breaking）。版本锁版位置、API 使用面、已知限制与升级/回滚检查单见 [pi-upgrade.md](pi-upgrade.md)。
 - **provider 可换**：所有模型调用经 pi-ai；宿主配置 `{provider, model, baseUrl?, apiKeyRef}` 映射到 pi-ai 对应 provider，不硬编码任何厂商。切换 UI 在顶栏（读写 `config.json`）。
 - **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（如 `fs_delete`、覆盖 `AGENTS.md/SOUL.md/preferences.md`）是否启用见 §14（v1 默认不弹窗，靠事件日志可追溯）。
 - **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
@@ -256,3 +256,5 @@ POC 1–6 已跑通。
 4. 面板外部资源代理白名单是否进入 v1 之后第一个版本。
 5. git 远端与推送是否需要（v1 仅本地仓库、由 AI 决定提交）。
 6. 高危确认是否启用（`fs_delete`、覆盖 `AGENTS.md`/`SOUL.md`/`preferences.md` 是否要求用户确认；v1 默认不弹窗，靠事件日志可追溯）。
+
+pi 依赖升级的检查单、API 使用面与回滚方式见 [pi-upgrade.md](pi-upgrade.md)。
