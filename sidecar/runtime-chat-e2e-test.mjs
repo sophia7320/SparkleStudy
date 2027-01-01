@@ -365,7 +365,12 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'alpha.md'), 'ALPHA_CONTENT\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'beta.md'), 'BETA_CONTENT\n', 'utf8');
-  fs.writeFileSync(path.join(ws, 'md-tool.md'), '**TOOL_BOLD** and `TOOL_CODE`\n', 'utf8');
+  fs.writeFileSync(
+    path.join(ws, 'md-tool.md'),
+    `**TOOL_BOLD** and \`TOOL_CODE\`\n${'x'.repeat(400)}\n`,
+    'utf8',
+  );
+  fs.writeFileSync(path.join(ws, 'json-tool.md'), '**JSON_BOLD** and `JSON_CODE`\n', 'utf8');
   fs.writeFileSync(
     path.join(ws, 'KNOWLEDGE.jsonl'),
     `${JSON.stringify({ id: 'k1', statement: '导数定义' })}\n${JSON.stringify({ id: 'k2', statement: '积分定义' })}\n`,
@@ -1124,7 +1129,7 @@ async function main() {
       JSON.stringify(bgState),
     );
 
-    // Tool block markdown rendering
+    // Tool block markdown fallback rendering (truncated result is not valid JSON)
     await sendChat(page, 'TOOL_MD_CHECK');
     await page.waitFor(
       `Boolean(document.querySelector('.chat-tool .chat-tool-body .chat-md strong'))`,
@@ -1135,17 +1140,164 @@ async function main() {
     const toolMd = await page.eval(`(() => {
       const tool = Array.from(document.querySelectorAll('.chat-tool')).filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'fs_read').pop();
       const body = tool?.querySelector('.chat-tool-body');
+      const resultLine = Array.from(body?.querySelectorAll('.chat-tool-line') ?? []).find((line) => line.querySelector('.chat-tool-label')?.textContent?.includes('结果：'));
       return {
         found: Boolean(tool),
         strong: body?.querySelector('.chat-md strong')?.textContent ?? '',
         code: body?.querySelector('.chat-md code')?.textContent ?? '',
         label: body?.querySelector('.chat-tool-line')?.textContent?.includes('参数：') ?? false,
+        structured: Boolean(resultLine?.querySelector('.chat-json-view')),
       };
     })()`);
     check(
       'tool-block-markdown-rendered',
-      toolMd.found && toolMd.strong === 'TOOL_BOLD' && toolMd.code === 'TOOL_CODE' && toolMd.label,
+      toolMd.found && toolMd.strong === 'TOOL_BOLD' && toolMd.code === 'TOOL_CODE' && toolMd.label && toolMd.structured === false,
       JSON.stringify(toolMd),
+    );
+
+    // Tool block structured JSON rendering and collapsible tree
+    await sendChat(page, 'TOOL_JSON_CHECK');
+    await page.waitFor(
+      `Boolean(Array.from(document.querySelectorAll('.chat-tool')).find((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list' && el.querySelector('.chat-json-view')))`,
+      'structured JSON tool result rendered',
+      12000,
+    );
+    await waitIdle(page);
+    const toolJson = await page.eval(`(() => {
+      const tools = Array.from(document.querySelectorAll('.chat-tool'));
+      const resultLineOf = (name) => {
+        const tool = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === name).pop();
+        return Array.from(tool?.querySelectorAll('.chat-tool-line') ?? []).find((line) => line.querySelector('.chat-tool-label')?.textContent?.includes('结果：'));
+      };
+      const readResult = resultLineOf('fs_read');
+      const skillResult = resultLineOf('skill_list');
+      const readView = readResult?.querySelector('.chat-json-view');
+      const skillView = skillResult?.querySelector('.chat-json-view');
+      const readText = readView?.textContent ?? '';
+      return {
+        readView: Boolean(readView),
+        readMarkdown: Boolean(readResult?.querySelector('.chat-md')),
+        keys: Array.from(readView?.querySelectorAll('.chat-json-key') ?? []).map((el) => el.textContent),
+        contentPlain: readText.includes('**JSON_BOLD**') && readText.includes(String.fromCharCode(96) + 'JSON_CODE' + String.fromCharCode(96)),
+        contentParsed: Boolean(readView?.querySelector('strong, code, pre')),
+        rawJsonHidden: !readText.includes('{"ok"'),
+        nullStyled: Boolean(readView?.querySelector('.chat-json-null')),
+        numberStyled: Boolean(readView?.querySelector('.chat-json-number')),
+        boolStyled: Boolean(readView?.querySelector('.chat-json-boolean')),
+        skillView: Boolean(skillView),
+        skillMarkdown: Boolean(skillResult?.querySelector('.chat-md')),
+        skillTools: Array.from(skillView?.querySelectorAll('.chat-json-tools button') ?? []).map((b) => b.textContent),
+        skillToggleText: skillView?.querySelector('.chat-json-toggle')?.textContent ?? '',
+        skillExpanded: skillView?.querySelector('.chat-json-toggle')?.getAttribute('aria-expanded') ?? '',
+        skillChildren: Boolean(skillView?.querySelector('.chat-json-children')),
+      };
+    })()`);
+    check(
+      'tool-block-json-structured',
+      toolJson.readView &&
+        toolJson.readMarkdown === false &&
+        ['ok', 'content', 'version', 'writing', 'truncated'].every((key) => toolJson.keys.includes(key)) &&
+        toolJson.contentPlain &&
+        toolJson.contentParsed === false &&
+        toolJson.rawJsonHidden &&
+        toolJson.nullStyled &&
+        toolJson.numberStyled &&
+        toolJson.boolStyled,
+      JSON.stringify(toolJson),
+    );
+    check(
+      'tool-block-json-tree-collapsed',
+      toolJson.skillView &&
+        toolJson.skillMarkdown === false &&
+        toolJson.skillToggleText.includes('[…] 1 项') &&
+        toolJson.skillExpanded === 'false' &&
+        toolJson.skillChildren === false &&
+        toolJson.skillTools.includes('展开全部') &&
+        toolJson.skillTools.includes('收起全部'),
+      JSON.stringify(toolJson),
+    );
+
+    await page.eval(`(() => {
+      const tools = Array.from(document.querySelectorAll('.chat-tool'));
+      const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+      const btn = skill?.querySelector('.chat-json-view .chat-json-toggle');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`);
+    await page.waitFor(
+      `(() => {
+        const tools = Array.from(document.querySelectorAll('.chat-tool'));
+        const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+        const toggles = Array.from(skill?.querySelectorAll('.chat-json-view .chat-json-toggle') ?? []);
+        return toggles.length === 2 && toggles[0]?.getAttribute('aria-expanded') === 'true' && toggles[1]?.getAttribute('aria-expanded') === 'false' && toggles[1]?.textContent?.includes('{…} 2 项');
+      })()`,
+      'nested JSON array expanded',
+    );
+    await page.eval(`(() => {
+      const tools = Array.from(document.querySelectorAll('.chat-tool'));
+      const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+      const toggles = skill?.querySelectorAll('.chat-json-view .chat-json-toggle') ?? [];
+      if (!toggles[1]) return false;
+      toggles[1].click();
+      return true;
+    })()`);
+    await page.waitFor(
+      `(() => {
+        const tools = Array.from(document.querySelectorAll('.chat-tool'));
+        const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+        const view = skill?.querySelector('.chat-json-view');
+        const toggles = Array.from(view?.querySelectorAll('.chat-json-toggle') ?? []);
+        return toggles.length === 2 && toggles[1]?.getAttribute('aria-expanded') === 'true' && (view?.textContent ?? '').includes('sparkelstudy');
+      })()`,
+      'nested JSON object expanded',
+    );
+    await page.eval(`(() => {
+      const tools = Array.from(document.querySelectorAll('.chat-tool'));
+      const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+      const btn = Array.from(skill?.querySelectorAll('.chat-json-tools button') ?? []).find((b) => b.textContent === '收起全部');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`);
+    await page.waitFor(
+      `(() => {
+        const tools = Array.from(document.querySelectorAll('.chat-tool'));
+        const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+        const view = skill?.querySelector('.chat-json-view');
+        const toggles = Array.from(view?.querySelectorAll('.chat-json-toggle') ?? []);
+        return toggles.length === 1 && toggles[0]?.getAttribute('aria-expanded') === 'false' && !view?.querySelector('.chat-json-children');
+      })()`,
+      'JSON collapsed all',
+    );
+    await page.eval(`(() => {
+      const tools = Array.from(document.querySelectorAll('.chat-tool'));
+      const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+      const btn = Array.from(skill?.querySelectorAll('.chat-json-tools button') ?? []).find((b) => b.textContent === '展开全部');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`);
+    await page.waitFor(
+      `(() => {
+        const tools = Array.from(document.querySelectorAll('.chat-tool'));
+        const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+        const view = skill?.querySelector('.chat-json-view');
+        const toggles = Array.from(view?.querySelectorAll('.chat-json-toggle') ?? []);
+        return toggles.length === 2 && toggles.every((t) => t.getAttribute('aria-expanded') === 'true') && (view?.textContent ?? '').includes('sparkelstudy');
+      })()`,
+      'JSON expanded all',
+    );
+    const jsonOptions = await page.eval(`(() => {
+      const tools = Array.from(document.querySelectorAll('.chat-tool'));
+      const skill = tools.filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'skill_list').pop();
+      const toggles = Array.from(skill?.querySelectorAll('.chat-json-view .chat-json-toggle') ?? []);
+      return { count: toggles.length, expanded: toggles.map((t) => t.getAttribute('aria-expanded')) };
+    })()`);
+    check(
+      'tool-block-json-expand-collapse',
+      jsonOptions.count === 2 && jsonOptions.expanded.every((value) => value === 'true'),
+      JSON.stringify(jsonOptions),
     );
   } finally {
     if (chrome) await chrome.stop().catch(() => {});
