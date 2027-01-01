@@ -1,5 +1,5 @@
 import { LiveDoc, defineTool } from '@earendil-works/pi-durable';
-import { toErrorPayload } from '../host/errors.mjs';
+import { fail, toErrorPayload } from '../host/errors.mjs';
 
 function okResult(result) {
   const body = { ok: true, ...result };
@@ -289,6 +289,37 @@ function createRefTools(host, getVisionSupport) {
     },
   });
   return [refList, refRead];
+}
+
+export function createChatRenameTool({ subagents = null, renameConversation } = {}) {
+  return defineTool({
+    name: 'chat_rename',
+    label: 'Chat Rename',
+    description:
+      'Rename the current chat session (the title shown in the session list). Only available in the main chat conversation; calling it from a subagent returns E_INVALID_ARG. title is trimmed and must be 1-80 characters. The new title is marked as agent-authored and automatic naming will not overwrite it; the user can rename the session at any time.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'New session title (1-80 characters after trimming)' },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+    execute: async (args, api) => {
+      try {
+        const conversationId = api?.conversationId;
+        if (!conversationId) fail('E_INVALID_ARG', 'chat_rename requires a chat conversation context');
+        if (subagents?.forConversation(conversationId)) {
+          fail('E_INVALID_ARG', 'chat_rename is only available in the main chat conversation');
+        }
+        if (typeof renameConversation !== 'function') fail('E_INTERNAL', 'chat_rename is not available');
+        const result = await renameConversation({ conversation_id: conversationId, title: args?.title });
+        return okResult(result);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  });
 }
 
 export function createWorkspaceTools(host, { subagents = null, model = null, approvals = null } = {}) {

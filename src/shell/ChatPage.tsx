@@ -46,6 +46,8 @@ interface ChatEvent {
   args?: Record<string, unknown>;
   timeout_ms?: number;
   subject?: string;
+  title?: string;
+  title_source?: string;
 }
 
 interface ApprovalRequest {
@@ -75,6 +77,7 @@ interface RefGrant {
 interface SessionInfo {
   conversation_id: string;
   title: string;
+  title_source?: string;
   created_at: string;
   updated_at: string;
   knowledge?: { id: string; statement: string };
@@ -245,6 +248,10 @@ export function ChatPage({
   const [refError, setRefError] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renameSaving, setRenameSaving] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalError, setApprovalError] = useState<string | null>(null);
 
@@ -253,6 +260,7 @@ export function ChatPage({
   const subjectRef = useRef<string | null>(subject);
   const keySeqRef = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
   const handledChatTaskRef = useRef(0);
 
   subjectRef.current = subject;
@@ -276,6 +284,7 @@ export function ChatPage({
   };
 
   const activeThread = conversationId ? threads[conversationId] : undefined;
+  const activeSession = sessions.find((s) => s.conversation_id === conversationId);
   const items = activeThread?.items ?? [];
   const running = Boolean(activeThread?.running);
   const activeRefGrants = conversationId ? (refGrants[conversationId] ?? []) : [];
@@ -283,6 +292,10 @@ export function ChatPage({
   useEffect(() => {
     onRunningChange(running);
   }, [running, onRunningChange]);
+
+  useEffect(() => {
+    if (renaming) renameInputRef.current?.select();
+  }, [renaming]);
 
   const applyEvent = (convId: string, ev: ChatEvent) => {
     const thread = threadsRef.current[convId];
@@ -555,6 +568,20 @@ export function ChatPage({
   };
 
   const routeEvent = (ev: ChatEvent) => {
+    if (ev.type === 'chat.session.renamed') {
+      const cid = ev.conversation_id === undefined || ev.conversation_id === null ? '' : String(ev.conversation_id);
+      const title = typeof ev.title === 'string' ? ev.title : '';
+      if (cid && title) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.conversation_id === cid
+              ? { ...s, title, ...(ev.title_source ? { title_source: ev.title_source } : {}) }
+              : s,
+          ),
+        );
+      }
+      return;
+    }
     handleApprovalEvent(ev);
     if (
       ev.type === 'run.ended' ||
@@ -651,6 +678,10 @@ export function ChatPage({
     setRefInputOpen(false);
     setRefPath('');
     setRefError(null);
+    setRenaming(false);
+    setRenameDraft('');
+    setRenameError(null);
+    setRenameSaving(false);
     const params = subject ? { subject } : {};
     void rpc<SessionsResult>(base, 'chat.sessions.list', params)
       .then(async (res) => {
@@ -702,6 +733,9 @@ export function ChatPage({
     setRefInputOpen(false);
     setRefPath('');
     setRefError(null);
+    setRenaming(false);
+    setRenameDraft('');
+    setRenameError(null);
     const params = subject ? { subject } : {};
     void rpc(base, 'chat.sessions.select', { conversation_id: nextId }).catch(() => undefined);
     void loadRefGrants(nextId);
@@ -726,11 +760,54 @@ export function ChatPage({
       setRefInputOpen(false);
       setRefPath('');
       setRefError(null);
+      setRenaming(false);
+      setRenameDraft('');
+      setRenameError(null);
       if (active) void loadRefGrants(active);
     } catch (e) {
       const message =
         e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
       setSessionError(`新建会话失败：${message}`);
+    }
+  };
+
+  const openRename = () => {
+    if (!base || !conversationId || !activeSession) return;
+    setRenameDraft(activeSession.title);
+    setRenameError(null);
+    setRenaming(true);
+  };
+
+  const cancelRename = () => {
+    if (renameSaving) return;
+    setRenaming(false);
+    setRenameDraft('');
+    setRenameError(null);
+  };
+
+  const submitRename = async () => {
+    const cid = conversationIdRef.current;
+    if (!base || !cid || renameSaving) return;
+    const title = renameDraft.trim();
+    if (!title) {
+      setRenameError('标题不能为空');
+      return;
+    }
+    if (title.length > 80) {
+      setRenameError('标题不能超过 80 个字符');
+      return;
+    }
+    setRenameSaving(true);
+    setRenameError(null);
+    try {
+      const res = await rpc<SessionsResult>(base, 'chat.sessions.rename', { conversation_id: cid, title });
+      setSessions((res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
+      setRenaming(false);
+      setRenameDraft('');
+    } catch (e) {
+      setRenameError(`改名失败：${messageOf(e)}`);
+    } finally {
+      setRenameSaving(false);
     }
   };
 
@@ -955,6 +1032,66 @@ export function ChatPage({
             </option>
           ))}
         </select>
+        <button
+          type="button"
+          className="ws-secondary shell-small-btn chat-rename-btn"
+          onClick={openRename}
+          disabled={!base || !workspaceDir || !conversationId || !activeSession || renaming}
+          aria-label="重命名当前会话"
+        >
+          重命名
+        </button>
+        {renaming && (
+          <form
+            className="chat-rename-form"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              void submitRename();
+            }}
+          >
+            <input
+              ref={renameInputRef}
+              className="chat-rename-input"
+              type="text"
+              value={renameDraft}
+              onChange={(ev) => {
+                setRenameDraft(ev.target.value);
+                if (renameError) setRenameError(null);
+              }}
+              onKeyDown={(ev) => {
+                if (ev.key === 'Escape') {
+                  ev.preventDefault();
+                  cancelRename();
+                }
+              }}
+              placeholder="输入会话名称（1–80 字）"
+              aria-label="会话名称"
+              aria-invalid={renameError ? true : undefined}
+              disabled={renameSaving}
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="ws-secondary shell-small-btn"
+              disabled={renameSaving}
+            >
+              {renameSaving ? '保存中…' : '保存'}
+            </button>
+            <button
+              type="button"
+              className="ws-secondary shell-small-btn"
+              onClick={cancelRename}
+              disabled={renameSaving}
+            >
+              取消
+            </button>
+            {renameError && (
+              <span className="chat-rename-error" role="alert">
+                {renameError}
+              </span>
+            )}
+          </form>
+        )}
         <button
           type="button"
           className="ws-secondary shell-small-btn"

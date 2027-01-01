@@ -72,6 +72,10 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 每行一个 JSON 对象：必填 id（同科目内唯一的字符串）与 statement（高信息密度的语句）；可选 detail（工作区相对路径的详细解释文件）、panel（工作区相对路径的 .html 展示页）、tags（字符串数组）、links（同科目知识点引用数组，元素 {to, type?, label?}，to 为同科目知识点 id）、created_at、updated_at。',
     '- 无效行、缺必填字段的行与重复 id 的行会被宿主跳过；指向不存在 id 的 links 保留并标记为 unresolved；越出工作区或无效的路径字段会被忽略。',
     '- 可在合适的时机把高信息密度知识点写入对应科目的 KNOWLEDGE.jsonl；是否记录与何时记录由你判断。',
+    '',
+    '会话命名：',
+    '- 可在合适时（如明确当前对话主题后）调用 chat_rename {title} 为当前会话取一个简短名字（建议不超过 20 字）；仅主聊天会话可用。',
+    '- 用户可以随时自行改会话名；用户改名后请尊重用户的选择。',
   ];
   const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);
   const subjectDirs = listSubjectDirs(root);

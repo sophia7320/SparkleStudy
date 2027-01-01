@@ -1500,6 +1500,44 @@ iframe {
   font-size: var(--fs-xs);
 }
 
+.chat-rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.chat-rename-input {
+  height: 28px;
+  width: 200px;
+  max-width: 46vw;
+  padding: 2px 8px;
+  font-size: var(--fs-xs);
+  font-family: inherit;
+  color: var(--text);
+  background: var(--surface0);
+  border: 1px solid var(--surface2);
+  border-radius: 6px;
+  outline: none;
+}
+
+.chat-rename-input:focus {
+  border-color: var(--mauve);
+}
+
+.chat-rename-input[aria-invalid='true'] {
+  border-color: var(--red);
+}
+
+.chat-rename-input:disabled {
+  opacity: 0.6;
+}
+
+.chat-rename-error {
+  font-size: var(--fs-2xs);
+  color: var(--red);
+}
+
 .chat-session-error {
   font-size: var(--fs-2xs);
   color: var(--red);
