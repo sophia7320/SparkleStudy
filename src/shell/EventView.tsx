@@ -49,6 +49,7 @@ export function EventView({ base, workspaceDir, subject, onBack, onError }: Prop
   const [refreshKey, setRefreshKey] = useState(0);
   const seqRef = useRef(0);
   const moreInFlightRef = useRef(false);
+  const serverOffsetRef = useRef(0);
 
   useEffect(() => {
     setKind('');
@@ -66,6 +67,7 @@ export function EventView({ base, workspaceDir, subject, onBack, onError }: Prop
     setMoreError(null);
     setHasMore(false);
     setEvents([]);
+    serverOffsetRef.current = 0;
     if (!base || !workspaceDir) {
       setLoading(false);
       return;
@@ -81,6 +83,7 @@ export function EventView({ base, workspaceDir, subject, onBack, onError }: Prop
         if (!alive || seq !== seqRef.current) return;
         const list = res.events ?? [];
         setEvents(list);
+        serverOffsetRef.current = list.length;
         setHasMore(list.length === PAGE_SIZE);
         if (!kind) setKinds([...new Set(list.map((e) => e.kind))].sort());
       })
@@ -104,15 +107,28 @@ export function EventView({ base, workspaceDir, subject, onBack, onError }: Prop
     moreInFlightRef.current = true;
     setLoadingMore(true);
     setMoreError(null);
-    const params: Record<string, unknown> = { limit: PAGE_SIZE, offset: events.length };
+    const params: Record<string, unknown> = { limit: PAGE_SIZE, offset: serverOffsetRef.current };
     if (subject) params.subject = subject;
     if (kind) params.kind = kind;
     void rpc<{ events: EventEntry[] }>(base, 'events.query', params)
       .then((res) => {
         if (seq !== seqRef.current) return;
         const list = res.events ?? [];
-        setEvents((prev) => [...prev, ...list]);
+        serverOffsetRef.current += list.length;
+        setEvents((prev) => {
+          const seen = new Set(prev.map((e) => e.id));
+          const added = list.filter((e) => !seen.has(e.id));
+          return added.length ? [...prev, ...added] : prev;
+        });
         setHasMore(list.length === PAGE_SIZE);
+        setKinds((prev) => {
+          const next = new Set(prev);
+          for (const e of list) next.add(e.kind);
+          const sorted = [...next].sort();
+          return sorted.length === prev.length && sorted.every((k, i) => k === prev[i])
+            ? prev
+            : sorted;
+        });
       })
       .catch((e) => {
         if (seq !== seqRef.current) return;
