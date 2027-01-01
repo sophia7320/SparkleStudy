@@ -155,8 +155,11 @@ export class Host {
       this.workspaceEpoch += 1;
       this.root = realRoot;
       this.git.setRoot(realRoot);
+      this.config.setWorkspaceRoot(realRoot);
       this.resources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
       this.resources.initCleanup();
+    } else {
+      this.config.setWorkspaceRoot(null);
     }
   }
 
@@ -176,7 +179,10 @@ export class Host {
     if (typeof args !== 'object' || args === null || Array.isArray(args)) {
       fail('E_INVALID_ARG', 'config patch must be an object');
     }
-    const patch = { ...args };
+    const { scope = 'global', ...patch } = args;
+    if (scope !== 'global' && scope !== 'workspace') {
+      fail('E_INVALID_ARG', 'scope must be "workspace" or "global"');
+    }
     const secretUpdates = [];
     if (patch.providers && typeof patch.providers === 'object' && !Array.isArray(patch.providers)) {
       patch.providers = { ...patch.providers };
@@ -187,7 +193,7 @@ export class Host {
         secretUpdates.push([id, api_key]);
       }
     }
-    const updated = this.config.update(patch);
+    const updated = this.config.update(patch, { scope });
     for (const [id, key] of secretUpdates) {
       if (typeof key === 'string') this.secrets.set(id, key);
       else if (key === null) this.secrets.set(id, '');
@@ -473,6 +479,8 @@ export class Host {
       this.resources = nextResources;
       try {
         this.config.setWorkspaceDir(realRoot);
+        const nextWaitMs = this.leaseWaitMs();
+        if (typeof nextWaitMs === 'number') nextResources.defaultWaitMs = nextWaitMs;
       } catch (e) {
         this.root = prev.root;
         this.resources = prev.resources;
@@ -796,6 +804,7 @@ export class Host {
     this.refStore.clearAll();
     this.writerEpochs.clear();
     this.workspaceGuards.clear();
+    this.config.setWorkspaceRoot(null);
     this.root = null;
   }
 }

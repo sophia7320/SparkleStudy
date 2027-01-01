@@ -12,6 +12,8 @@ export const DEFAULT_GITIGNORE = [
   '**/.sparkel/events/',
   '**/.sparkel/meta/',
   '**/.sparkel/extracts/',
+  '**/.sparkel/chat-sessions.json',
+  '**/.sparkel/sessions/',
   '',
 ].join('\n');
 

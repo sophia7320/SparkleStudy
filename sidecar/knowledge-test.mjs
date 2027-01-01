@@ -517,7 +517,7 @@ async function main() {
     );
     const traceLines = fs.readFileSync(tracePath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const traceTurn = traceLines.slice(traceBefore).find((entry) => entry.userText.startsWith('KNOWLEDGE_CHAT_RUN'));
-    const metaOnDisk = JSON.parse(fs.readFileSync(path.join(appdata, 'chat-sessions.json'), 'utf8'));
+    const metaOnDisk = JSON.parse(fs.readFileSync(path.join(ws, '.sparkel', 'chat-sessions.json'), 'utf8'));
     const diskRecord = metaOnDisk.subjects?.math?.conversations?.find((c) => c.conversation_id === knowledgeConv);
     check(
       'chat-session-knowledge-run-persist',

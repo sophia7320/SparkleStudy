@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Host, toErrorPayload } from './host/index.mjs';
+import { AppError, Host, toErrorPayload } from './host/index.mjs';
 
 const TOKEN = crypto.randomBytes(32).toString('hex');
 const TOKEN_DIGEST = crypto.createHash('sha256').update(TOKEN).digest();
@@ -48,6 +48,7 @@ let pocAgentPromise = null;
 let pocSession = null;
 let chatSession = null;
 let chatSessionPromise = null;
+let chatSessionGen = 0;
 let host = null;
 
 const RPC_METHODS = {
@@ -79,8 +80,16 @@ const RPC_METHODS = {
   },
   'workspace.get': (p) => host.workspaceGet(p),
   'workspace.inspect': (p) => host.workspaceInspect(p),
-  'workspace.use': (p) => host.workspaceUse(p),
-  'workspace.clone': (p) => host.workspaceClone(p),
+  'workspace.use': async (p) => {
+    const res = await host.workspaceUse(p);
+    warmChatSession();
+    return res;
+  },
+  'workspace.clone': async (p) => {
+    const res = await host.workspaceClone(p);
+    warmChatSession();
+    return res;
+  },
   'workspace.create_subject': (p) => host.createSubject(p),
   fs_read: (p) => host.fsRead(p),
   fs_write: (p) => host.fsWrite(p),
@@ -198,24 +207,72 @@ function onChatEvent(event) {
   broadcastEvent(event);
 }
 
-async function getChatSession() {
-  if (!chatSessionPromise) {
-    chatSessionPromise = (async () => {
-      const mod = await import('./pi-adapter/chat-session.mjs');
-      const session = await mod.openChatSession({
-        dataDir: host.config.dir,
-        host,
-        onEvent: onChatEvent,
-      });
-      chatSession = session;
-      process.stderr.write('[chat] session ready\n');
-      return session;
-    })().catch((e) => {
-      chatSessionPromise = null;
-      throw e;
-    });
+function requireChatWorkspace() {
+  if (!host?.root) throw new AppError('E_NO_WORKSPACE', 'no workspace loaded');
+  return host.root;
+}
+
+function getChatSession() {
+  if (chatSession) return Promise.resolve(chatSession);
+  if (chatSessionPromise) return chatSessionPromise;
+  let root;
+  try {
+    root = requireChatWorkspace();
+  } catch (e) {
+    return Promise.reject(e);
   }
-  return chatSessionPromise;
+  const gen = chatSessionGen;
+  const pending = (async () => {
+    const mod = await import('./pi-adapter/chat-session.mjs');
+    const session = await mod.openChatSession({
+      workspaceRoot: root,
+      host,
+      onEvent: onChatEvent,
+    });
+    if (gen !== chatSessionGen || host.root !== root) {
+      try {
+        await session.close();
+      } catch {
+        // workspace switched while opening; discard this session
+      }
+      throw new AppError('E_CONFLICT', 'workspace changed while opening chat session');
+    }
+    chatSession = session;
+    process.stderr.write('[chat] session ready\n');
+    return session;
+  })().catch((e) => {
+    if (chatSessionPromise === pending) chatSessionPromise = null;
+    throw e;
+  });
+  chatSessionPromise = pending;
+  return pending;
+}
+
+async function disposeChatSession() {
+  chatSessionGen += 1;
+  const pending = chatSessionPromise;
+  const current = chatSession;
+  chatSession = null;
+  chatSessionPromise = null;
+  if (pending) {
+    try {
+      await pending;
+    } catch {
+      // an in-flight open aborts itself when the generation changed
+    }
+  }
+  if (current) {
+    try {
+      await current.close();
+    } catch {
+      // closing a disposed session is best-effort
+    }
+  }
+}
+
+function warmChatSession() {
+  if (!host?.root) return;
+  void getChatSession().catch(() => {});
 }
 
 async function chatRun(params = {}) {
@@ -501,6 +558,10 @@ host = new Host();
 await host.init();
 host.panels.onEvent = broadcastEvent;
 host.panels.clientCount = () => streams.size;
+host.registerWorkspaceGuard(async () => {
+  await disposeChatSession();
+});
+warmChatSession();
 
 server.listen(0, '127.0.0.1', () => {
   const address = server.address();

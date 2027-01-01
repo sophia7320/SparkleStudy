@@ -439,7 +439,9 @@ async function main() {
       () => sse.events.slice(switchMark).find((e) => e.type === 'run.ended' && e.run_id === switchRun.run_id),
       4000,
     );
-    const wsBEntries = fs.readdirSync(wsB).filter((n) => n !== '.git' && n !== '.gitignore');
+    const wsBEntries = fs
+      .readdirSync(wsB)
+      .filter((n) => n !== '.git' && n !== '.gitignore' && n !== '.sparkel');
     check(
       'bf12-workspace-use-aborts-running-chat',
       switched.workspace_dir === fs.realpathSync(wsB) &&

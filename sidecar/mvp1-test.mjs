@@ -905,7 +905,7 @@ async function main() {
     );
 
     // capture conversation id + session jsonl content before restart
-    const sessionsMain = path.join(appdata, 'sessions', 'main.jsonl');
+    const sessionsMain = path.join(wsUsed.workspace_dir, '.sparkel', 'sessions', 'main.jsonl');
     const beforeRestartJsonl = fs.existsSync(sessionsMain) ? fs.readFileSync(sessionsMain, 'utf8') : '';
 
     // ---------- restart persistence ----------

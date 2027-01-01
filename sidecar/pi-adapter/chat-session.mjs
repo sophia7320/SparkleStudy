@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { createModels } from '@earendil-works/pi-ai';
 import {
@@ -12,7 +11,6 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AppError, fail } from '../host/errors.mjs';
 import { resolveSubject } from '../host/events.mjs';
 import {
-  assertInternalPath,
   mkdirInternal,
   readInternalFile,
   writeInternalFile,
@@ -93,26 +91,20 @@ function publicKnowledge(raw) {
   return { id, statement: raw.statement };
 }
 
-export async function openChatSession({ dataDir, host, onEvent, onReport } = {}) {
-  if (!dataDir) throw new Error('openChatSession requires dataDir');
+export async function openChatSession({ workspaceRoot, host, onEvent, onReport } = {}) {
+  if (!workspaceRoot) throw new Error('openChatSession requires workspaceRoot');
   if (!host) throw new Error('openChatSession requires host');
 
+  const dataDir = path.join(workspaceRoot, '.sparkel');
   const sessionsDir = path.join(dataDir, 'sessions');
   const metaFile = path.join(dataDir, 'chat-sessions.json');
-  let dataDirStat = null;
-  try {
-    dataDirStat = fs.lstatSync(dataDir);
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-  }
-  if (!dataDirStat) fs.mkdirSync(dataDir, { recursive: true });
-  assertInternalPath(dataDir, dataDir, { expect: 'dir' });
-  mkdirInternal(dataDir, sessionsDir);
+  mkdirInternal(workspaceRoot, dataDir);
+  mkdirInternal(workspaceRoot, sessionsDir);
   const nowIso = () => new Date().toISOString();
 
   let metaRaw = null;
   try {
-    metaRaw = readInternalFile(dataDir, metaFile);
+    metaRaw = readInternalFile(workspaceRoot, metaFile);
   } catch (e) {
     if (e.code !== 'E_NOT_FOUND') throw e;
   }
@@ -142,7 +134,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   function saveMeta() {
     if (!metaDirty) return;
-    writeInternalFile(dataDir, metaFile, JSON.stringify(meta, null, 2));
+    writeInternalFile(workspaceRoot, metaFile, JSON.stringify(meta, null, 2));
     metaDirty = false;
   }
 
@@ -925,7 +917,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     });
   };
 
-  const unregisterWorkspaceGuard = host.registerWorkspaceGuard?.(async () => {
+  const abortActive = async () => {
     approvals.cancelAll('workspace_changed');
     for (const state of [...states.values()]) {
       if (!state.busy && state.currentRunId === null) continue;
@@ -936,6 +928,11 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       }
     }
     await subagents.cancelAll({ release: true }).catch(() => {});
+  };
+
+  const unregisterWorkspaceGuard = host.registerWorkspaceGuard?.(async () => {
+    if (closed.value) return;
+    await abortActive();
   });
 
   const close = async () => {
@@ -943,6 +940,14 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     closed.value = true;
     unregisterWorkspaceGuard?.();
     approvals.cancelAll('shutdown');
+    for (const state of [...states.values()]) {
+      if (!state.busy && state.currentRunId === null) continue;
+      try {
+        await state.handle.abort(BACKGROUND_CONTEXT);
+      } catch {
+        // run may already be idle
+      }
+    }
     try {
       host.cancelBash?.();
     } catch {
@@ -961,6 +966,8 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       }
     }
     watches.clear();
+    states.clear();
+    attaches.clear();
     host.clearAllRefs?.();
     await harness.close(BACKGROUND_CONTEXT);
   };

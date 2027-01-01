@@ -617,6 +617,14 @@ export function Shell() {
             setPanelOpenRequest(null);
             setChatTask(null);
             setPickerOpen(false);
+            if (base) {
+              void rpc<AppConfig>(base, 'config.get')
+                .then((cfg) => {
+                  setConfig(cfg);
+                  if (cfg.theme === 'mocha' || cfg.theme === 'latte') setTheme(cfg.theme);
+                })
+                .catch(() => undefined);
+            }
           }}
           onClose={() => setPickerOpen(false)}
         />

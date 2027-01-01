@@ -421,15 +421,17 @@ async function main() {
     // ---------- R-02: chat-sessions.json symlink rejected on sidecar chat access ----------
     {
       const appdata = path.join(rootDir, 'r02-chat-appdata');
+      const chatWs = path.join(rootDir, 'r02-chat-ws');
       fs.mkdirSync(appdata, { recursive: true });
+      fs.mkdirSync(path.join(chatWs, '.sparkel'), { recursive: true });
       fs.writeFileSync(
         path.join(appdata, 'config.json'),
-        JSON.stringify({ provider: 'faux', model: 'faux-1' }),
+        JSON.stringify({ provider: 'faux', model: 'faux-1', workspace_dir: chatWs }),
         'utf8',
       );
       const victim = path.join(rootDir, 'r02-chat-victim.json');
       fs.writeFileSync(victim, '{"subjects":{}}', 'utf8');
-      fs.symlinkSync(victim, path.join(appdata, 'chat-sessions.json'));
+      fs.symlinkSync(victim, path.join(chatWs, '.sparkel', 'chat-sessions.json'));
       sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
       const res = await rpc(sidecar.port, sidecar.token, 'chat.sessions.list', {});
       await sidecar.stop();
@@ -439,6 +441,7 @@ async function main() {
         res.body?.ok === false &&
           res.body?.error?.code === 'E_PATH_OUTSIDE' &&
           origFile(victim) === '{"subjects":{}}' &&
+          !fs.readdirSync(path.join(chatWs, '.sparkel')).some((n) => n.endsWith('.tmp') || n.endsWith('.sparkel-tmp')) &&
           !fs.readdirSync(appdata).some((n) => n.endsWith('.tmp') || n.endsWith('.sparkel-tmp')),
         `body=${JSON.stringify(res.body).slice(0, 200)} victim=${origFile(victim)}`,
       );

@@ -75,14 +75,14 @@
 - 审批门：pi 无内建权限引擎；宿主工具中间件（路径边界、租约、上限）是唯一审批门，默认拒绝工作区外操作；高危确认只覆盖 AI 工具 `fs_delete` 且 `confirm_high_risk` 默认 `true`（`SPARKEL_APPROVAL_TIMEOUT_MS` 默认 120s 无回应自动拒绝；run 取消/会话重置删除/sidecar 关闭同样拒绝；`bash`、`fs_write`、`fs_edit`、`git_commit` 不审批，见设计 §4/§11/§12）。
 - 上下文压缩：当前代码未调用 `Conversation.compact`，无自动压缩实现；`instructions` 每次 `chat.run` 由宿主重建并经 `configure` 下发。升级若引入自动压缩/裁剪，需回归长会话与恢复行为。
 - 凭据来源顺序：环境变量（`api_key_env` 或 provider 默认环境变量，经 `getAuth`）优先于 `secrets.json`；密钥不写入日志。
-- 存储与恢复：JSONL + `fsync: true`；启动调用 `harness.resume()`；durable 条目格式随版本可能变化，升级前需备份 appdata 的 `sessions/`、`chat-sessions.json`、`config.json`、`secrets.json`。
+- 存储与恢复：JSONL + `fsync: true`；启动调用 `harness.resume()`；durable 条目格式随版本可能变化，升级前需备份各工作区 `<workspace>/.sparkel/sessions/`、`.sparkel/chat-sessions.json` 以及 appdata 的 `config.json`、`secrets.json`。
 - 测试默认使用 faux/mock provider，不依赖外部 API；`mvp1-test.mjs` 仅在显式 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY` 时追加真实 DeepSeek 对话，否则输出 `SKIP` 且不记为通过；`bash-test.mjs` 缺 `uv` 时跳过两项并计入 skipped；端到端脚本需要 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）。
 - sidecar 运行时来自 `scripts/stage-sidecar.mjs` 复制的源码（`server.mjs`、`external.mjs`、`host/`、`pi-adapter/`、`skills/`）与按 lockfile 复制的依赖闭包；升级后必须重新 staging，旧 `src-tauri/sidecar-runtime/` 不会自动更新。
 
 ## 升级步骤检查单
 
 1. 阅读上游 changelog/release notes（`pi-ai`、`pi-durable`、`pi-agent-core` 及传递的 `chord`/`pi-schema`/`pi-telemetry`/`pi-codemode` 等），列出 breaking change 与迁移说明；核对 `package.json`、`package-lock.json`、`scripts/stage-sidecar.mjs` 版本与 roots。
-2. 备份 appdata 的持久数据（`sessions/`、`chat-sessions.json`、`config.json`、`secrets.json`），保留旧 `package-lock.json` 以便回滚。
+2. 备份持久数据（各工作区 `.sparkel/sessions/`、`.sparkel/chat-sessions.json`，以及 appdata 的 `config.json`、`secrets.json`），保留旧 `package-lock.json` 以便回滚。
 3. 修改 `package.json` 中三包为精确目标版本（无 `^`/`~`，保持三包版本一致或按上游兼容要求），更新 `package-lock.json`（`npm install --save-exact` 或等价操作）；确认 `@earendil-works/chord` 仍可解析且 `stage-sidecar.mjs` roots 完整；执行 `npm ci` 验证干净安装。
 4. 运行 `npm test`：`npm run build` + 全部 `sidecar/*-test.mjs`（依次：`poc1-test.mjs`、`poc2-test.mjs`、`poc3-test.mjs`、`poc4-test.mjs`、`poc5-test.mjs`、`mvp1-test.mjs`、`external-test.mjs`、`server-hardening-test.mjs`、`risk-confirm-test.mjs`、`knowledge-test.mjs`、`knowledge-e2e-test.mjs`、`ref-read-test.mjs`、`host-hardening-test.mjs`、`bash-test.mjs`、`skill-test.mjs`、`thinking-test.mjs`、`thinking-e2e-test.mjs`、`panel-canvas-e2e-test.mjs`、`session-names-test.mjs`、`session-names-e2e-test.mjs`、`runtime-chat-test.mjs`、`runtime-chat-e2e-test.mjs`、`r3-hardening-test.mjs`、`r4-runtime-test.mjs`）。前置：Node ≥22.19、headless Chromium（默认 `/usr/bin/google-chrome-stable` 或 `CHROME_BIN`）；`uv` 可选（缺失时 `bash-test.mjs` 跳过两项 uv/python 检查并计入 skipped）；真实 provider 路径为显式 opt-in：`MVP1_REAL_DEEPSEEK=1 DEEPSEEK_API_KEY=... node sidecar/mvp1-test.mjs`，区分真实通过/SKIP。
 5. 重点验证项：
@@ -98,7 +98,7 @@
 ## 回滚方式
 
 - 升级前备份 appdata 与旧 lockfile；回滚时恢复 `package.json` 与 `package-lock.json` 到旧版本，执行 `npm ci`，重启 sidecar/应用。
-- 若新版本写入了旧版不识别的 durable JSONL 会话格式，恢复备份的 `sessions/` 与 `chat-sessions.json`；工作区用户文件不受 pi 升级影响。
+- 若新版本写入了旧版不识别的 durable JSONL 会话格式，恢复备份的工作区 `.sparkel/sessions/` 与 `.sparkel/chat-sessions.json`；工作区用户文件不受 pi 升级影响。
 - 删除或重新生成 `src-tauri/sidecar-runtime/`（或重跑 `node scripts/stage-sidecar.mjs`），避免 release 继续使用新闭包而源码已回退。
 - 回滚后在旧版本上重跑 `npm test`，确认会话列表/历史、面板 committed 文件与事件流正常；面板草稿本身不持久化，无法回滚。
 

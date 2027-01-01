@@ -431,7 +431,7 @@ async function main() {
     await sidecar.stop();
     sse.close();
     sse = null;
-    const metaFile = path.join(appdata, 'chat-sessions.json');
+    const metaFile = path.join(ws, '.sparkel', 'chat-sessions.json');
     const disk = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
     const findDisk = (id) => {
       for (const bucket of Object.values(disk.subjects)) {
