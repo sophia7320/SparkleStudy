@@ -90,7 +90,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
   const save = async () => {
     if (saving) return;
     if (!provider.trim() || !model.trim()) {
-      setError('请先选择 provider 与 model');
+      setError('请先选择提供商与模型');
       return;
     }
     const size = Number(fontSize);
@@ -124,19 +124,19 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
   return (
     <div className="ws-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div className="ws-card">
-        <h2 id="settings-title">设置 · Provider / 模型 / 密钥 / 字号</h2>
+        <h2 id="settings-title">设置</h2>
         {unconfigured && (
           <p className="ws-hint">
-            尚未配置 provider/model。请选择 provider 与模型，并填写 API key（环境变量已提供时可留空，例如
+            尚未配置提供商和模型。请选择并填写 API Key；如果环境变量里已经提供密钥，可以留空（例如
             DEEPSEEK_API_KEY）。
           </p>
         )}
         {loading ? (
-          <p className="ws-hint">加载 providers…</p>
+          <p className="ws-hint">正在加载…</p>
         ) : (
           <>
             <label className="ws-label" htmlFor="settings-provider">
-              Provider
+              提供商
             </label>
             <select
               id="settings-provider"
@@ -153,7 +153,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
             </select>
 
             <label className="ws-label" htmlFor="settings-model">
-              Model
+              模型
             </label>
             <select
               id="settings-model"
@@ -171,7 +171,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
             </select>
 
             <label className="ws-label" htmlFor="settings-key">
-              API Key（不回显；留空保持现有密钥）
+              API Key（留空则继续使用现有密钥）
             </label>
             <input
               id="settings-key"

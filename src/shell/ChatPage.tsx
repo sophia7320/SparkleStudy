@@ -702,8 +702,8 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
   return (
     <section className="chat-page" aria-label="聊天">
       <header className="chat-head">
-        <span className="chat-title">聊天</span>
         <span className="chat-subject">{subject ?? '根（无科目）'}</span>
+        <span className="chat-title">会话</span>
         <select
           className="shell-select chat-session-select"
           aria-label="会话"
@@ -739,7 +739,7 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
 
       <div className="chat-stream" aria-live="polite">
         {items.length === 0 && (
-          <div className="chat-empty">发消息开始对话；回答流式展示，工具调用可折叠查看。</div>
+          <div className="chat-empty">还没有消息。输入问题开始对话；回复会边生成边显示，工具调用可以点开查看。</div>
         )}
         {items.map((item) => {
           if (item.kind === 'user') {
@@ -802,7 +802,7 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
       <div className="chat-assets">
         <div className="chat-assets-head">
           素材（{assets.length}）
-          {pendingAssets.length > 0 && <span className="chat-pending-count"> · 待发送 {pendingAssets.length}</span>}
+          {pendingAssets.length > 0 && <span className="chat-pending-count">待发送 {pendingAssets.length}</span>}
         </div>
         {pendingAssets.length > 0 && (
           <div className="chat-pending">
@@ -821,7 +821,7 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
               <div key={a.asset_id} className="chat-asset-row" title={`${a.asset_id} · ${a.mime}`}>
                 <span className="chat-asset-name">{a.name}</span>
                 <span className="chat-asset-meta">
-                  {a.kind} · {a.extract_status ?? ''} · {Math.max(1, Math.round(a.size / 1024))}KB
+                  {a.kind} / {a.extract_status ?? '—'} / {Math.max(1, Math.round(a.size / 1024))}KB
                 </span>
               </div>
             ))}
