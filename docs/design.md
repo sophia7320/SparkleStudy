@@ -119,6 +119,7 @@ logs/sidecar.log
 - 素材：`asset.upload`、`asset_list`、`asset_read`。
 - git：`git_status`、`git_diff`、`git_log`、`git_commit`。
 - 事件：`events.query`（复用 `event_query` 逻辑，参数 `subject?`、`kind?`、`limit?` 默认 100、`offset?` 默认 0、`since_id?`、`from_ts?`、`to_ts?`）→ `{events:[{id,ts,subject,kind,actor,source,payload}]}`，读取当前日志 + 归档日志并统一最新在前分页；`subject` 缺省查根事件日志。
+- 高危确认：`approval.respond {approval_id, decision:"approve"|"deny"}` → `{approval_id, decision, resolved:true}`；仅 AI 发起的 `fs_delete` 命中审批门时 sidecar 发 `approval.request` SSE 事件（含 `approval_id`、`run_id`、`tool`、`args`/`args_summary`、`tool_call_id`、`timeout_ms`、`ts`）并挂起该工具调用；批准后执行原操作，拒绝/超时/取消返回错误 `E_DENIED` 给 AI。前端用户直接调用 `fs_delete` RPC（文件视图已有二次确认）不走此门。
 
 **资源语义**：
 - 写独占：租约带心跳（宿主每 10s 续期），**60s 无续期自动释放**；持有者崩溃/取消时租约随 run 结束释放。`writer` 取值：主 run 为 `run-<task_id>`（run 级），子代理为 `subagent_id`。
@@ -176,7 +177,7 @@ logs/sidecar.log
 - **依赖**：`@earendil-works/pi-ai`（模型/流式/provider 抽象）、`@earendil-works/pi-agent-core`（已安装，未直接实例化以避免双 loop）、`@earendil-works/pi-durable`（Harness 的 `GenerationTask`/`ToolTask` 驱动 agent loop，会话/事件持久化）。**不使用** `pi-coding-agent` 作内核主体。`package.json` 对三者用精确版本（`--save-exact`，无 `^`）。
 - **适配层** `sidecar/pi-adapter/`：唯一 import pi 包的地方；负责 provider 解析与注册（pi-ai provider 注册表，含 faux 测试 provider）、Harness 会话打开/恢复与事件归一化、工作区工具与子代理任务定义（`defineExtension`/`defineTool`/`defineTask`）。pi-durable 升级只需改这一层（其标记 Experimental 且周更 breaking）。
 - **provider 可换**：所有模型调用经 pi-ai；宿主配置 `{provider, model, baseUrl?, apiKeyRef}` 映射到 pi-ai 对应 provider，不硬编码任何厂商。切换 UI 在顶栏（读写 `config.json`）。
-- **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（如 `fs_delete`、覆盖 `AGENTS.md/SOUL.md/preferences.md`）是否启用见 §14（v1 默认不弹窗，靠事件日志可追溯）。
+- **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（当前规则：AI 工具调用 `fs_delete`）见 §4 与配置 `confirm_high_risk`（§11），默认启用。
 - **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
 - **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
 - **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 事实性工作区现状（宿主检测：缺少哪些根文件或三项均存在、科目目录列表或“暂无”）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。宿主不写入任何模板内容或教学规则，现状信息仅供 AI 自行决定是否创建文件。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
@@ -187,6 +188,7 @@ logs/sidecar.log
   - `reasoning.delta {text}`（可选折叠）
   - `tool.started {tool_call_id, name, args_summary}` / `tool.ended {tool_call_id, name, status:"ok|error", result_summary, error?}`
   - `tool.image {tool_call_id, mime, data_base64, width, height}`（截图/图片结果）
+  - `approval.request {approval_id, run_id, conversation_id, subject?, tool, args, args_summary, tool_call_id, timeout_ms}`（AI 高危工具挂起等待用户确认；§4）
   - `panel.draft {panel_path, draft_id, version_preview}` / `panel.saved {panel_path, version}`
   - `subagent.status {subagent_id, parent_run_id, name, status, last_event?}`
   - `run.ended {run_id, status:"completed|cancelled|error", error?}`
@@ -210,6 +212,7 @@ logs/sidecar.log
 - **保存/版本**：保存按钮调 `panel_save`；成功后 tab 版本号刷新、脏标记清除；失败显示错误码与原因（`E_LOCK_TIMEOUT` 提示“面板正被 AI 写入”）。
 - **停止**：顶栏“停止”调 `POST /rpc/run.cancel {run_id}`；正在流的消息标注“已取消”，子代理级联取消，未保存草稿保留。
 - **聊天**：自写消息流；消息气泡、可折叠工具调用块（name/args 摘要/状态/结果摘要，图片结果内联缩略图）、附件卡片、错误行内展示可重试。
+- **高危确认弹窗**：收到 `approval.request` 时前端弹出确认对话框（列出待处理队列、工具、路径与完整参数；经 portal 跨标签页显示）；批准/拒绝调用 `approval.respond`；工具结束或运行结束时移除对应待处理项。
 - **字号**：设置弹窗提供「界面字号」（12–22 px，整数/数值输入，默认 16），保存经 `config.update` 写入 `font_size` 并持久化；前端以根字号 CSS 变量 `--font-size-base` 驱动 `html` 字号，其余界面文本统一使用 rem/em，保存后即时生效（不重启），刷新/切换标签后保持；覆盖顶栏、侧栏文件树、文件查看/编辑、事件页、聊天消息（含 Markdown）、工具块与输入框；面板 iframe 内 AI 编写的 HTML 不随调。Mocha/Latte 两主题共用该变量。
 - **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
 - **聊天会话**：顶栏科目下拉显示当前科目名；聊天页顶部显示当前科目 + 会话下拉（该科目会话列表，持久化上次选中项）+「新建会话」按钮。切换科目/会话只切换当前展示的会话：未加载过的会话向 `chat.history` 拉取，已访问过的会话在内存中按 conversation_id 分桶缓存并继续接收 SSE 更新，切回时保留历史与运行中状态；流式事件按 conversation_id + run_id 路由到对应会话桶，别的会话的 delta 不会画进当前聊天页；后台运行结束或切回时该会话状态正确。发送携带当前 conversation_id，`chat.run` 只在该会话运行；`chat.reset` 只重置当前会话。
@@ -217,7 +220,8 @@ logs/sidecar.log
 
 ## 11. 配置与密钥
 
-- `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", font_size:16, prompt_max_file_chars:16000, events_max_bytes:2000000, limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`font_size` 为界面字号（px，数值 12–22，默认 16），由设置弹窗经 `config.update` 修改；缺省或越界值读取时回落默认 16，`config.update` 传入范围外值返回 `E_INVALID_ARG`。`prompt_max_file_chars` 为系统提示词单文件字符上限（整数 1000–200000，默认 16000；`config.get` 可见，`config.update` 可改，越界/非整数返回 `E_INVALID_ARG`，读取到非法持久化值时回落默认）。`events_max_bytes` 为事件日志轮转阈值（整数 1–1,000,000,000 字节，默认 2,000,000；`config.get`/`config.update` 同上校验）。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入 config（固定默认 50，§7）。`asset.upload` RPC 的 HTTP body 上限 72MB。
+- `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", font_size:16, confirm_high_risk:true, prompt_max_file_chars:16000, events_max_bytes:2000000, limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`font_size` 为界面字号（px，数值 12–22，默认 16），由设置弹窗经 `config.update` 修改；缺省或越界值读取时回落默认 16，`config.update` 传入范围外值返回 `E_INVALID_ARG`。`prompt_max_file_chars` 为系统提示词单文件字符上限（整数 1000–200000，默认 16000；`config.get` 可见，`config.update` 可改，越界/非整数返回 `E_INVALID_ARG`，读取到非法持久化值时回落默认）。`events_max_bytes` 为事件日志轮转阈值（整数 1–1,000,000,000 字节，默认 2,000,000；`config.get`/`config.update` 同上校验）。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入 config（固定默认 50，§7）。`asset.upload` RPC 的 HTTP body 上限 72MB。
+- `confirm_high_risk`：布尔值，默认 `true`；为 `true` 时 AI 发起的 `fs_delete` 执行前需用户经确认弹窗批准（§4）；`config.update` 传入非布尔返回 `E_INVALID_ARG`，读取到非法持久化值时回落 `true`。
 - 密钥：v1 默认 `secrets.json`（0600，不入手工 git，工作区外）；`api_key_env` 支持从环境变量读取优先。OS keyring 作为增强候选（细节见 §14）。
 - 主题：Catppuccin Mocha（深）/ Latte（浅）CSS 变量，`<html data-theme>` 切换，iframe `theme.change` 同步；面板模板注入 `--ctp-*` 变量。
 - `providers.list` RPC 返回 `[{ id, name, models: [{ id, name }] }]`（pi-ai 内置 provider/model 目录，过滤无模型的 provider）。
@@ -231,13 +235,14 @@ logs/sidecar.log
 - 取消：run 取消信号经 Harness abort（`harness.abortTask` / `root.abort`）→ 中断工具、释放租约（未保存面板草稿保留）；已完成的原子提交不回滚。
 - 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；系统提示词单文件 `prompt_max_file_chars`（默认 16000）；事件日志按 `events_max_bytes`（默认 2,000,000 字节）轮转归档。
 - 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 工具只能访问工作区（`.sparkel`/`.git` 对 AI 工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB。
+- 高危确认：仅 AI 工具调用（当前规则：`fs_delete`，`confirm_high_risk=true`）走审批门；待处理审批只存 sidecar 内存、不持久化，进程退出即丢失并视为拒绝。默认 120s 无回应自动拒绝（工具返回 `E_DENIED`）；run 取消、会话重置/删除或 sidecar 关闭时挂起审批自动拒绝；前端用户直接 `fs_delete` RPC 不走此门。
 - 无系统级沙箱执行 AI 代码：面板只跑在 iframe 内；其他代码执行留待后置工具箱。
 
 ## 13. POC 验证项与验收点（按风险排序）
 
 POC 1–6 已跑通。
 
-- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
+- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/risk-confirm-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
 - **测试接口与自检页**：`/poc/run`、`/poc/events` 与 `POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS` 环境变量仅用于 poc1/poc3/poc4 测试（faux provider）；不存在 POC 演示 UI、`/poc/info` 与 `/poc/client-report` 路由。开发自检页 `VerifyApp`（`src/VerifyApp.tsx`、`src/verify.ts` 三项自检）仅在 `?verify=1` 或 `VITE_AUTOCLOSE=1` 时挂载。
 
 1. **pi 接入**（已通过）：三包精确锁版跑通带工具调用的对话；provider 切换（mock/faux 与至少一个真实 provider）成功；pi-durable 重启后恢复会话并跳过已完成工具；`openNodeJsonlStorage`（JSONL + fsync）与 `harness.resume()` 生效。
@@ -255,4 +260,3 @@ POC 1–6 已跑通。
 3. 扫描版 PDF 是否需要 OCR（v1 后置，依赖本机工具属“缺依赖”风险）。
 4. 面板外部资源代理白名单是否进入 v1 之后第一个版本。
 5. git 远端与推送是否需要（v1 仅本地仓库、由 AI 决定提交）。
-6. 高危确认是否启用（`fs_delete`、覆盖 `AGENTS.md`/`SOUL.md`/`preferences.md` 是否要求用户确认；v1 默认不弹窗，靠事件日志可追溯）。

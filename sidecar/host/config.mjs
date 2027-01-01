@@ -42,6 +42,7 @@ export function defaultConfig() {
     workspace_dir: null,
     theme: 'mocha',
     font_size: 16,
+    confirm_high_risk: true,
     prompt_max_file_chars: DEFAULT_PROMPT_MAX_FILE_CHARS,
     events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
     limits: {
@@ -115,6 +116,9 @@ export class ConfigStore {
     if (!validEventsMaxBytes(this.data.events_max_bytes)) {
       this.data.events_max_bytes = base.events_max_bytes;
     }
+    if (typeof this.data.confirm_high_risk !== 'boolean') {
+      this.data.confirm_high_risk = base.confirm_high_risk;
+    }
     return this.data;
   }
 
@@ -173,6 +177,12 @@ export class ConfigStore {
         fail('E_INVALID_ARG', 'font_size must be a number between 12 and 22');
       }
       next.font_size = size;
+    }
+    if (patch.confirm_high_risk !== undefined) {
+      if (typeof patch.confirm_high_risk !== 'boolean') {
+        fail('E_INVALID_ARG', 'confirm_high_risk must be a boolean');
+      }
+      next.confirm_high_risk = patch.confirm_high_risk;
     }
     if (patch.prompt_max_file_chars !== undefined) {
       if (!validPromptMaxFileChars(patch.prompt_max_file_chars)) {

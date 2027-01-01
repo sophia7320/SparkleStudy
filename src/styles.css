@@ -2094,6 +2094,93 @@ iframe {
   border-color: color-mix(in srgb, var(--red) 45%, var(--surface1));
 }
 
+/* ---------- high-risk approval dialog ---------- */
+
+.approval-overlay {
+  z-index: 90;
+}
+
+.approval-card {
+  width: min(560px, 100%);
+}
+
+.approval-item {
+  border: 1px solid var(--surface0);
+  border-left: 2px solid var(--red);
+  border-radius: var(--r-sm);
+  background: var(--base);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.approval-item:last-child {
+  margin-bottom: 0;
+}
+
+.approval-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.approval-tool {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--red);
+}
+
+.approval-path {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  word-break: break-all;
+}
+
+.approval-args {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--surface0);
+  border-radius: var(--r-sm);
+  background: var(--crust);
+  color: var(--subtext1);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.approval-actions button {
+  padding: 6px 14px;
+  font-size: var(--fs-sm);
+}
+
+.approval-approve {
+  background: color-mix(in srgb, var(--red) 14%, var(--surface0));
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 34%, var(--surface1));
+}
+
+.approval-approve:hover {
+  background: color-mix(in srgb, var(--red) 24%, var(--surface0));
+}
+
+.approval-error {
+  margin: 0 0 10px;
+  color: var(--red);
+  font-size: var(--fs-sm);
+}
+
 /* ---------- settings ---------- */
 
 .settings-input {
