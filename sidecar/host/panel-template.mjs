@@ -200,6 +200,12 @@ const BRIDGE_SCRIPT = `(function () {
       if (fields && typeof fields.lineno === 'number') payload.lineno = fields.lineno;
       if (fields && typeof fields.colno === 'number') payload.colno = fields.colno;
       if (fields && fields.reason !== undefined) payload.reason = truncateText(fields.reason, 500);
+      if (fields && fields.violatedDirective !== undefined) payload.violatedDirective = truncateText(fields.violatedDirective, 120);
+      if (fields && fields.effectiveDirective !== undefined) payload.effectiveDirective = truncateText(fields.effectiveDirective, 120);
+      if (fields && fields.blockedURI !== undefined) payload.blockedURI = truncateText(fields.blockedURI, 300);
+      if (fields && fields.sourceFile !== undefined) payload.sourceFile = truncateText(fields.sourceFile, 200);
+      if (fields && typeof fields.lineNumber === 'number') payload.lineNumber = fields.lineNumber;
+      if (fields && typeof fields.columnNumber === 'number') payload.columnNumber = fields.columnNumber;
       post(bridgeMsg('error', payload));
     } catch (e) {}
   }
@@ -251,6 +257,22 @@ const BRIDGE_SCRIPT = `(function () {
       reportAutoError('console.error', { message: message });
     };
   }
+  document.addEventListener('securitypolicyviolation', function (ev) {
+    try {
+      if (!ev) return;
+      var directive = String(ev.effectiveDirective || ev.violatedDirective || '');
+      var blocked = String(ev.blockedURI || 'inline');
+      reportAutoError('csp', {
+        message: directive + ' blocked ' + blocked,
+        violatedDirective: ev.violatedDirective,
+        effectiveDirective: directive,
+        blockedURI: blocked,
+        sourceFile: ev.sourceFile || ev.documentURI || '',
+        lineNumber: typeof ev.lineNumber === 'number' ? ev.lineNumber : undefined,
+        columnNumber: typeof ev.columnNumber === 'number' ? ev.columnNumber : undefined
+      });
+    } catch (e) {}
+  });
   var MIN_SCALE = 0.1;
   var MAX_SCALE = 8;
   var worldView = { x: 0, y: 0, scale: 1 };

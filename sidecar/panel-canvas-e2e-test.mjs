@@ -748,6 +748,9 @@ window.__triggerFlood = function () {
     })(i);
   }
 };
+window.__triggerCsp = function () {
+  return fetch('https://example.invalid/csp-probe').catch(function () {});
+};
 window.ss.ready();
 </script>
 <script>throw new Error('boom-load');</script>
@@ -1712,6 +1715,66 @@ async function main() {
       (e) => e.type === 'error' && e.payload?.auto === true && String(e.payload?.message).includes('dup-flood'),
     ).length;
     check('bridge-auto-error-dedupes-identical', dupCount === 1, `dupCount=${dupCount}`);
+
+    await sleep(1100);
+    await page.iframeEval(`(() => {
+      window.__triggerCsp();
+      window.__triggerCsp();
+      return true;
+    })()`);
+    await waitFor(async () => {
+      const log = await rpc.ok('panel_events');
+      return log.events.some(
+        (e) =>
+          e.type === 'error' &&
+          e.payload?.auto === true &&
+          e.payload?.kind === 'csp' &&
+          String(e.payload?.blockedURI).includes('example.invalid'),
+      );
+    }, 5000, 'auto csp violation');
+    await sleep(300);
+    const cspLog = await rpc.ok('panel_events');
+    const cspEvents = cspLog.events.filter(
+      (e) =>
+        e.type === 'error' &&
+        e.payload?.auto === true &&
+        e.payload?.kind === 'csp' &&
+        String(e.payload?.blockedURI).includes('example.invalid'),
+    );
+    const cspErr = cspEvents[0];
+    const cspHostLines = fs.existsSync(autoEventsPath)
+      ? fs
+          .readFileSync(autoEventsPath, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+          .filter(
+            (l) =>
+              l.kind === 'panel.error' &&
+              l.payload?.panel_path === 'math/zerr.html' &&
+              l.payload?.payload?.auto === true &&
+              l.payload?.payload?.kind === 'csp',
+          )
+      : [];
+    check(
+      'bridge-auto-captures-csp-violation',
+      Boolean(cspErr) &&
+        cspErr.payload?.violatedDirective === 'connect-src' &&
+        cspErr.payload?.effectiveDirective === 'connect-src' &&
+        String(cspErr.payload?.blockedURI).includes('example.invalid') &&
+        String(cspErr.payload?.message).includes('connect-src blocked') &&
+        typeof cspErr.payload?.sourceFile === 'string' &&
+        typeof cspErr.payload?.lineNumber === 'number' &&
+        typeof cspErr.payload?.columnNumber === 'number' &&
+        cspEvents.filter((e) => String(e.payload?.message).includes('example.invalid')).length === 1 &&
+        cspHostLines.length === 1 &&
+        cspHostLines[0].source === 'panel' &&
+        cspHostLines[0].actor === 'user' &&
+        cspHostLines[0].payload?.payload?.kind === 'csp' &&
+        cspHostLines[0].payload?.payload?.auto === true,
+      `cspEvents=${cspEvents.length} hostLines=${cspHostLines.length} payload=${JSON.stringify(cspErr?.payload)}`,
+    );
 
     await sleep(1100);
     await page.iframeEval(`window.__triggerFlood(); true`);
