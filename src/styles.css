@@ -883,8 +883,19 @@ iframe {
   border-color: var(--surface1);
 }
 
-.sidebar-file {
+.sidebar-file,
+.sidebar-dir {
   font: 0.75rem/1.4 ui-monospace, monospace;
+}
+
+.sidebar-dir {
+  color: var(--subtext1);
+}
+
+.sidebar-arrow {
+  display: inline-block;
+  width: 1em;
+  color: var(--subtext0);
 }
 
 .sidebar-structure {
