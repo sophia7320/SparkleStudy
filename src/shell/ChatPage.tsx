@@ -292,6 +292,8 @@ export function ChatPage({
   const keySeqRef = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const inputComposingRef = useRef(false);
+  const refInputComposingRef = useRef(false);
   const handledChatTaskRef = useRef(0);
   const createSeqRef = useRef(0);
   const creatingRef = useRef(false);
@@ -1793,8 +1795,15 @@ export function ChatPage({
           rows={2}
           value={input}
           onChange={(ev) => setInput(ev.target.value)}
+          onCompositionStart={() => {
+            inputComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            inputComposingRef.current = false;
+          }}
           onKeyDown={(ev) => {
             if (ev.key === 'Enter' && !ev.shiftKey) {
+              if (ev.nativeEvent.isComposing || ev.keyCode === 229 || inputComposingRef.current) return;
               ev.preventDefault();
               void send();
             }
@@ -1810,8 +1819,15 @@ export function ChatPage({
               type="text"
               value={refPath}
               onChange={(ev) => setRefPath(ev.target.value)}
+              onCompositionStart={() => {
+                refInputComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                refInputComposingRef.current = false;
+              }}
               onKeyDown={(ev) => {
                 if (ev.key === 'Enter') {
+                  if (ev.nativeEvent.isComposing || ev.keyCode === 229 || refInputComposingRef.current) return;
                   ev.preventDefault();
                   void grantFolder(refPath);
                 } else if (ev.key === 'Escape') {

@@ -1299,6 +1299,122 @@ async function main() {
       jsonOptions.count === 2 && jsonOptions.expanded.every((value) => value === 'true'),
       JSON.stringify(jsonOptions),
     );
+
+    // IME composition Enter must not send/grant; normal Enter after compositionend still does
+    const extRefDir = path.join(rootDir, 'ext-ref');
+    fs.mkdirSync(extRefDir, { recursive: true });
+    fs.writeFileSync(path.join(extRefDir, 'ref-note.txt'), 'EXT_REF_NOTE\n', 'utf8');
+    await waitIdle(page);
+    await setField(page, `document.querySelector('.chat-input')`, 'ime-enter-not-sent');
+    const imeComposeState = await page.eval(`(() => {
+      const ta = document.querySelector('.chat-input');
+      ta.focus();
+      const before = document.querySelectorAll('.chat-msg.chat-user').length;
+      ta.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true, bubbles: true, cancelable: true }));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: false, bubbles: true, cancelable: true }));
+      return { value: ta.value, users: document.querySelectorAll('.chat-msg.chat-user').length, before };
+    })()`);
+    await sleep(200);
+    const imeStillIdle = await page.eval(`({
+      value: document.querySelector('.chat-input')?.value ?? '',
+      users: document.querySelectorAll('.chat-msg.chat-user').length,
+      run: document.querySelector('.shell-run-label')?.textContent ?? '',
+    })`);
+    check(
+      'ime-chat-enter-ignored-while-composing',
+      imeComposeState.value === 'ime-enter-not-sent' &&
+        imeComposeState.users === imeComposeState.before &&
+        imeStillIdle.value === 'ime-enter-not-sent' &&
+        imeStillIdle.users === imeComposeState.before &&
+        imeStillIdle.run === '空闲',
+      JSON.stringify({ imeComposeState, imeStillIdle }),
+    );
+    await page.eval(`(() => {
+      const ta = document.querySelector('.chat-input');
+      ta.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      return true;
+    })()`);
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-msg.chat-user .chat-bubble')).some((el) => (el.textContent ?? '').includes('ime-enter-not-sent'))`,
+      'normal Enter sends chat',
+    );
+    await waitIdle(page);
+    const normalEnterState = await page.eval(`({
+      users: document.querySelectorAll('.chat-msg.chat-user').length,
+      value: document.querySelector('.chat-input')?.value ?? '',
+      reply: Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).some((el) => (el.textContent ?? '').includes('ime-enter-not-sent')),
+    })`);
+    check(
+      'ime-chat-enter-sends-after-composition-end',
+      normalEnterState.users === imeComposeState.before + 1 &&
+        normalEnterState.value === '' &&
+        normalEnterState.reply === true,
+      JSON.stringify(normalEnterState),
+    );
+
+    const refDirName = path.basename(extRefDir);
+    await clickSelector(page, `document.querySelector('.chat-ref-btn')`);
+    await page.waitFor(`Boolean(document.querySelector('.chat-ref-input'))`, 'ref path input open');
+    await setField(page, `document.querySelector('.chat-ref-input')`, extRefDir);
+    const refComposeState = await page.eval(`(() => {
+      const el = document.querySelector('.chat-ref-input');
+      el.focus();
+      const users = document.querySelectorAll('.chat-msg.chat-user').length;
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: false, bubbles: true, cancelable: true }));
+      return {
+        value: el.value,
+        open: Boolean(document.querySelector('.chat-ref-input')),
+        users,
+        chips: document.querySelectorAll('.chat-ref-chip').length,
+      };
+    })()`);
+    await sleep(200);
+    const refStillOpen = await page.eval(`({
+      value: document.querySelector('.chat-ref-input')?.value ?? '',
+      open: Boolean(document.querySelector('.chat-ref-input')),
+      users: document.querySelectorAll('.chat-msg.chat-user').length,
+      chips: document.querySelectorAll('.chat-ref-chip').length,
+      error: document.querySelector('.chat-ref-error')?.textContent ?? '',
+    })`);
+    check(
+      'ime-ref-enter-ignored-while-composing',
+      refComposeState.value === extRefDir &&
+        refComposeState.open === true &&
+        refComposeState.chips === 0 &&
+        refStillOpen.open === true &&
+        refStillOpen.value === extRefDir &&
+        refStillOpen.users === refComposeState.users &&
+        refStillOpen.chips === 0 &&
+        refStillOpen.error === '',
+      JSON.stringify({ refComposeState, refStillOpen }),
+    );
+    await page.eval(`(() => {
+      const el = document.querySelector('.chat-ref-input');
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      return true;
+    })()`);
+    await page.waitFor(
+      `document.querySelectorAll('.chat-ref-chip').length === 1 && !document.querySelector('.chat-ref-input')`,
+      'normal Enter grants ref folder',
+    );
+    const refGranted = await page.eval(`({
+      chips: Array.from(document.querySelectorAll('.chat-ref-chip .chat-ref-name')).map((el) => el.textContent ?? ''),
+      users: document.querySelectorAll('.chat-msg.chat-user').length,
+      error: document.querySelector('.chat-ref-error')?.textContent ?? '',
+    })`);
+    check(
+      'ime-ref-enter-grants-after-composition-end',
+      refGranted.chips.length === 1 &&
+        refGranted.chips[0].includes(refDirName) &&
+        refGranted.users === refComposeState.users &&
+        refGranted.error === '',
+      JSON.stringify(refGranted),
+    );
   } finally {
     if (chrome) await chrome.stop().catch(() => {});
     if (staticServer) {
