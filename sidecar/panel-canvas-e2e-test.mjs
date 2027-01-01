@@ -723,6 +723,32 @@ window.ss.post('fetch', { url: 'http://127.0.0.1:9/pre-ready' }, 'pre-ready-fetc
 window.__sendReady = function () { window.__origReady.call(window.ss); };
 </script></body></html>`;
 
+const AUTO_ERROR_PANEL = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;padding:16px;background:#ffffff;color:#111111;font-family:sans-serif;}
+</style></head>
+<body><div id="autoerr">AUTO_ERROR_PANEL</div>
+<script>
+window.__triggerTimerThrow = function () {
+  setTimeout(function () { throw new Error('boom-timer'); }, 0);
+};
+window.__triggerDupFlood = function () {
+  for (var i = 0; i < 10; i++) {
+    setTimeout(function () { throw new Error('dup-flood'); }, 0);
+  }
+};
+window.__triggerFlood = function () {
+  for (var i = 0; i < 100; i++) {
+    (function (n) {
+      setTimeout(function () { throw new Error('flood-' + n); }, 0);
+    })(i);
+  }
+};
+window.ss.ready();
+</script>
+<script>throw new Error('boom-load');</script>
+</body></html>`;
+
 const EARLY_READY_PANEL = `<!doctype html>
 <html><head><meta charset="utf-8"><style>
 body{margin:0;padding:16px;background:#ffffff;color:#111111;font-family:sans-serif;}
@@ -790,6 +816,7 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'math', 'simple.html'), SIMPLE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'probe.html'), PROBE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'zbridge.html'), BRIDGE_PANEL, 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'zerr.html'), AUTO_ERROR_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'early.html'), EARLY_READY_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'n2target.html'), N2_TARGET_PANEL, 'utf8');
 
@@ -1541,6 +1568,124 @@ async function main() {
       capReloaded.image_unavailable === true &&
         capReloaded.attempts?.some((a) => a.error === 'panel_reloaded'),
       JSON.stringify(capReloaded),
+    );
+
+    // ---------- 9a) auto runtime/console error capture with bridge throttle ----------
+    await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/zerr.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('AUTO_ERROR_PANEL') === true`,
+      'auto error panel srcdoc',
+    );
+    await page.waitForIframe(`typeof window.__triggerFlood === 'function'`, 'auto error panel script loaded');
+    await waitFor(async () => {
+      const log = await rpc.ok('panel_events');
+      return log.events.some(
+        (e) =>
+          e.type === 'error' &&
+          e.payload?.auto === true &&
+          e.payload?.kind === 'error' &&
+          String(e.payload?.message).includes('boom-load'),
+      );
+    }, 5000, 'auto window error from panel load');
+    await page.iframeEval(`(() => {
+      window.__triggerTimerThrow();
+      Promise.reject(new Error('boom-reject'));
+      console.error('boom-console', { code: 42 });
+      return true;
+    })()`);
+    await waitFor(async () => {
+      const log = await rpc.ok('panel_events');
+      const auto = log.events.filter((e) => e.type === 'error' && e.payload?.auto === true);
+      return (
+        auto.some((e) => e.payload?.kind === 'error' && String(e.payload?.message).includes('boom-timer')) &&
+        auto.some((e) => e.payload?.kind === 'unhandledrejection' && String(e.payload?.message).includes('boom-reject')) &&
+        auto.some((e) => e.payload?.kind === 'console.error' && String(e.payload?.message).includes('boom-console'))
+      );
+    }, 5000, 'auto timer error, rejection and console.error');
+    const autoLog = await rpc.ok('panel_events');
+    const autoEvents = autoLog.events.filter((e) => e.type === 'error' && e.payload?.auto === true);
+    const loadErr = autoEvents.find((e) => e.payload?.kind === 'error' && String(e.payload?.message).includes('boom-load'));
+    const timerErr = autoEvents.find((e) => e.payload?.kind === 'error' && String(e.payload?.message).includes('boom-timer'));
+    const rejErr = autoEvents.find(
+      (e) => e.payload?.kind === 'unhandledrejection' && String(e.payload?.message).includes('boom-reject'),
+    );
+    const consoleErr = autoEvents.find(
+      (e) => e.payload?.kind === 'console.error' && String(e.payload?.message).includes('boom-console'),
+    );
+    const autoEventsPath = path.join(ws, 'math', '.sparkel', 'events.jsonl');
+    const autoHostLines = fs.existsSync(autoEventsPath)
+      ? fs
+          .readFileSync(autoEventsPath, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+          .filter(
+            (l) =>
+              l.kind === 'panel.error' &&
+              l.payload?.panel_path === 'math/zerr.html' &&
+              l.payload?.payload?.auto === true,
+          )
+      : [];
+    check(
+      'bridge-auto-captures-runtime-rejection-console',
+      Boolean(loadErr && timerErr && rejErr && consoleErr) &&
+        typeof loadErr.payload?.stack === 'string' &&
+        loadErr.payload.stack.length > 0 &&
+        typeof rejErr.payload?.reason === 'string' &&
+        rejErr.payload.reason.includes('boom-reject') &&
+        consoleErr.payload?.message.includes('{"code":42}') &&
+        ['error', 'unhandledrejection', 'console.error'].every((kind) =>
+          autoHostLines.some(
+            (l) =>
+              l.source === 'panel' &&
+              l.actor === 'user' &&
+              l.payload?.payload?.kind === kind &&
+              l.payload?.payload?.auto === true,
+          ),
+        ),
+      `bridgeKinds=${autoEvents.map((e) => e.payload?.kind).join(',')} hostRecords=${autoHostLines.length}`,
+    );
+
+    await page.iframeEval(`window.__triggerDupFlood(); true`);
+    await waitFor(async () => {
+      const log = await rpc.ok('panel_events');
+      return log.events.some(
+        (e) => e.type === 'error' && e.payload?.auto === true && String(e.payload?.message).includes('dup-flood'),
+      );
+    }, 5000, 'duplicate flood first error');
+    await sleep(300);
+    const dupLog = await rpc.ok('panel_events');
+    const dupCount = dupLog.events.filter(
+      (e) => e.type === 'error' && e.payload?.auto === true && String(e.payload?.message).includes('dup-flood'),
+    ).length;
+    check('bridge-auto-error-dedupes-identical', dupCount === 1, `dupCount=${dupCount}`);
+
+    await sleep(1100);
+    await page.iframeEval(`window.__triggerFlood(); true`);
+    await waitFor(async () => {
+      const log = await rpc.ok('panel_events');
+      return log.events.some(
+        (e) => e.type === 'error' && e.payload?.auto === true && String(e.payload?.message).includes('flood-'),
+      );
+    }, 5000, 'flood first error');
+    await sleep(400);
+    const floodLog = await rpc.ok('panel_events');
+    const floodEvents = floodLog.events.filter(
+      (e) => e.type === 'error' && e.payload?.auto === true && String(e.payload?.message).includes('flood-'),
+    );
+    const floodDistinct = floodEvents.filter((e) => !String(e.payload?.message).includes('dup-flood')).length;
+    const allFloodDistinct = new Set(
+      floodEvents.map((e) => String(e.payload?.message)).filter((m) => m.includes('flood-') && !m.includes('dup-flood')),
+    ).size;
+    check(
+      'bridge-auto-error-flood-throttled',
+      allFloodDistinct >= 1 && allFloodDistinct <= 10 && floodDistinct < 100,
+      `distinct=${allFloodDistinct} records=${floodDistinct}`,
     );
 
     // ---------- 9b) ready on the bound port before host iframe load keeps the bridge usable ----------

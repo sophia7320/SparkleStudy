@@ -150,6 +150,107 @@ const BRIDGE_SCRIPT = `(function () {
     onInit: null,
     onTheme: null
   };
+  // Auto-capture panel failures for the host before panel code runs; local throttle/dedupe keeps a
+  // throwing loop from flooding the host bridge rate limit (50/s).
+  var AUTO_ERROR_LIMIT = 5;
+  var AUTO_ERROR_WINDOW_MS = 1000;
+  var AUTO_ERROR_DEDUPE_MS = 2000;
+  var autoErrorTimes = [];
+  var autoErrorSeen = {};
+  function truncateText(value, max) {
+    var text = '';
+    try { text = value === undefined || value === null ? '' : String(value); } catch (e) { text = ''; }
+    return text.length > max ? text.slice(0, max) : text;
+  }
+  function safeStringify(value) {
+    try {
+      if (typeof value === 'string') return value;
+      if (value instanceof Error) return value.message ? String(value.message) : String(value.name || 'Error');
+      if (value === undefined) return 'undefined';
+      if (value !== null && typeof value === 'object') return JSON.stringify(value);
+      return String(value);
+    } catch (e) {
+      return '[unserializable]';
+    }
+  }
+  function reportAutoError(kind, fields) {
+    try {
+      var now = Date.now();
+      var message = truncateText(fields && fields.message, 500) || '(no message)';
+      var key = kind + '|' + message;
+      var last = autoErrorSeen[key];
+      if (last !== undefined && now - last < AUTO_ERROR_DEDUPE_MS) return;
+      var kept = [];
+      for (var i = 0; i < autoErrorTimes.length; i++) {
+        if (now - autoErrorTimes[i] < AUTO_ERROR_WINDOW_MS) kept.push(autoErrorTimes[i]);
+      }
+      autoErrorTimes = kept;
+      if (kept.length >= AUTO_ERROR_LIMIT) return;
+      var keys = Object.keys(autoErrorSeen);
+      if (keys.length > 100) {
+        for (var j = 0; j < keys.length; j++) {
+          if (now - autoErrorSeen[keys[j]] >= AUTO_ERROR_DEDUPE_MS) delete autoErrorSeen[keys[j]];
+        }
+      }
+      kept.push(now);
+      autoErrorSeen[key] = now;
+      var payload = { auto: true, kind: kind, message: message };
+      if (fields && fields.stack) payload.stack = truncateText(fields.stack, 1500);
+      if (fields && fields.source) payload.source = truncateText(fields.source, 200);
+      if (fields && typeof fields.lineno === 'number') payload.lineno = fields.lineno;
+      if (fields && typeof fields.colno === 'number') payload.colno = fields.colno;
+      if (fields && fields.reason !== undefined) payload.reason = truncateText(fields.reason, 500);
+      post(bridgeMsg('error', payload));
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (ev) {
+    try {
+      if (ev && ev.target && ev.target !== window) return;
+      var err = ev && ev.error;
+      var message = (ev && ev.message) || (err && err.message) || safeStringify(err) || 'Uncaught error';
+      reportAutoError('error', {
+        message: message,
+        stack: err && err.stack ? err.stack : '',
+        source: (ev && ev.filename) || '',
+        lineno: ev && typeof ev.lineno === 'number' ? ev.lineno : undefined,
+        colno: ev && typeof ev.colno === 'number' ? ev.colno : undefined
+      });
+    } catch (e) {}
+  }, true);
+  window.addEventListener('unhandledrejection', function (ev) {
+    try {
+      var reason = ev ? ev.reason : undefined;
+      var message = '';
+      var stack = '';
+      if (reason && typeof reason === 'object' && reason.message) {
+        message = String(reason.message);
+        stack = reason.stack || '';
+      } else {
+        message = safeStringify(reason);
+      }
+      reportAutoError('unhandledrejection', {
+        message: message,
+        stack: stack,
+        reason: safeStringify(reason)
+      });
+    } catch (e) {}
+  }, true);
+  var originalConsoleError =
+    typeof console !== 'undefined' && typeof console.error === 'function' ? console.error.bind(console) : null;
+  if (typeof console !== 'undefined') {
+    console.error = function () {
+      var message = '';
+      try {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) parts.push(safeStringify(arguments[i]));
+        message = parts.join(' ');
+      } catch (e) {}
+      if (originalConsoleError) {
+        try { originalConsoleError.apply(console, arguments); } catch (e) {}
+      }
+      reportAutoError('console.error', { message: message });
+    };
+  }
   var MIN_SCALE = 0.1;
   var MAX_SCALE = 8;
   var worldView = { x: 0, y: 0, scale: 1 };
