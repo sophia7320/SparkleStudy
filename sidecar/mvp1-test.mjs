@@ -451,10 +451,12 @@ async function main() {
   let sidecarB = null;
   let sidecarC = null;
   let sidecarD = null;
+  let sidecarE = null;
   let sseA = null;
   let sseB = null;
   let sseC = null;
   let sseD = null;
+  let sseE = null;
 
   try {
     sidecarA = await startSidecar(sidecarEnv, { stripKeys: stripProviderKeys });
@@ -777,6 +779,9 @@ async function main() {
         sysText.includes('ROOT_SOUL_MARKER') &&
         sysText.includes('ROOT_PREFS_MARKER_V2') &&
         sysText.includes('STRUCTURE_MARKER') &&
+        sysText.includes('工作区现状（宿主检测）') &&
+        sysText.includes('AGENTS.md、SOUL.md、preferences.md 均已存在') &&
+        sysText.includes('科目目录：math') &&
         !sysText.includes('root-note.md content that is not a root file'),
       `systemTextLen=${sysText.length} roles=${(helloTrace?.roles ?? []).join(',')}`,
     );
@@ -1214,6 +1219,78 @@ async function main() {
       evidence.realCall = { skipped: true, reason: 'DEEPSEEK_API_KEY not set' };
     }
 
+    // ---------- empty workspace onboarding: root chat.run + factual prompt + AI-created files ----------
+    const onboardAppdata = path.join(rootDir, 'onboard-appdata');
+    const onboardWs = path.join(rootDir, 'onboard-ws');
+    const onboardTrace = path.join(rootDir, 'onboard-trace.jsonl');
+    sidecarE = await startSidecar(
+      { SPARKEL_APPDATA: onboardAppdata, MVP1_TRACE: onboardTrace, ...GIT_OFF },
+      { stripKeys: stripProviderKeys },
+    );
+    const E = client(sidecarE.port, sidecarE.token);
+    await E.ok('workspace.use', { path: onboardWs });
+    await E.ok('config.update', { provider: 'faux', model: 'faux-1' });
+    sseE = openSse(sidecarE.port, sidecarE.token, '/events');
+    await waitFor(() => sseE.events.some((e) => e.type === 'hello'), 5000, 'SSE E hello');
+    const onboardBefore = await E.ok('fs_list', { path: '.' });
+    const onboardPanelsBefore = await E.ok('panel_list', {});
+    const onboardMessage =
+      '请查看当前工作区，按你的理解创建 AGENTS.md、SOUL.md、preferences.md，并建立第一个科目目录与 STRUCTURE.md';
+    const onboardRun = await E.ok('chat.run', { message: onboardMessage });
+    await waitFor(
+      () => sseE.events.some((e) => e.type === 'run.ended' && e.run_id === onboardRun.run_id),
+      10000,
+      'onboard run.ended',
+    );
+    const onboardEnded = sseE.events.find((e) => e.type === 'run.ended' && e.run_id === onboardRun.run_id);
+    const onboardTraceEntry = fs
+      .readFileSync(onboardTrace, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .find((entry) => entry.userText === onboardMessage);
+    const onboardSysText = onboardTraceEntry?.systemText ?? '';
+    const onboardAfter = await E.ok('fs_list', { path: '.' });
+    const onboardUserAfter = await E.ok('user_list', { path: '.', recursive: true });
+    const onboardPanelsAfter = await E.ok('panel_list', {});
+    const onboardAgentsRead = await E.ok('fs_read', { path: 'AGENTS.md' });
+    const beforeNames = onboardBefore.entries.map((e) => e.name);
+    const afterNames = onboardAfter.entries.map((e) => e.name);
+    const userAfterNames = onboardUserAfter.entries.map((e) => e.name);
+    check(
+      'system-prompt-empty-workspace',
+      onboardRun.subject === null &&
+        onboardEnded?.status === 'completed' &&
+        onboardSysText.includes('工作区现状（宿主检测）') &&
+        onboardSysText.includes('缺少 AGENTS.md、SOUL.md、preferences.md') &&
+        onboardSysText.includes('科目目录：暂无') &&
+        !onboardSysText.includes('## AGENTS.md') &&
+        !onboardSysText.includes('## math/STRUCTURE.md') &&
+        !onboardSysText.includes('STRUCTURE_MARKER'),
+      `sysLen=${onboardSysText.length} subject=${String(onboardRun.subject)}`,
+    );
+    check(
+      'empty-workspace-onboarding-flow',
+      !beforeNames.includes('AGENTS.md') &&
+        !beforeNames.includes('SOUL.md') &&
+        !beforeNames.includes('preferences.md') &&
+        !beforeNames.includes('math') &&
+        onboardPanelsBefore.panels.length === 0 &&
+        afterNames.includes('AGENTS.md') &&
+        afterNames.includes('SOUL.md') &&
+        afterNames.includes('preferences.md') &&
+        afterNames.includes('math') &&
+        userAfterNames.includes('math/STRUCTURE.md') &&
+        userAfterNames.includes('math/welcome.html') &&
+        onboardPanelsAfter.panels.some((p) => p.path === 'math/welcome.html' && p.subject === 'math') &&
+        onboardAgentsRead.content.includes('ONBOARD_AGENTS_MARKER'),
+      `before=${beforeNames.join(',')} after=${afterNames.join(',')} panels=${onboardPanelsAfter.panels.length}`,
+    );
+    sseE.close();
+    sseE = null;
+    await sidecarE.stop();
+    sidecarE = null;
+
     evidence.providers = {
       count: providers.length,
       deepseekModels: deepseek?.models?.slice(0, 3).map((m) => m.id) ?? [],
@@ -1247,7 +1324,8 @@ async function main() {
     sseB?.close();
     sseC?.close();
     sseD?.close();
-    for (const sidecar of [sidecarA, sidecarB, sidecarC, sidecarD]) {
+    sseE?.close();
+    for (const sidecar of [sidecarA, sidecarB, sidecarC, sidecarD, sidecarE]) {
       if (sidecar) await sidecar.stop().catch(() => {});
     }
     for (const child of children) {

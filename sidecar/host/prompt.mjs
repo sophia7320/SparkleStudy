@@ -5,6 +5,7 @@ import { resolveSubject } from './events.mjs';
 export const DEFAULT_PROMPT_MAX_FILE_CHARS = 16000;
 
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
+const HIDDEN_DIRS = new Set(['.git', '.sparkel']);
 
 function readIfFile(abs) {
   try {
@@ -22,8 +23,21 @@ function injectContent(abs, rel, maxFileChars) {
   return `${content.slice(0, maxFileChars)}\n\n[内容已截断：超过 ${maxFileChars} 字符上限，完整内容可用 fs_read 读取 ${rel}]`;
 }
 
+function listSubjectDirs(root) {
+  try {
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !HIDDEN_DIRS.has(entry.name))
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Assemble the chat system prompt at run start: base instructions + optional root files
+ * Assemble the chat system prompt at run start: base instructions + factual workspace
+ * status (missing root files / subject directories) + optional root files
  * (AGENTS.md, SOUL.md, preferences.md) + optional <subject>/STRUCTURE.md.
  * Each injected file is capped at maxFileChars; longer files get a truncation marker.
  */
@@ -43,6 +57,14 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 根文件 AGENTS.md、SOUL.md、preferences.md 由你维护，用户也可以直接编辑。',
     '- 其余工具（资源锁、面板、子代理、素材、git）按其说明使用。',
   ];
+  const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);
+  const subjectDirs = listSubjectDirs(root);
+  lines.push(
+    '',
+    '工作区现状（宿主检测）：',
+    `- 根文件：${missingRoot.length > 0 ? `缺少 ${missingRoot.join('、')}` : `${ROOT_FILES.join('、')} 均已存在`}`,
+    `- 科目目录：${subjectDirs.length > 0 ? subjectDirs.join('、') : '暂无'}`,
+  );
   for (const name of ROOT_FILES) {
     const content = injectContent(path.join(root, name), name, maxFileChars);
     if (content !== null) lines.push('', `## ${name}`, '', content);

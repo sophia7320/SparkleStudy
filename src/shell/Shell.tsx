@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PanelWorkspace } from '../PanelWorkspace';
 import { WorkspacePanel } from '../WorkspacePanel';
 import { resolveSidecarBase, rpc, SidecarRpcError } from '../sidecar-rpc';
@@ -9,6 +9,11 @@ import { ChatPage } from './ChatPage';
 import { SettingsModal, type AppConfig } from './SettingsModal';
 
 export type Theme = 'mocha' | 'latte';
+
+const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
+const ONBOARDING_MESSAGE =
+  '请查看当前工作区，按你的理解创建 AGENTS.md、SOUL.md、preferences.md，并建立第一个科目目录与 STRUCTURE.md';
+const onboardingDismissedKey = (dir: string) => `sparkel.onboarding.dismissed:${dir}`;
 
 function errorText(err: unknown): string {
   if (err instanceof SidecarRpcError) return `${err.code}: ${err.message}`;
@@ -23,8 +28,16 @@ export function Shell() {
   );
   const [workspaceDir, setWorkspaceDir] = useState<string | null>(null);
   const [wsLoaded, setWsLoaded] = useState(false);
-  const [subjects, setSubjects] = useState<string[]>([]);
+  const [rootInfo, setRootInfo] = useState<{ loaded: boolean; subjects: string[]; missing: string[] }>({
+    loaded: false,
+    subjects: [],
+    missing: ROOT_FILES,
+  });
   const [subject, setSubject] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [onboardingMessage, setOnboardingMessage] = useState(ONBOARDING_MESSAGE);
+  const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
   const [filePath, setFilePath] = useState<string | null>(null);
   const [eventsOpen, setEventsOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -34,6 +47,10 @@ export function Shell() {
   const [running, setRunning] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const chatControl = useRef<{ stop?: () => void }>({});
+  const autoSelectSubject = useRef(true);
+  const subjects = rootInfo.subjects;
+  const refreshWorkspace = useCallback(() => setRefreshToken((t) => t + 1), []);
+  const consumeQueuedPrompt = useCallback(() => setQueuedPrompt(null), []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -80,10 +97,24 @@ export function Shell() {
   }, []);
 
   useEffect(() => {
-    if (!base || !workspaceDir) {
-      setSubjects([]);
+    autoSelectSubject.current = true;
+    setRootInfo({ loaded: false, subjects: [], missing: ROOT_FILES });
+  }, [base, workspaceDir]);
+
+  useEffect(() => {
+    if (!workspaceDir) {
+      setOnboardingDismissed(false);
       return;
     }
+    try {
+      setOnboardingDismissed(localStorage.getItem(onboardingDismissedKey(workspaceDir)) === '1');
+    } catch {
+      setOnboardingDismissed(false);
+    }
+  }, [workspaceDir]);
+
+  useEffect(() => {
+    if (!base || !workspaceDir) return;
     let alive = true;
     void rpc<{ entries: { name: string; type: string }[] }>(base, 'fs_list', { path: '.' })
       .then((res) => {
@@ -91,8 +122,24 @@ export function Shell() {
         const dirs = res.entries
           .filter((e) => e.type === 'dir' && !e.name.includes('/'))
           .map((e) => e.name);
-        setSubjects(dirs);
-        setSubject((prev) => (prev && dirs.includes(prev) ? prev : (dirs[0] ?? null)));
+        const present = new Set(
+          res.entries.filter((e) => e.type === 'file' && !e.name.includes('/')).map((e) => e.name),
+        );
+        setRootInfo({
+          loaded: true,
+          subjects: dirs,
+          missing: ROOT_FILES.filter((name) => !present.has(name)),
+        });
+        if (autoSelectSubject.current) {
+          autoSelectSubject.current = false;
+          setSubject((prev) => (prev && dirs.includes(prev) ? prev : (dirs[0] ?? null)));
+          return;
+        }
+        setSubject((prev) => {
+          if (prev && dirs.includes(prev)) return prev;
+          if (prev === null) return null;
+          return dirs[0] ?? null;
+        });
       })
       .catch((e) => {
         if (alive) setBanner(errorText(e));
@@ -100,7 +147,7 @@ export function Shell() {
     return () => {
       alive = false;
     };
-  }, [base, workspaceDir]);
+  }, [base, workspaceDir, refreshToken]);
 
   const toggleTheme = () => {
     const next: Theme = theme === 'mocha' ? 'latte' : 'mocha';
@@ -112,6 +159,39 @@ export function Shell() {
     config?.provider && config?.model ? `${config.provider}/${config.model}` : '未配置模型';
 
   const showWorkspacePicker = pickerOpen || (wsLoaded && workspaceDir === null);
+
+  const onboardingVisible =
+    workspaceDir !== null &&
+    rootInfo.loaded &&
+    !onboardingDismissed &&
+    (rootInfo.missing.length > 0 || subjects.length === 0);
+  const onboardingMissing = [
+    rootInfo.missing.length > 0 ? `缺少根文件 ${rootInfo.missing.join('、')}` : null,
+    subjects.length === 0 ? '尚无科目目录' : null,
+  ]
+    .filter(Boolean)
+    .join('，');
+
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    if (!workspaceDir) return;
+    try {
+      localStorage.setItem(onboardingDismissedKey(workspaceDir), '1');
+    } catch {
+      // dismissal also holds for this session without storage
+    }
+  };
+
+  const startOnboarding = () => {
+    const message = onboardingMessage.trim();
+    if (!message) return;
+    autoSelectSubject.current = false;
+    setSubject(null);
+    setFilePath(null);
+    setEventsOpen(false);
+    setPage('chat');
+    setQueuedPrompt(message);
+  };
 
   return (
     <div className="app-shell">
@@ -142,6 +222,7 @@ export function Shell() {
             title={subject ?? '根（无科目）'}
             value={subject ?? ''}
             onChange={(ev) => {
+              autoSelectSubject.current = false;
               setSubject(ev.target.value || null);
               setFilePath(null);
             }}
@@ -200,7 +281,9 @@ export function Shell() {
             workspaceDir={workspaceDir}
             subject={subject}
             subjects={subjects}
+            refreshToken={refreshToken}
             onSelectSubject={(s) => {
+              autoSelectSubject.current = false;
               setSubject(s);
               setFilePath(null);
             }}
@@ -265,8 +348,43 @@ export function Shell() {
                 onBack={() => setFilePath(null)}
                 onError={setBanner}
               />
+            ) : onboardingVisible ? (
+              <section className="onboarding-card" aria-label="工作区引导">
+                <div className="onboarding-head">
+                  <h2>工作区尚未初始化</h2>
+                  <button
+                    type="button"
+                    className="ws-secondary shell-small-btn"
+                    onClick={dismissOnboarding}
+                    title="关闭引导（可继续手动使用）"
+                  >
+                    忽略
+                  </button>
+                </div>
+                <p className="onboarding-hint">
+                  当前工作区尚无初始化文件（{onboardingMissing}）。可以让 AI 按自己的理解创建和整理这些文件；也可以忽略此提示自行操作。
+                </p>
+                <textarea
+                  className="onboarding-input"
+                  rows={3}
+                  value={onboardingMessage}
+                  onChange={(ev) => setOnboardingMessage(ev.target.value)}
+                  aria-label="首条消息"
+                />
+                <div className="onboarding-actions">
+                  <button type="button" onClick={startOnboarding} disabled={!onboardingMessage.trim() || !base}>
+                    让 AI 初始化工作区
+                  </button>
+                  <span className="onboarding-note">点击后切到聊天页并发送上面的消息（可在发送前修改）。</span>
+                </div>
+              </section>
             ) : (
-              <PanelWorkspace theme={theme} workspaceDir={workspaceDir} subject={subject} />
+              <PanelWorkspace
+                theme={theme}
+                workspaceDir={workspaceDir}
+                subject={subject}
+                refreshToken={refreshToken}
+              />
             )}
           </div>
           <div
@@ -282,6 +400,9 @@ export function Shell() {
               subject={subject}
               control={chatControl}
               onRunningChange={setRunning}
+              onWorkspaceChanged={refreshWorkspace}
+              queuedPrompt={queuedPrompt}
+              onQueuedPromptConsumed={consumeQueuedPrompt}
             />
           </div>
         </div>
@@ -305,6 +426,7 @@ export function Shell() {
           configured={workspaceDir !== null}
           currentDir={workspaceDir}
           onConfigured={(dir) => {
+            autoSelectSubject.current = true;
             setWorkspaceDir(dir);
             setFilePath(null);
             setEventsOpen(false);

@@ -109,6 +109,26 @@ export function installChatFauxScript(faux) {
       return stop('root files updated');
     }
 
+    if (userText.startsWith('ONBOARD_INIT') || userText.includes('请查看当前工作区')) {
+      if (results.length === 0) {
+        return toolUse(
+          fauxToolCall('fs_write', { path: 'AGENTS.md', content: '# AGENTS\nONBOARD_AGENTS_MARKER\n' }),
+          fauxToolCall('fs_write', { path: 'SOUL.md', content: '# SOUL\nONBOARD_SOUL_MARKER\n' }),
+          fauxToolCall('fs_write', { path: 'preferences.md', content: '# Preferences\nONBOARD_PREFS_MARKER\n' }),
+        );
+      }
+      if (results.length === 3) {
+        return toolUse(
+          fauxToolCall('fs_write', { path: 'math/STRUCTURE.md', content: '# math layout\nONBOARD_STRUCTURE_MARKER\n' }),
+          fauxToolCall('fs_write', {
+            path: 'math/welcome.html',
+            content: '<!doctype html><html><body>welcome</body></html>',
+          }),
+        );
+      }
+      return stop('onboarded');
+    }
+
     return stop(`MVP1 faux reply: ${userText}`);
   };
   faux.setResponses(Array.from({ length: 5000 }, () => step));

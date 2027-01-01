@@ -179,7 +179,7 @@ logs/sidecar.log
 - **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（如 `fs_delete`、覆盖 `AGENTS.md/SOUL.md/preferences.md`）是否启用见 §14（v1 默认不弹窗，靠事件日志可追溯）。
 - **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
 - **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
-- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
+- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 事实性工作区现状（宿主检测：缺少哪些根文件或三项均存在、科目目录列表或“暂无”）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。宿主不写入任何模板内容或教学规则，现状信息仅供 AI 自行决定是否创建文件。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
 - **会话模型**：每个科目（根用 `.`）可拥有多个会话（科目 1:N 会话），每个会话是一个独立的 pi-durable conversation（根科目首个会话复用 durable root conversation 以兼容旧数据，其余经 `harness.createConversation({ownership:{kind:"ownerless"}})` 创建，agent 配置含 chat 扩展/工具/模型/maxTurns）。科目 ↔ conversation 列表及 `active_conversation_id` 存 appdata `chat-sessions.json`，重启后保留；首次访问某科目时懒创建默认会话。run/history/reset 以 conversation_id 为准，system prompt 仍按该会话所属科目（或请求传入的 subject 校验）重建。每个会话独立 watch 归一化、独立 run 状态与待发队列；不同会话的 run 可并行，cancel 按 run_id 只中止所属会话及其子代理。
 - **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`、`conversation_id`、`subject?`）：
   - `run.started {run_id, subject, model}`
@@ -206,6 +206,7 @@ logs/sidecar.log
 - **布局**：顶栏（当前科目选择下拉、provider/模型显示与切换、agent 运行状态点 + “停止”按钮、主题切换）；左侧可折叠窄栏（宽 240px，可收起；根文件入口 + 事件入口 + 科目列表 + 文件树）；主区顶部为页面标签（「面板」/「聊天」，默认停在「面板」）。「面板」页按当前科目显示面板 tabs（顶部标注当前科目名；每 tab 面板名 + 版本号 + 脏标记；只列当前科目面板，根级面板在「根（无科目）」下；每科目记住当前选中面板与草稿/dirty 状态；工具栏：保存、重载、全屏；当前科目无面板时显示欢迎提示，提示 AI 可在该科目目录创建 `*.html` 面板）；「聊天」页占据整个主区：消息区可滚动，底部固定输入区（文本输入 + 上传附件按钮 + 发送/停止）。两页保持挂载，切页不丢失聊天/流式状态与面板 iframe 交互状态。
 - **根文件**：AGENTS.md / SOUL.md / preferences.md 可查看可编辑（编辑区 + 保存按钮 → `fs_write` 提交并记 `system.preference_edit` / `system.root_file_edit`）；STRUCTURE.md 只读展示。
 - **工作区选择**：启动时 `workspace_dir` 未设置 → 整页选择界面：选择已有文件夹 / 新建文件夹（输入路径）；非空目录确认；已有 git 仓库复用（宿主初始化见 §3）；顶栏提供“切换工作区”入口（最小实现）。
+- **首次引导空状态**：工作区已配置但缺少任一 `AGENTS.md` / `SOUL.md` / `preferences.md` 或无科目目录（由前端 `fs_list` 根目录结果判定）时，「面板」页显示轻量引导卡片（不阻塞其他操作）：说明缺少的根文件 / 尚无科目目录，提供可编辑的预置首条消息与主按钮「让 AI 初始化工作区」，以及「忽略」关闭（按工作区路径记在 localStorage，不写 config）。点击主按钮切换当前科目为根（无科目）、切到「聊天」页并在根科目发起 `chat.run`（发送预置或编辑后的消息）；宿主不创建任何模板文件，AI 通过现有 `fs_*` 工具自行创建。工作区文件/科目存在后引导自动消失。运行期间与结束后（`tool.ended` 的写入类工具、`run.ended`）左侧科目列表、文件树与面板清单自动刷新。
 - **保存/版本**：保存按钮调 `panel_save`；成功后 tab 版本号刷新、脏标记清除；失败显示错误码与原因（`E_LOCK_TIMEOUT` 提示“面板正被 AI 写入”）。
 - **停止**：顶栏“停止”调 `POST /rpc/run.cancel {run_id}`；正在流的消息标注“已取消”，子代理级联取消，未保存草稿保留。
 - **聊天**：自写消息流；消息气泡、可折叠工具调用块（name/args 摘要/状态/结果摘要，图片结果内联缩略图）、附件卡片、错误行内展示可重试。
@@ -220,6 +221,7 @@ logs/sidecar.log
 - 密钥：v1 默认 `secrets.json`（0600，不入手工 git，工作区外）；`api_key_env` 支持从环境变量读取优先。OS keyring 作为增强候选（细节见 §14）。
 - 主题：Catppuccin Mocha（深）/ Latte（浅）CSS 变量，`<html data-theme>` 切换，iframe `theme.change` 同步；面板模板注入 `--ctp-*` 变量。
 - `providers.list` RPC 返回 `[{ id, name, models: [{ id, name }] }]`（pi-ai 内置 provider/model 目录，过滤无模型的 provider）。
+- 首次引导空状态的“忽略”只存前端 localStorage（按工作区路径为键），不写入 `config.json`；没有新增配置项，也没有新增 RPC。
 
 ## 12. 错误处理、并发与边界
 

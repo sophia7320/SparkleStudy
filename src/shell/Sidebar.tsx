@@ -23,6 +23,7 @@ interface Props {
   subjects: string[];
   activeFile: string | null;
   eventsOpen: boolean;
+  refreshToken?: number;
   onSelectSubject: (subject: string | null) => void;
   onOpenFile: (path: string) => void;
   onOpenEvents: () => void;
@@ -126,6 +127,7 @@ export function Sidebar({
   subjects,
   activeFile,
   eventsOpen,
+  refreshToken = 0,
   onSelectSubject,
   onOpenFile,
   onOpenEvents,
@@ -153,7 +155,7 @@ export function Sidebar({
     return () => {
       alive = false;
     };
-  }, [base, workspaceDir, refreshKey, onError]);
+  }, [base, workspaceDir, refreshKey, refreshToken, onError]);
 
   const tree = useMemo(() => buildTree(entries), [entries]);
 

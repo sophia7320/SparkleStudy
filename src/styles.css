@@ -1155,6 +1155,69 @@ iframe {
   min-height: 320px;
 }
 
+/* ---------- onboarding empty state ---------- */
+
+.onboarding-card {
+  max-width: 640px;
+  margin: 24px auto 0;
+  padding: 20px 22px;
+  border: 1px solid var(--surface1);
+  border-radius: var(--r-lg);
+  background: var(--mantle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.onboarding-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.onboarding-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+
+.onboarding-input {
+  width: 100%;
+  resize: vertical;
+  background: var(--crust);
+  color: var(--text);
+  border: 1px solid var(--surface1);
+  border-radius: var(--r-md);
+  padding: 9px 11px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+
+.onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.onboarding-actions button {
+  padding: 7px 14px;
+}
+
+.onboarding-note {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
 .app-shell .ws-overlay {
   z-index: 80;
 }
