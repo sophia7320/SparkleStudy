@@ -102,6 +102,24 @@ export function installChatFauxScript(faux) {
       return stop(`held:${ms}`);
     }
 
+    if (userText.startsWith('BASH_TOOL_CHECK')) {
+      if (results.length === 0) {
+        return toolUse(
+          fauxToolCall('bash', {
+            command: "printf 'BASH_FAUX_FILE' > bash-ai.txt; printf 'BASH_FAUX_OUT'; printf 'BASH_FAUX_ERR' >&2",
+          }),
+        );
+      }
+      return stop(`BASH_RESULT:${results[0]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('BASH_CANCEL_CHECK')) {
+      if (results.length === 0) {
+        return toolUse(fauxToolCall('bash', { command: 'sleep 31.737 & wait' }));
+      }
+      return stop('BASH_CANCEL_FINISHED');
+    }
+
     if (userText.startsWith('MVP1_EVENT_TOOLS')) {
       if (results.length === 0) {
         return toolUse(fauxToolCall('event_append', { subject: 'math', kind: 'note.test', payload: { value: 42, note: 'from ai' } }));

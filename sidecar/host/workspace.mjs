@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BashRunner } from './bash.mjs';
 import { ConfigStore, SecretStore } from './config.mjs';
 import { fail } from './errors.mjs';
 import { appendEvent, queryEvents, resolveSubject } from './events.mjs';
@@ -60,6 +61,7 @@ export class Host {
     this.git = new GitService();
     this.panels = new PanelHost(this);
     this.refStore = new RefStore();
+    this.bashRunner = new BashRunner();
     this.visionSupport = null;
   }
 
@@ -263,6 +265,7 @@ export class Host {
     const realRoot = fs.realpathSync(target);
     const gitInfo = await this.git.initRepo(realRoot);
     this.resources?.shutdown();
+    this.bashRunner.shutdown();
     this.panels.reset();
     this.root = realRoot;
     this.resources = new ResourceStore({ root: realRoot });
@@ -453,6 +456,17 @@ export class Host {
     this.panels.setBaseUrl(`http://127.0.0.1:${port}`, token);
   }
 
+  // ---------- bash tool ----------
+  bash(args = {}, { signal } = {}) {
+    const { root } = this.requireRoot();
+    const { bash_timeout_ms: defaultTimeoutMs } = this.config.load();
+    return this.bashRunner.run(args, { root, defaultTimeoutMs, signal });
+  }
+
+  cancelBash() {
+    this.bashRunner.shutdown();
+  }
+
   // ---------- git tools ----------
   gitStatus() {
     return this.git.status();
@@ -468,6 +482,7 @@ export class Host {
   }
 
   shutdown() {
+    this.bashRunner.shutdown();
     this.panels.shutdown();
     this.resources?.shutdown();
     this.resources = null;

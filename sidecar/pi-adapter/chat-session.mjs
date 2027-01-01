@@ -697,6 +697,11 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     closed.value = true;
     approvals.cancelAll('shutdown');
     try {
+      host.cancelBash?.();
+    } catch {
+      // best-effort bash process-group cleanup
+    }
+    try {
       await subagents.shutdown();
     } catch {
       // best-effort subagent shutdown

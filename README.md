@@ -1,12 +1,13 @@
 # SparkelStudy
 
-SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、知识点视图、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md`、根/各科目的 `KNOWLEDGE.jsonl` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、知识点只读解析、事件日志、资料摄入、子代理与 git 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
+SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、知识点视图、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md`、根/各科目的 `KNOWLEDGE.jsonl` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、知识点只读解析、外部只读引用、外部资源代理、事件日志、资料摄入、高危确认、子代理、git 与 bash 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
 
 ## 前置
 
-- Node.js ≥ 22.19、npm（自带 npm 脚本；无需全局安装 Tauri CLI，`@tauri-apps/cli` 在 devDependencies）。
-- Rust 1.95 及 cargo；**不要删除 `src-tauri/Cargo.lock`**。
-- Linux 桌面开发依赖：webkit2gtk 4.1、libsoup 3、GTK 3、Cairo 及 `pkg-config`、C 编译工具（Arch：`webkit2gtk-4.1`、`libsoup3`、`gtk3`、`cairo`、`pkgconf`、`base-devel`；Debian/Ubuntu 对应 `libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`libgtk-3-dev`、`libcairo2-dev` 等）。
+ - Node.js ≥ 22.19、npm（自带 npm 脚本；无需全局安装 Tauri CLI，`@tauri-apps/cli` 在 devDependencies）。
+ - Rust 1.95 及 cargo；**不要删除 `src-tauri/Cargo.lock`**。
+ - Linux 桌面开发依赖：webkit2gtk 4.1、libsoup 3、GTK 3、Cairo 及 `pkg-config`、C 编译工具（Arch：`webkit2gtk-4.1`、`libsoup3`、`gtk3`、`cairo`、`pkgconf`、`base-devel`；Debian/Ubuntu 对应 `libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`libgtk-3-dev`、`libcairo2-dev` 等）。
+ - 可选但推荐：`/bin/bash`（AI 的 `bash` 工具使用；缺失时命令启动返回 `E_BASH`）与 `uv` + Python 3（推荐安装 uv 管理的 Python 环境；系统提示词与工具描述推荐用 `uv run python ...` 做 PDF/表格/编码/大文件等复杂文件解析，临时依赖可用 `uv run --with <pkg> python ...`，需要时从网络取包）。缺失 uv/python 不影响文件、面板、git 等其余功能。
 
 ## 运行
 
@@ -29,6 +30,18 @@ npm run tauri dev
 
 聊天输入区「附件」旁的「引用文件夹」可为当前会话临时授权一个外部文件夹（只读）：Tauri 下打开目录选择器，浏览器/dev 下输入绝对路径。授权仅对该聊天会话有效、只存 sidecar 内存（重启即清空，刷新页面后按会话重显 chip），不写盘、不持久化；AI 只能通过 `ref_list`/`ref_read` 读取（列目录、文本、图片、PDF 分页抽取），不能写入/删除/新建/重命名授权目录内任何内容，`fs_*` 仍限制在工作区内。
 
+### 外部资源代理
+
+面板可经宿主代理获取外部资源：`external_allowlist` 为空即拒绝全部请求；在设置弹窗或 `config.json` 中配置精确主机名或 `*.example.com` 通配子域。仅 http/https GET；loopback/私网地址永久拒绝（SSRF 防护），重定向逐跳校验，最多 5 跳、单次超时 10s、响应体上限 5MB。面板通过 `window.sparkel.fetch(url)` / `fetchDataUrl(url)` 调用。
+
+### 高危操作确认
+
+`confirm_high_risk`（默认 `true`）开启时，AI 发起的 `fs_delete` 在执行前弹出确认对话框（120s 无回应自动拒绝；run 取消、会话重置/删除或 sidecar 关闭时自动拒绝），用户批准后才执行；前端直接删除已有二次确认，不走该审批。`bash` 工具不走审批门，见已知限制。
+
+### bash 与 uv/python
+
+AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 控制，默认 60000ms；stdout/stderr 各约 200KB 截断保留头尾）；复杂文件解析推荐 `uv run python ...`，临时依赖可用 `uv run --with <pkg> python ...`。`bash` 为非沙箱强能力，见已知限制。
+
 ### Provider / 模型 / API Key
 
 两种配置方式（环境变量优先于 `secrets.json`）：
@@ -44,10 +57,11 @@ npm run tauri dev
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
+- `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载。
 
 ## 发布构建
 
@@ -63,11 +77,12 @@ npm run tauri build
 src/                      React 19 + Vite 前端（固定外壳、面板、聊天、文件/事件、设置、开发自检页）
 sidecar/
   server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、token 鉴权
-  host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git
+  host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git、bash
   pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
   poc1-test.mjs … poc5-test.mjs, mvp1-test.mjs   测试脚本
   external-test.mjs, risk-confirm-test.mjs        外部资源代理与高危确认测试脚本
   ref-read-test.mjs                               外部只读引用测试脚本
+  bash-test.mjs                                   bash 工具测试脚本
   knowledge-test.mjs, knowledge-e2e-test.mjs     知识点 sidecar 与 headless Chromium 端到端测试
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
@@ -80,7 +95,8 @@ docs/design.md            设计与约束文档
 - 平台原生截图未实现：当前为隐藏 WebView 尝试（Linux WebKitGTK 下不可用）+ iframe 内 rasterizer + `state` JSON 回落；回落 rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片。
 - `@earendil-works/pi-durable` 1.12.0 为精确锁版的 Experimental 依赖；升级需通过 `sidecar/pi-adapter/` 适配。
 - 面板草稿只存于 sidecar 内存，不自动保存（仅显式 `panel_save`/保存按钮落盘），sidecar 退出后草稿丢失。
-- 无 OCR：扫描版 PDF 不抽取文本；无代码沙箱执行 AI 代码（面板仅在无 same-origin、无网络权限的 iframe 中运行）。
+- 无 OCR：扫描版 PDF 不抽取文本。
+- 无代码沙箱：AI 的 `bash` 工具以当前用户身份非沙箱执行任意命令，继承宿主环境变量，可访问该用户可访问的一切路径（`cwd` 只约束工作目录）；面板仅在无 same-origin、无网络权限的 iframe 中运行。
 - 单用户、单机；git 仅本地仓库，不提供远端/推送同步；不包含多用户、家长/教师角色或系统级教学流程。
 - 知识点固定文件 `KNOWLEDGE.jsonl` 由 AI 通过 `fs_*` 维护，宿主只读解析且不提供写 RPC；`links` 仅支持同科目引用（跨科目不支持），悬空链接保留并标记为未解析；知识点视图无第三方图布局依赖（确定性力导向布局）。
 - 知识点端到端测试需要本机可用的 headless Chromium（`/usr/bin/google-chrome-stable` 或 `CHROME_BIN`）。
