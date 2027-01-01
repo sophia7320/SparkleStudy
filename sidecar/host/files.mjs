@@ -214,38 +214,43 @@ export async function writeWithLease(store, rel, abs, content, leaseId) {
 }
 
 /** Run a leased mutation; guarantees lease release and commit-time lease check. */
-export async function withLease(host, rel, args, fn) {
+export async function withLease(host, rel, args, fn, { signal } = {}) {
   const { store } = host.requireRoot();
   const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
-  return store.enqueueWriterOp(rel, writer, async () => {
-    const held = store.activeLease(rel);
-    if (args.caller?.kind === 'subagent') {
-      if (!held || held.writer !== writer) {
-        fail('E_CONFLICT', 'subagent has no lease for this path; pass it in grants or call res_lock first', {
-          path: rel,
-          writer,
-        });
+  return store.enqueueWriterOp(
+    rel,
+    writer,
+    async () => {
+      const held = store.activeLease(rel);
+      if (args.caller?.kind === 'subagent') {
+        if (!held || held.writer !== writer) {
+          fail('E_CONFLICT', 'subagent has no lease for this path; pass it in grants or call res_lock first', {
+            path: rel,
+            writer,
+          });
+        }
+        return store.withPinnedLease(held.lease_id, () => fn(held, store));
       }
-      return store.withPinnedLease(held.lease_id, () => fn(held, store));
-    }
-    // Reuse a lease this writer already holds (e.g. res_lock followed by fs_write) instead of self-deadlocking.
-    if (held && held.writer === writer) {
-      return store.withPinnedLease(held.lease_id, () => fn(held, store));
-    }
-    const lease = await store.acquire(rel, { writer, waitMs: args.wait_ms });
-    try {
-      return await store.withPinnedLease(lease.lease_id, () => fn(lease, store));
-    } finally {
+      // Reuse a lease this writer already holds (e.g. res_lock followed by fs_write) instead of self-deadlocking.
+      if (held && held.writer === writer) {
+        return store.withPinnedLease(held.lease_id, () => fn(held, store));
+      }
+      const lease = await store.acquire(rel, { writer, waitMs: args.wait_ms, signal });
       try {
-        store.release(lease.lease_id, { writer });
-      } catch {
-        // already expired/released
+        return await store.withPinnedLease(lease.lease_id, () => fn(lease, store));
+      } finally {
+        try {
+          store.release(lease.lease_id, { writer });
+        } catch {
+          // already expired/released
+        }
       }
-    }
-  });
+    },
+    { signal },
+  );
 }
 
-export async function fsWrite(host, args = {}) {
+export async function fsWrite(host, args = {}, { signal } = {}) {
   const { abs, rel } = resolvePathArg(host, args.path, { rejectSymlinkDirs: true });
   if (typeof args.content !== 'string') fail('E_INVALID_ARG', 'content must be a string');
   const mode = args.mode ?? 'upsert';
@@ -266,7 +271,7 @@ export async function fsWrite(host, args = {}) {
     if (mode === 'create' && exists) fail('E_CONFLICT', 'file already exists', { path: rel });
     if (mode === 'replace' && !exists) fail('E_NOT_FOUND', 'file not found', { path: rel });
     return writeWithLease(store, rel, abs, args.content, lease.lease_id);
-  });
+  }, { signal });
 }
 
 export function applyTextEdits(content, edits, rel) {
@@ -318,7 +323,7 @@ export function applyTextEdits(content, edits, rel) {
   return content;
 }
 
-export async function fsEdit(host, args = {}) {
+export async function fsEdit(host, args = {}, { signal } = {}) {
   const { abs, rel } = resolvePathArg(host, args.path, { rejectSymlinkDirs: true });
   if (!Array.isArray(args.edits) || args.edits.length === 0) {
     fail('E_INVALID_ARG', 'edits must be a non-empty array');
@@ -342,7 +347,7 @@ export async function fsEdit(host, args = {}) {
     content = applyTextEdits(content, args.edits, rel);
     const written = await writeWithLease(store, rel, abs, content, lease.lease_id);
     return { version: written.version, applied: args.edits.length };
-  });
+  }, { signal });
 }
 
 function globToRegExp(glob) {
@@ -608,7 +613,7 @@ export async function userRead(host, args = {}) {
   };
 }
 
-export async function fsDelete(host, args = {}) {
+export async function fsDelete(host, args = {}, { signal } = {}) {
   const { abs, rel } = resolvePathArg(host, args.path, { rejectSymlinkDirs: true });
   return withLease(host, rel, args, async (_lease, store) => {
     let st;
@@ -629,6 +634,6 @@ export async function fsDelete(host, args = {}) {
     meta.deleted = true;
     store.putMeta(rel, meta);
     return { deleted: true, version: meta.version, updated_at: meta.updated_at };
-  });
+  }, { signal });
 }
 

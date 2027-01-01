@@ -93,10 +93,18 @@ export class ResourceStore {
   }
 
   /** Serialize transactions for the same owner + path so lease reuse cannot race. */
-  enqueueWriterOp(rel, writer, fn) {
+  enqueueWriterOp(rel, writer, fn, { signal } = {}) {
     const key = `${writer}\0${rel}`;
+    const cancelled = () =>
+      new AppError('E_CANCELLED', 'operation cancelled while waiting', { path: rel });
+    if (signal?.aborted) return Promise.reject(cancelled());
     const prev = this.opQueues.get(key) ?? Promise.resolve();
-    const run = prev.then(fn, fn);
+    let slotStarted = false;
+    const run = prev.then(() => {
+      slotStarted = true;
+      if (signal?.aborted) throw cancelled();
+      return fn();
+    });
     const tail = run.then(
       () => undefined,
       () => undefined,
@@ -105,7 +113,53 @@ export class ResourceStore {
     tail.finally(() => {
       if (this.opQueues.get(key) === tail) this.opQueues.delete(key);
     });
-    return run;
+    if (!signal) return run;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (slotStarted || settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(cancelled());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      run.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  _detachWaiter(waiter) {
+    if (waiter.timer) {
+      clearTimeout(waiter.timer);
+      waiter.timer = null;
+    }
+    if (waiter.signal && waiter.onAbort) {
+      waiter.signal.removeEventListener('abort', waiter.onAbort);
+    }
+    waiter.signal = null;
+    waiter.onAbort = null;
+  }
+
+  _removeWaiter(rel, waiter) {
+    const queue = this.waiters.get(rel);
+    if (queue) {
+      const idx = queue.indexOf(waiter);
+      if (idx >= 0) queue.splice(idx, 1);
+      if (queue.length === 0) this.waiters.delete(rel);
+    }
+    this._detachWaiter(waiter);
   }
 
   _setWriting(rel, lease) {
@@ -133,7 +187,7 @@ export class ResourceStore {
     return lease;
   }
 
-  acquire(rel, { writer = 'ai', waitMs } = {}) {
+  acquire(rel, { writer = 'ai', waitMs, signal } = {}) {
     const wait = waitMs === undefined || waitMs === null ? this.defaultWaitMs : waitMs;
     if (typeof wait !== 'number' || !Number.isFinite(wait) || wait < 0) {
       fail('E_INVALID_ARG', 'wait_ms must be a non-negative number');
@@ -141,6 +195,8 @@ export class ResourceStore {
     if (typeof writer !== 'string' || writer.length === 0) {
       fail('E_INVALID_ARG', 'writer must be a non-empty string');
     }
+    const cancelled = () => new AppError('E_CANCELLED', 'resource wait cancelled', { path: rel });
+    if (signal?.aborted) throw cancelled();
     this.sweep();
     const holder = this.leases.get(rel);
     if (!holder) {
@@ -155,15 +211,10 @@ export class ResourceStore {
       });
     }
     return new Promise((resolve, reject) => {
-      const waiter = { writer, resolve, reject, timer: null };
+      const waiter = { writer, resolve, reject, timer: null, signal: signal ?? null, onAbort: null };
       waiter.timer = setTimeout(() => {
-        const queue = this.waiters.get(rel);
-        if (queue) {
-          const idx = queue.indexOf(waiter);
-          if (idx >= 0) queue.splice(idx, 1);
-          if (queue.length === 0) this.waiters.delete(rel);
-        }
         const current = this.leases.get(rel);
+        this._removeWaiter(rel, waiter);
         reject(
           new AppError('E_LOCK_TIMEOUT', `resource is locked by ${current?.writer ?? 'unknown'}`, {
             path: rel,
@@ -172,6 +223,13 @@ export class ResourceStore {
           }),
         );
       }, wait);
+      if (signal) {
+        waiter.onAbort = () => {
+          this._removeWaiter(rel, waiter);
+          reject(cancelled());
+        };
+        signal.addEventListener('abort', waiter.onAbort, { once: true });
+      }
       if (!this.waiters.has(rel)) this.waiters.set(rel, []);
       this.waiters.get(rel).push(waiter);
     });
@@ -323,7 +381,7 @@ export class ResourceStore {
       const kept = [];
       for (const waiter of queue) {
         if (waiter.writer === writer) {
-          clearTimeout(waiter.timer);
+          this._detachWaiter(waiter);
           waiter.reject(new AppError('E_CANCELLED', 'subagent ended before acquiring lease', { path: rel }));
         } else {
           kept.push(waiter);
@@ -352,7 +410,7 @@ export class ResourceStore {
     if (this.leases.has(rel)) return;
     const waiter = queue.shift();
     if (queue.length === 0) this.waiters.delete(rel);
-    clearTimeout(waiter.timer);
+    this._detachWaiter(waiter);
     try {
       const lease = this._grant(rel, waiter.writer);
       waiter.resolve({ lease_id: lease.lease_id, expires_at: lease.expires_at });
@@ -422,7 +480,7 @@ export class ResourceStore {
       const kept = [];
       for (const waiter of queue) {
         if (waiter.writer === owner) {
-          clearTimeout(waiter.timer);
+          this._detachWaiter(waiter);
           waiter.reject(new AppError('E_CANCELLED', 'run ended before acquiring lease', { path: rel }));
         } else {
           kept.push(waiter);
@@ -572,7 +630,7 @@ export class ResourceStore {
     this.endedOwners.clear();
     for (const [, queue] of [...this.waiters]) {
       for (const waiter of queue) {
-        clearTimeout(waiter.timer);
+        this._detachWaiter(waiter);
         waiter.reject(new AppError('E_CANCELLED', 'resource store shut down'));
       }
     }

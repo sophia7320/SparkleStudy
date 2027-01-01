@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './errors.mjs';
 import { applyTextEdits, withLease, writeWithLease } from './files.mjs';
-import { readFileBounded, resolveWorkspacePath } from './paths.mjs';
+import { assertInternalPath, readFileBounded, resolveWorkspacePath } from './paths.mjs';
 import { buildPanelDocument, PANEL_CSP } from './panel-template.mjs';
 
 const PANEL_MAX_BYTES = 2 * 1024 * 1024;
@@ -91,9 +91,9 @@ export class PanelHost {
     }
   }
 
-  resolvePanel(panelPath) {
+  resolvePanel(panelPath, { rejectSymlinkDirs = false } = {}) {
     const { root, store } = this.host.requireRoot();
-    const resolved = resolveWorkspacePath(root, panelPath);
+    const resolved = resolveWorkspacePath(root, panelPath, { rejectSymlinkDirs });
     if (!resolved.rel.toLowerCase().endsWith('.html')) {
       fail('E_INVALID_ARG', 'panel path must be a .html file', { path: resolved.rel });
     }
@@ -186,7 +186,7 @@ export class PanelHost {
     if (!Array.isArray(args.edits) || args.edits.length === 0) {
       fail('E_INVALID_ARG', 'edits must be a non-empty array');
     }
-    const { abs, rel, store } = this.resolvePanel(args.panel_path);
+    const { abs, rel, store } = this.resolvePanel(args.panel_path, { rejectSymlinkDirs: true });
     const draft = this.ensureDraft(rel, abs, store);
     const next = applyTextEdits(draft.code, args.edits, rel);
     draft.code = next;
@@ -211,8 +211,11 @@ export class PanelHost {
     };
   }
 
-  async save(args = {}) {
-    const { abs, rel, store } = this.resolvePanel(args.panel_path);
+  async save(args = {}, { signal } = {}) {
+    const { abs, rel, root, store } = this.resolvePanel(args.panel_path, {
+      rejectSymlinkDirs: true,
+    });
+    assertInternalPath(root, store.metaPath(rel), { allowMissing: true });
     const draft = this.ensureDraft(rel, abs, store);
     const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
     return withLease(
@@ -243,6 +246,7 @@ export class PanelHost {
           updated_at: written.updated_at,
         };
       },
+      { signal },
     );
   }
 
