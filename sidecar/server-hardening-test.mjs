@@ -283,9 +283,9 @@ async function main() {
 
     const lease = await A.ok('res_lock', { path: 'math/p.html', writer: 'user' });
     const saved = await A.ok('panel_save', { panel_path: 'math/p.html', writer: 'user', wait_ms: 0 });
-    const statusHeld = await A.ok('res_status', { path: 'math/p.html' });
-    await A.ok('res_release', { lease_id: lease.lease_id });
-    const statusReleased = await A.ok('res_status', { path: 'math/p.html' });
+    const statusHeld = await A.ok('res_status', { path: 'math/p.html', writer: 'user' });
+    await A.ok('res_release', { lease_id: lease.lease_id, writer: 'user' });
+    const statusReleased = await A.ok('res_status', { path: 'math/p.html', writer: 'user' });
     check(
       'panel-save-reuses-same-writer-lease',
       Number.isInteger(saved.version) &&
@@ -296,7 +296,7 @@ async function main() {
 
     const otherLease = await A.ok('res_lock', { path: 'math/p.html', writer: 'other-writer' });
     const conflict = await A.err('panel_save', { panel_path: 'math/p.html', writer: 'user', wait_ms: 0 });
-    await A.ok('res_release', { lease_id: otherLease.lease_id });
+    await A.ok('res_release', { lease_id: otherLease.lease_id, writer: 'other-writer' });
     check('panel-save-conflicts-on-other-writer', conflict.code === 'E_LOCK_TIMEOUT', `code=${conflict.code}`);
 
     const missingBridge = await A.err('panel_bridge', {

@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './errors.mjs';
-import { applyTextEdits, writeWithLease } from './files.mjs';
-import { resolveWorkspacePath } from './paths.mjs';
+import { applyTextEdits, withLease, writeWithLease } from './files.mjs';
+import { readFileBounded, resolveWorkspacePath } from './paths.mjs';
 import { buildPanelDocument, PANEL_CSP } from './panel-template.mjs';
 
+const PANEL_MAX_BYTES = 2 * 1024 * 1024;
 const CAPTURE_MAX_BASE64 = 2 * 1024 * 1024;
 const CAPTURE_DEFAULT_TIMEOUT_MS = 3000;
 const CAPTURE_WIDTH = 1280;
@@ -100,15 +101,7 @@ export class PanelHost {
   }
 
   readCommitted(rel, abs) {
-    let stat;
-    try {
-      stat = fs.statSync(abs);
-    } catch (e) {
-      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') fail('E_NOT_FOUND', 'panel not found', { path: rel });
-      throw e;
-    }
-    if (!stat.isFile()) fail('E_INVALID_ARG', 'panel is not a regular file', { path: rel });
-    return fs.readFileSync(abs, 'utf8');
+    return readFileBounded(abs, { maxBytes: PANEL_MAX_BYTES, rel }).data;
   }
 
   assertPanelFile(rel, abs) {
@@ -222,57 +215,35 @@ export class PanelHost {
     const { abs, rel, store } = this.resolvePanel(args.panel_path);
     const draft = this.ensureDraft(rel, abs, store);
     const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
-    const isSubagent = args.caller?.kind === 'subagent';
-    const held = store.activeLease(rel);
-    let lease;
-    let ownsLease = false;
-    if (isSubagent) {
-      if (!held || held.writer !== writer) {
-        fail('E_CONFLICT', 'subagent has no lease for this path; pass it in grants or call res_lock first', {
-          path: rel,
-          writer,
+    return withLease(
+      this.host,
+      rel,
+      { writer, caller: args.caller, wait_ms: args.wait_ms },
+      async (lease, txStore) => {
+        const written = await writeWithLease(txStore, rel, abs, draft.code, lease.lease_id);
+        this.drafts.delete(rel);
+        const actor = writer === 'user' ? 'user' : 'ai';
+        const subject = rel.includes('/') ? rel.split('/')[0] : null;
+        this.host.appendHostEvent(
+          subject,
+          'system.panel_saved',
+          { panel_path: rel, version: written.version, actor },
+          { actor, source: 'host' },
+        );
+        this.broadcast({
+          type: 'panel.saved',
+          panel_path: rel,
+          version: written.version,
+          updated_at: written.updated_at,
+          dirty: false,
         });
-      }
-      lease = held;
-    } else if (held && held.writer === writer) {
-      lease = held;
-    } else {
-      lease = await store.acquire(rel, { writer, waitMs: args.wait_ms });
-      ownsLease = true;
-    }
-    let written;
-    try {
-      written = await writeWithLease(store, rel, abs, draft.code, lease.lease_id);
-    } finally {
-      if (ownsLease) {
-        try {
-          store.release(lease.lease_id);
-        } catch {
-          // lease already released/expired
-        }
-      }
-    }
-    this.drafts.delete(rel);
-    const actor = writer === 'user' ? 'user' : 'ai';
-    const subject = rel.includes('/') ? rel.split('/')[0] : null;
-    this.host.appendHostEvent(
-      subject,
-      'system.panel_saved',
-      { panel_path: rel, version: written.version, actor },
-      { actor, source: 'host' },
+        return {
+          panel_path: rel,
+          version: written.version,
+          updated_at: written.updated_at,
+        };
+      },
     );
-    this.broadcast({
-      type: 'panel.saved',
-      panel_path: rel,
-      version: written.version,
-      updated_at: written.updated_at,
-      dirty: false,
-    });
-    return {
-      panel_path: rel,
-      version: written.version,
-      updated_at: written.updated_at,
-    };
   }
 
   reload(args = {}) {

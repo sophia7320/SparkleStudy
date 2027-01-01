@@ -18,7 +18,7 @@ import {
 } from './files.mjs';
 import { GitService } from './git.mjs';
 import { PanelHost } from './panels.mjs';
-import { resolveWorkspacePath } from './paths.mjs';
+import { assertInternalPath, resolveWorkspacePath } from './paths.mjs';
 import { RefStore } from './refs.mjs';
 import { ResourceStore } from './resources.mjs';
 import { listKnowledge } from './knowledge.mjs';
@@ -159,6 +159,7 @@ export class Host {
 
   // ---------- events ----------
   eventAppend(args = {}) {
+    this.checkWriterEpoch(args?.writer);
     const { root } = this.requireRoot();
     const subject = resolveSubject(root, args.subject);
     if (typeof args.kind !== 'string' || args.kind.trim().length === 0) {
@@ -294,7 +295,26 @@ export class Host {
       created = true;
     }
     const realRoot = fs.realpathSync(target);
-    const gitInfo = await this.git.initRepo(realRoot);
+    // Reject symlinked reserved entries before aborting runs or switching roots.
+    assertInternalPath(realRoot, path.join(realRoot, '.sparkel'), {
+      allowMissing: true,
+      expect: 'dir',
+    });
+    const preIgnore = assertInternalPath(realRoot, path.join(realRoot, '.gitignore'), {
+      allowMissing: true,
+    });
+    if (preIgnore.exists && !preIgnore.stat.isFile()) {
+      fail('E_PATH_OUTSIDE', '.gitignore must be a regular file', { path: '.gitignore' });
+    }
+    let preGit = null;
+    try {
+      preGit = fs.lstatSync(path.join(realRoot, '.git'));
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+    if (preGit?.isSymbolicLink()) {
+      fail('E_PATH_OUTSIDE', 'workspace .git must not be a symbolic link', { path: '.git' });
+    }
     for (const guard of [...this.workspaceGuards]) {
       try {
         await guard({ path: realRoot });
@@ -307,7 +327,9 @@ export class Host {
     this.bashRunner.shutdown();
     this.panels.reset();
     this.root = realRoot;
+    this.git.setRoot(realRoot);
     this.resources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
+    const gitInfo = await this.git.initRepo(realRoot);
     const cleanup = this.resources.initCleanup();
     this.config.setWorkspaceDir(realRoot);
     return {
@@ -398,8 +420,9 @@ export class Host {
     if (typeof args.lease_id !== 'string' || args.lease_id.length === 0) {
       fail('E_INVALID_ARG', 'lease_id must be a non-empty string');
     }
-    const writer = typeof args.writer === 'string' && args.writer ? args.writer : undefined;
-    if (writer) this.checkWriterEpoch(writer);
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : '';
+    if (!writer) fail('E_INVALID_ARG', 'writer is required for lease operations');
+    this.checkWriterEpoch(writer);
     return store.renew(args.lease_id, { writer });
   }
 
@@ -408,18 +431,20 @@ export class Host {
     if (typeof args.lease_id !== 'string' || args.lease_id.length === 0) {
       fail('E_INVALID_ARG', 'lease_id must be a non-empty string');
     }
-    const writer = typeof args.writer === 'string' && args.writer ? args.writer : undefined;
-    if (writer) this.checkWriterEpoch(writer);
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : '';
+    if (!writer) fail('E_INVALID_ARG', 'writer is required for lease operations');
+    this.checkWriterEpoch(writer);
     return store.release(args.lease_id, { writer });
   }
 
   resStatus(args = {}) {
     const { root, store } = this.requireRoot();
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : '';
+    if (!writer) fail('E_INVALID_ARG', 'writer is required for lease status');
     if (args.path !== undefined && args.path !== null) {
       const { rel } = resolveWorkspacePath(root, args.path);
       return store.status(rel);
     }
-    const writer = typeof args.writer === 'string' && args.writer ? args.writer : undefined;
     return {
       path: null,
       version: null,
@@ -451,6 +476,7 @@ export class Host {
 
   // ---------- asset tools ----------
   assetUpload(args) {
+    this.checkWriterEpoch(args?.writer);
     return assetUpload(this, args);
   }
   assetList(args) {
@@ -516,17 +542,17 @@ export class Host {
   }
 
   // ---------- git tools ----------
-  gitStatus() {
-    return this.git.status();
+  gitStatus(args = {}) {
+    return this.git.status(() => this.checkWriterEpoch(args?.writer));
   }
   gitDiff(args) {
-    return this.git.diff(args ?? {});
+    return this.git.diff({ ...(args ?? {}), guard: () => this.checkWriterEpoch(args?.writer) });
   }
   gitLog(args) {
-    return this.git.log(args ?? {});
+    return this.git.log({ ...(args ?? {}), guard: () => this.checkWriterEpoch(args?.writer) });
   }
   gitCommit(args) {
-    return this.git.commit(args ?? {});
+    return this.git.commit({ ...(args ?? {}), guard: () => this.checkWriterEpoch(args?.writer) });
   }
 
   shutdown() {

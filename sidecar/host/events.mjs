@@ -2,7 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './errors.mjs';
-import { resolveWorkspacePath } from './paths.mjs';
+import {
+  appendInternalFile,
+  assertInternalPath,
+  mkdirInternal,
+  readInternalFile,
+  renameInternal,
+  resolveWorkspacePath,
+} from './paths.mjs';
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const ULID_RAND_MAX = (1n << 80n) - 1n;
@@ -61,24 +68,19 @@ export function eventsArchiveDir(root, subject) {
   return path.join(subject ? path.join(root, subject) : root, '.sparkel', 'events');
 }
 
-function rotateIfNeeded(file, archiveDir, maxBytes) {
-  let size;
-  try {
-    size = fs.statSync(file).size;
-  } catch (e) {
-    if (e.code === 'ENOENT') return;
-    throw e;
-  }
-  if (size <= maxBytes) return;
-  fs.mkdirSync(archiveDir, { recursive: true });
+function rotateIfNeeded(root, file, archiveDir, maxBytes) {
+  const info = assertInternalPath(root, file, { allowMissing: true });
+  if (!info.exists) return;
+  if (info.stat.size <= maxBytes) return;
+  mkdirInternal(root, archiveDir);
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
   let seq = 1;
   let target = path.join(archiveDir, `archive-${ts}-${seq}.jsonl`);
-  while (fs.existsSync(target)) {
+  while (assertInternalPath(root, target, { allowMissing: true }).exists) {
     seq += 1;
     target = path.join(archiveDir, `archive-${ts}-${seq}.jsonl`);
   }
-  fs.renameSync(file, target);
+  renameInternal(root, file, target);
 }
 
 export function appendEvent(
@@ -90,8 +92,8 @@ export function appendEvent(
 ) {
   const file = eventsFilePath(root, subject);
   const archiveDir = eventsArchiveDir(root, subject);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  rotateIfNeeded(file, archiveDir, maxBytes);
+  mkdirInternal(root, path.dirname(file));
+  rotateIfNeeded(root, file, archiveDir, maxBytes);
   const entry = {
     id: `evt_${ulid()}`,
     ts: new Date().toISOString(),
@@ -101,7 +103,7 @@ export function appendEvent(
     source,
     payload,
   };
-  fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8');
+  appendInternalFile(root, file, `${JSON.stringify(entry)}\n`);
   return entry;
 }
 
@@ -133,7 +135,8 @@ function parseEventLines(raw) {
   return entries;
 }
 
-function readArchiveFiles(archiveDir) {
+function readArchiveFiles(root, archiveDir) {
+  if (!assertInternalPath(root, archiveDir, { allowMissing: true }).exists) return [];
   let names;
   try {
     names = fs.readdirSync(archiveDir);
@@ -156,13 +159,13 @@ export function queryEvents(root, args = {}) {
   const file = eventsFilePath(root, subject);
   const archiveDir = eventsArchiveDir(root, subject);
   const entries = [];
-  for (const archive of readArchiveFiles(archiveDir)) {
-    entries.push(...parseEventLines(fs.readFileSync(archive, 'utf8')));
+  for (const archive of readArchiveFiles(root, archiveDir)) {
+    entries.push(...parseEventLines(readInternalFile(root, archive)));
   }
   try {
-    entries.push(...parseEventLines(fs.readFileSync(file, 'utf8')));
+    entries.push(...parseEventLines(readInternalFile(root, file)));
   } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
+    if (e.code !== 'E_NOT_FOUND') throw e;
   }
   let filtered = entries;
   if (args.since_id !== undefined && args.since_id !== null) {

@@ -3,6 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendEvent, queryEvents, resolveSubject, ulid } from './events.mjs';
 import { AppError, fail } from './errors.mjs';
+import {
+  assertInternalPath,
+  mkdirInternal,
+  readInternalFile,
+  writeInternalFile,
+} from './paths.mjs';
 
 const ASSET_ID_RE = /^ast_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PDF_PREVIEW_CHARS = 400;
@@ -137,7 +143,8 @@ function readUploadEvents(root, subject) {
     let events;
     try {
       events = queryEvents(root, { ...(subject ? { subject } : {}), kind: 'system.upload', limit: pageSize, offset });
-    } catch {
+    } catch (e) {
+      if (e?.code === 'E_PATH_OUTSIDE') throw e;
       return map;
     }
     if (events.length === 0) break;
@@ -150,10 +157,17 @@ function readUploadEvents(root, subject) {
 }
 
 function listUploadDirs(root, subject) {
+  const existingDir = (dir) => {
+    const info = assertInternalPath(root, dir, { allowMissing: true });
+    return info.exists && info.stat.isDirectory();
+  };
   if (subject) {
-    return [{ subject, dir: path.join(sparkelDir(root, subject), 'uploads') }];
+    const dir = path.join(sparkelDir(root, subject), 'uploads');
+    return existingDir(dir) ? [{ subject, dir }] : [];
   }
-  const dirs = [{ subject: null, dir: path.join(root, '.sparkel', 'uploads') }];
+  const dirs = [];
+  const rootDir = path.join(root, '.sparkel', 'uploads');
+  if (existingDir(rootDir)) dirs.push({ subject: null, dir: rootDir });
   let entries = [];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -162,7 +176,8 @@ function listUploadDirs(root, subject) {
   }
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-    dirs.push({ subject: entry.name, dir: path.join(root, entry.name, '.sparkel', 'uploads') });
+    const dir = path.join(root, entry.name, '.sparkel', 'uploads');
+    if (existingDir(dir)) dirs.push({ subject: entry.name, dir });
   }
   return dirs;
 }
@@ -170,8 +185,9 @@ function listUploadDirs(root, subject) {
 function readMeta(root, subject, assetId) {
   const metaPath = path.join(sparkelDir(root, subject), 'extracts', assetId, 'meta.json');
   try {
-    return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-  } catch {
+    return JSON.parse(readInternalFile(root, metaPath));
+  } catch (e) {
+    if (e?.code === 'E_PATH_OUTSIDE') throw e;
     return null;
   }
 }
@@ -195,7 +211,9 @@ function listAssets(root, subject) {
       if (!kind) continue;
       let size = 0;
       try {
-        size = fs.statSync(path.join(dir, fileName)).size;
+        const info = assertInternalPath(root, path.join(dir, fileName), { allowMissing: true });
+        if (!info.exists || !info.stat.isFile()) continue;
+        size = info.stat.size;
       } catch {
         continue;
       }
@@ -237,6 +255,8 @@ function locateAsset(root, assetId) {
       const kind = kindForExt(ext);
       if (!kind) continue;
       const abs = path.join(dir, fileName);
+      const info = assertInternalPath(root, abs, { allowMissing: true });
+      if (!info.exists || !info.stat.isFile()) continue;
       const ev = readUploadEvents(root, subject).get(assetId);
       return {
         assetId,
@@ -244,7 +264,7 @@ function locateAsset(root, assetId) {
         kind,
         ext,
         abs,
-        size: fs.statSync(abs).size,
+        size: info.stat.size,
         name: ev?.name ?? fileName,
         mime: ev?.mime ?? EXT_MIME[ext] ?? 'application/octet-stream',
       };
@@ -339,12 +359,12 @@ async function extractPdf(root, subject, assetId, buffer) {
     const withText = pages.filter((t) => t.length > 0).length;
     const status = withText === 0 ? 'no_text' : withText === pageCount ? 'ok' : 'partial';
     const outDir = path.join(sparkelDir(root, subject), 'extracts', assetId);
-    fs.mkdirSync(outDir, { recursive: true });
+    mkdirInternal(root, outDir);
     const meta = { asset_id: assetId, kind: 'pdf', page_count: pageCount, status };
-    fs.writeFileSync(path.join(outDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
+    writeInternalFile(root, path.join(outDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
     pages.forEach((text, idx) => {
       const name = `p${String(idx + 1).padStart(3, '0')}.txt`;
-      fs.writeFileSync(path.join(outDir, name), text.length > 0 ? `${text}\n` : '', 'utf8');
+      writeInternalFile(root, path.join(outDir, name), text.length > 0 ? `${text}\n` : '');
     });
     return { meta, preview: (pages[0] ?? '').slice(0, PDF_PREVIEW_CHARS) };
   } finally {
@@ -375,9 +395,9 @@ export async function assetUpload(host, args = {}) {
   const buffer = decodeBase64(args.data_base64, maxMb * 1024 * 1024);
   const assetId = `ast_${ulid()}`;
   const uploadsDir = path.join(sparkelDir(root, subject), 'uploads');
-  fs.mkdirSync(uploadsDir, { recursive: true });
+  mkdirInternal(root, uploadsDir);
   const filePath = path.join(uploadsDir, `${assetId}.${ext}`);
-  fs.writeFileSync(filePath, buffer);
+  writeInternalFile(root, filePath, buffer);
 
   const result = { asset_id: assetId, kind, name, mime, size: buffer.length, subject };
   if (kind === 'text') {
@@ -443,7 +463,7 @@ export function assetRead(host, args = {}) {
         max_bytes: limits.textMaxBytes,
       });
     }
-    const content = fs.readFileSync(asset.abs).toString('utf8');
+    const content = readInternalFile(root, asset.abs, { maxBytes: limits.textMaxBytes });
     const marker = pageMarker(asset.assetId, 1);
     return {
       ...base,
@@ -468,7 +488,10 @@ export function assetRead(host, args = {}) {
     if (host.visionSupport === false) {
       return { ...result, notice: 'model_no_vision', message: 'current model does not support image input' };
     }
-    result.data_base64 = fs.readFileSync(asset.abs).toString('base64');
+    result.data_base64 = readInternalFile(root, asset.abs, {
+      encoding: null,
+      maxBytes: limits.imageMaxBytes,
+    }).toString('base64');
     return result;
   }
 
@@ -518,8 +541,9 @@ export function assetRead(host, args = {}) {
     const marker = pageMarker(asset.assetId, p);
     let text = '';
     try {
-      text = fs.readFileSync(path.join(outDir, `p${String(p).padStart(3, '0')}.txt`), 'utf8').trimEnd();
-    } catch {
+      text = readInternalFile(root, path.join(outDir, `p${String(p).padStart(3, '0')}.txt`)).trimEnd();
+    } catch (e) {
+      if (e.code !== 'E_NOT_FOUND') throw e;
       text = '';
     }
     const blockText = `${marker}\n${text}\n${marker}`;

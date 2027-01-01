@@ -512,22 +512,103 @@ const BRIDGE_SCRIPT = `(function () {
 })();`;
 
 const DOCTYPE_RE = /^\uFEFF?\s*<!doctype[^>]*>/i;
-const BODY_OPEN_RE = /<body\b[^>]*>/i;
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'noscript']);
 
 const VIEWPORT_OPEN =
   '<div id="sparkel-viewport" style="position:fixed;left:0;top:0;right:0;bottom:0;overflow:hidden;">';
 const WORLD_OPEN =
   '<div id="sparkel-world" style="position:absolute;left:0;top:0;width:100vw;transform-origin:0 0;transform:translate(0px,0px) scale(1);overflow:visible;">';
 
+function readTagName(html, start) {
+  let i = start;
+  while (i < html.length && /[A-Za-z0-9:-]/.test(html[i])) i += 1;
+  return { name: html.slice(start, i), end: i };
+}
+
+function findTagEnd(html, start) {
+  let quote = null;
+  for (let i = start; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i + 1;
+    }
+  }
+  return html.length;
+}
+
+function findRawTextClose(html, from, name) {
+  const re = new RegExp(`</${name}(?=[\\s/>])`, 'ig');
+  re.lastIndex = from;
+  const match = re.exec(html);
+  if (!match) return { start: html.length, end: html.length };
+  return { start: match.index, end: findTagEnd(html, match.index + 2) };
+}
+
+/** Locate real HTML body tags, skipping comments, tag attributes and raw-text elements. */
+function findBodyTags(html) {
+  let i = 0;
+  let openEnd = null;
+  let closeStart = null;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      i = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    if (html.startsWith('<![CDATA[', lt)) {
+      const end = html.indexOf(']]>', lt + 9);
+      i = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    const next = html[lt + 1];
+    if (next === '!' || next === '?') {
+      i = findTagEnd(html, lt + 2);
+      continue;
+    }
+    if (next === '/') {
+      if (/[A-Za-z]/.test(html[lt + 2] ?? '')) {
+        const tag = readTagName(html, lt + 2);
+        const end = findTagEnd(html, tag.end);
+        if (openEnd !== null && closeStart === null && tag.name.toLowerCase() === 'body') {
+          closeStart = lt;
+        }
+        i = end;
+        continue;
+      }
+      i = lt + 2;
+      continue;
+    }
+    if (/[A-Za-z]/.test(next ?? '')) {
+      const tag = readTagName(html, lt + 1);
+      const name = tag.name.toLowerCase();
+      const end = findTagEnd(html, tag.end);
+      if (name === 'body' && openEnd === null) openEnd = end;
+      i = end;
+      if (RAW_TEXT_TAGS.has(name)) {
+        i = findRawTextClose(html, i, name).end;
+      }
+      continue;
+    }
+    i = lt + 1;
+  }
+  return { openEnd, closeStart };
+}
+
 function wrapWorld(html) {
-  const bodyMatch = /<body\b[^>]*>/i.exec(html);
-  if (!bodyMatch) return html;
-  const at = bodyMatch.index + bodyMatch[0].length;
-  const rest = html.slice(at);
-  const closeMatch = /<\/body\s*>/i.exec(rest);
-  const inner = closeMatch ? rest.slice(0, closeMatch.index) : rest;
-  const tail = closeMatch ? rest.slice(closeMatch.index) : '';
-  return `${html.slice(0, at)}${VIEWPORT_OPEN}${WORLD_OPEN}${inner}</div></div>${tail}`;
+  const body = findBodyTags(html);
+  if (body.openEnd === null) {
+    return `${VIEWPORT_OPEN}${WORLD_OPEN}${html}</div></div>`;
+  }
+  const innerEnd = body.closeStart === null ? html.length : body.closeStart;
+  const tail = body.closeStart === null ? '' : html.slice(body.closeStart);
+  const inner = html.slice(body.openEnd, innerEnd);
+  return `${html.slice(0, body.openEnd)}${VIEWPORT_OPEN}${WORLD_OPEN}${inner}</div></div>${tail}`;
 }
 
 export function buildPanelDocument({
@@ -551,7 +632,8 @@ export function buildPanelDocument({
   const doctype = doctypeMatch ? doctypeMatch[0].trim() : '<!doctype html>';
   const rest = doctypeMatch ? source.slice(doctypeMatch[0].length) : source;
   // CSP meta and bridge script go at the very front regardless of comments or fake <head> tags in user code.
-  const document = BODY_OPEN_RE.test(rest)
+  const hasRealBody = findBodyTags(rest).openEnd !== null;
+  const document = hasRealBody
     ? `${doctype}<head>${snippet}</head>${rest}`
     : `${doctype}<html><head>${snippet}</head><body>${rest}</body></html>`;
   return wrapWorld(document);

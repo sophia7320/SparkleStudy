@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppError, fail } from './errors.mjs';
+import { assertInternalPath, readInternalFile, writeInternalFile } from './paths.mjs';
 
 function envInt(name, fallback) {
   const raw = process.env[name];
@@ -39,6 +40,8 @@ export class ResourceStore {
       );
     this.leases = new Map();
     this.waiters = new Map();
+    this.opQueues = new Map();
+    this.endedOwners = new Set();
     this.heartbeatTimer =
       this.heartbeatMs > 0 ? setInterval(() => this.heartbeat(), this.heartbeatMs) : null;
     this.sweepTimer = setInterval(() => this.sweep(), Math.max(10, Math.min(this.ttlMs, 250)));
@@ -63,7 +66,7 @@ export class ResourceStore {
   getMeta(rel) {
     const file = this.metaPath(rel);
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const parsed = JSON.parse(readInternalFile(this.root, file));
       if (!parsed || typeof parsed !== 'object') throw new Error('bad meta');
       return {
         path: rel,
@@ -79,7 +82,6 @@ export class ResourceStore {
 
   putMeta(rel, meta) {
     const file = this.metaPath(rel);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
     const data = {
       path: rel,
       version: meta.version,
@@ -87,7 +89,23 @@ export class ResourceStore {
       writing: meta.writing ?? null,
       ...(meta.deleted === true ? { deleted: true } : {}),
     };
-    fs.writeFileSync(file, JSON.stringify(data), 'utf8');
+    writeInternalFile(this.root, file, JSON.stringify(data));
+  }
+
+  /** Serialize transactions for the same owner + path so lease reuse cannot race. */
+  enqueueWriterOp(rel, writer, fn) {
+    const key = `${writer}\0${rel}`;
+    const prev = this.opQueues.get(key) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.opQueues.set(key, tail);
+    tail.finally(() => {
+      if (this.opQueues.get(key) === tail) this.opQueues.delete(key);
+    });
+    return run;
   }
 
   _setWriting(rel, lease) {
@@ -106,7 +124,12 @@ export class ResourceStore {
       created_at: now,
     };
     this.leases.set(rel, lease);
-    this._setWriting(rel, lease);
+    try {
+      this._setWriting(rel, lease);
+    } catch (e) {
+      this.leases.delete(rel);
+      throw e;
+    }
     return lease;
   }
 
@@ -166,6 +189,35 @@ export class ResourceStore {
     return this._findLease(leaseId) !== null;
   }
 
+  /** Pin a lease for the duration of a transaction; manual release is deferred until unpinned. */
+  withPinnedLease(leaseId, fn) {
+    this.sweep();
+    const lease = this._findLease(leaseId);
+    if (!lease) fail('E_LEASE_LOST', 'lease not found or expired', { lease_id: leaseId });
+    lease.pins = (lease.pins ?? 0) + 1;
+    const unpin = () => {
+      const current = this._findLease(leaseId);
+      if (!current) return;
+      current.pins = Math.max(0, (current.pins ?? 0) - 1);
+      if (current.pins === 0 && current.release_pending) {
+        delete current.release_pending;
+        this._finishRelease(current);
+      }
+    };
+    let result;
+    try {
+      result = fn(lease);
+    } catch (e) {
+      unpin();
+      throw e;
+    }
+    if (result && typeof result.then === 'function') {
+      return result.finally(unpin);
+    }
+    unpin();
+    return result;
+  }
+
   activeLease(rel) {
     this.sweep();
     return this.leases.get(rel) ?? null;
@@ -205,6 +257,25 @@ export class ResourceStore {
    * Release a lease. A granted lease returns to its previous writer (pop the grant stack)
    * instead of being freed, so the parent keeps holding it after the child returns it.
    */
+  _finishRelease(lease) {
+    if (this.leases.get(lease.path)?.lease_id !== lease.lease_id) return { released: true };
+    if (this.endedOwners.has(lease.writer)) {
+      this._releaseLease(lease.path, lease);
+      return { released: true };
+    }
+    while (lease.grant_stack && lease.grant_stack.length > 0) {
+      const returnedTo = lease.grant_stack.pop();
+      if (this.endedOwners.has(returnedTo)) continue;
+      if (lease.grant_stack.length === 0) delete lease.grant_stack;
+      lease.writer = returnedTo;
+      this._setWriting(lease.path, lease);
+      return { released: true, returned_to: returnedTo };
+    }
+    delete lease.grant_stack;
+    this._releaseLease(lease.path, lease);
+    return { released: true };
+  }
+
   release(leaseId, { writer } = {}) {
     this.sweep();
     const lease = this._findLease(leaseId);
@@ -212,15 +283,11 @@ export class ResourceStore {
     if (writer !== undefined && lease.writer !== writer) {
       fail('E_CONFLICT', 'lease is held by another writer', { lease_id: leaseId, writer: lease.writer });
     }
-    if (lease.grant_stack && lease.grant_stack.length > 0) {
-      const returnedTo = lease.grant_stack.pop();
-      lease.writer = returnedTo;
-      if (lease.grant_stack.length === 0) delete lease.grant_stack;
-      this._setWriting(lease.path, lease);
-      return { released: true, returned_to: returnedTo };
+    if ((lease.pins ?? 0) > 0) {
+      lease.release_pending = true;
+      return { released: true, deferred: true };
     }
-    this._releaseLease(lease.path, lease);
-    return { released: true };
+    return this._finishRelease(lease);
   }
 
   /** End-of-subagent cleanup: return granted leases to their parents and release all self-held leases. */
@@ -235,11 +302,9 @@ export class ResourceStore {
           this._releaseLease(rel, lease);
           released += 1;
         } else {
-          const returnedTo = lease.grant_stack.pop();
-          lease.writer = returnedTo;
-          if (lease.grant_stack.length === 0) delete lease.grant_stack;
-          this._setWriting(rel, lease);
-          returned += 1;
+          const result = this._finishRelease(lease);
+          if (result.returned_to !== undefined) returned += 1;
+          else released += 1;
         }
       } else {
         this._releaseLease(rel, lease);
@@ -265,7 +330,11 @@ export class ResourceStore {
   _releaseLease(rel, lease) {
     if (this.leases.get(rel)?.lease_id !== lease.lease_id) return;
     this.leases.delete(rel);
-    this._setWriting(rel, null);
+    try {
+      this._setWriting(rel, null);
+    } catch {
+      // metadata cleanup is best-effort; never keep a dead lease in memory
+    }
     this._dispatchNext(rel);
   }
 
@@ -276,14 +345,22 @@ export class ResourceStore {
     const waiter = queue.shift();
     if (queue.length === 0) this.waiters.delete(rel);
     clearTimeout(waiter.timer);
-    const lease = this._grant(rel, waiter.writer);
-    waiter.resolve({ lease_id: lease.lease_id, expires_at: lease.expires_at });
+    try {
+      const lease = this._grant(rel, waiter.writer);
+      waiter.resolve({ lease_id: lease.lease_id, expires_at: lease.expires_at });
+    } catch (e) {
+      waiter.reject(e);
+    }
   }
 
   _expire(rel, lease) {
     if (this.leases.get(rel)?.lease_id !== lease.lease_id) return;
     this.leases.delete(rel);
-    this._setWriting(rel, null);
+    try {
+      this._setWriting(rel, null);
+    } catch {
+      // metadata cleanup is best-effort
+    }
     this._dispatchNext(rel);
   }
 
@@ -297,22 +374,40 @@ export class ResourceStore {
   heartbeat() {
     const now = Date.now();
     for (const [rel, lease] of [...this.leases]) {
+      if (this.endedOwners.has(lease.writer)) {
+        this._releaseLease(rel, lease);
+        continue;
+      }
       if (lease.expires_at <= now) {
         this._expire(rel, lease);
         continue;
       }
       lease.expires_at = now + this.ttlMs;
-      this._setWriting(rel, lease);
+      try {
+        this._setWriting(rel, lease);
+      } catch {
+        // do not crash the timer when metadata became inaccessible
+      }
     }
   }
 
   releaseByOwner(owner) {
+    if (owner) this.endedOwners.add(owner);
     this.sweep();
     let released = 0;
     for (const [rel, lease] of [...this.leases]) {
+      if (lease.grant_stack && lease.grant_stack.includes(owner)) {
+        const stack = lease.grant_stack.filter((w) => w !== owner);
+        if (stack.length > 0) lease.grant_stack = stack;
+        else delete lease.grant_stack;
+      }
       if (lease.writer === owner) {
-        this._releaseLease(rel, lease);
-        released += 1;
+        if ((lease.pins ?? 0) > 0) {
+          lease.release_pending = true;
+        } else {
+          this._releaseLease(rel, lease);
+          released += 1;
+        }
       }
     }
     for (const [rel, queue] of [...this.waiters]) {
@@ -396,6 +491,7 @@ export class ResourceStore {
     for (const dir of metaDirs) {
       let files = [];
       try {
+        if (!assertInternalPath(this.root, dir, { allowMissing: true }).exists) continue;
         files = fs.readdirSync(dir);
       } catch {
         continue;
@@ -404,14 +500,14 @@ export class ResourceStore {
         if (!name.endsWith('.json')) continue;
         const file = path.join(dir, name);
         try {
-          const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const parsed = JSON.parse(readInternalFile(this.root, file));
           if (parsed && parsed.writing) {
             parsed.writing = null;
-            fs.writeFileSync(file, JSON.stringify(parsed), 'utf8');
+            writeInternalFile(this.root, file, JSON.stringify(parsed));
             writingCleared += 1;
           }
         } catch {
-          // ignore corrupt meta; it is recreated lazily
+          // ignore corrupt/unsafe meta; it is recreated lazily
         }
       }
     }
@@ -464,6 +560,8 @@ export class ResourceStore {
         // best effort
       }
     }
+    this.opQueues.clear();
+    this.endedOwners.clear();
     for (const [, queue] of [...this.waiters]) {
       for (const waiter of queue) {
         clearTimeout(waiter.timer);

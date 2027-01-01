@@ -449,7 +449,7 @@ async function main() {
     // ---- 8) lease grant, child write/edit, auto rollback to parent ----
     const grant = await runPoc('P4_GRANT');
     const grantFile = await A.ok('fs_read', { path: 'grant/file.txt' });
-    const grantStatus = await A.ok('res_status', { path: 'grant/file.txt' });
+    const grantStatus = await A.ok('res_status', { path: 'grant/file.txt', writer: 'user' });
     const grantSub = subEvents(grant.events);
     const grantRunId = grant.runId;
     const grantParts = grant.text.startsWith('PARENT_GRANT:')
@@ -480,7 +480,7 @@ async function main() {
 
     // ---- 9) child explicit res_release returns lease to parent ----
     const grantRel = await runPoc('P4_GRANT_RELEASE');
-    const relStatus = await A.ok('res_status', { path: 'grant/release.txt' });
+    const relStatus = await A.ok('res_status', { path: 'grant/release.txt', writer: 'user' });
     const grantRelParts = grantRel.text.startsWith('PARENT_GRANT_RELEASE:')
       ? grantRel.text.slice('PARENT_GRANT_RELEASE:'.length).split('|')
       : [];
@@ -505,7 +505,7 @@ async function main() {
     const ungranted = await runPoc('P4_UNGRANTED');
     const ungrantedFile = await A.err('fs_read', { path: 'ungranted/secret.txt' });
     const selfFile = await A.ok('fs_read', { path: 'childself/file.txt' });
-    const selfStatus = await A.ok('res_status', { path: 'childself/file.txt' });
+    const selfStatus = await A.ok('res_status', { path: 'childself/file.txt', writer: 'user' });
     const ungrantedParts = ungranted.text.startsWith('PARENT_UNGRANTED:')
       ? ungranted.text.slice('PARENT_UNGRANTED:'.length).split('|')
       : [];
@@ -588,12 +588,12 @@ async function main() {
     const cancelMs = Date.now() - cancelT0;
     let leaseCleared = null;
     for (let i = 0; i < 60 && !leaseCleared; i += 1) {
-      const status = await A.ok('res_status', { path: 'cancel/file.txt' });
-      const all = await A.ok('res_status', {});
+      const status = await A.ok('res_status', { path: 'cancel/file.txt', writer: 'user' });
+      const all = await A.ok('res_status', { writer: 'user' });
       if (status.writing === null && (all.leases ?? []).length === 0) leaseCleared = all;
       else await sleep(50);
     }
-    const cancelAll = await A.ok('res_status', {});
+    const cancelAll = await A.ok('res_status', { writer: 'user' });
     const cancelSlice = sse.events.slice(cancelBefore);
     check(
       'p4-parent-cancel-cascade',
@@ -605,7 +605,7 @@ async function main() {
         cancelSubEv.parent_run_id === cancelRunId &&
         cancelMs < 3000 &&
         cancelAll.leases?.length === 0 &&
-        (await A.ok('res_status', { path: 'cancel/file.txt' })).writing === null,
+        (await A.ok('res_status', { path: 'cancel/file.txt', writer: 'user' })).writing === null,
       `cancelMs=${cancelMs} ended=${cancelEnded?.status ?? 'none'} sub=${cancelSubEv?.status ?? 'none'} leases=${cancelAll.leases?.length ?? 'n/a'} cleared=${Boolean(leaseCleared)} runningParent=${runningEv?.parent_run_id} subParent=${cancelSubEv?.parent_run_id} cancelRunId=${cancelRunId} rpc=${JSON.stringify(cancelRpc)} subs=${cancelSlice.filter((e) => e.type === 'subagent.status').map((e) => `${e.name}:${e.status}`).join(',')}`,
     );
 

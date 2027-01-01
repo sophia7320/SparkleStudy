@@ -320,8 +320,12 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
       fail('E_INVALID_ARG', 'grants must be an array of lease_id strings');
     }
 
+    const isRootConversation =
+      rootConversationId !== null &&
+      parentConversationId !== undefined &&
+      String(parentConversationId) === String(rootConversationId);
     let parent_run_id = resolveRunId?.(parentConversationId) ?? null;
-    if (!parent_run_id && rootConversationId !== null && api.conversationId === rootConversationId) {
+    if (!parent_run_id && isRootConversation) {
       parent_run_id = currentRunId?.() ?? null;
     }
     if (!parent_run_id) {
@@ -340,8 +344,12 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
       } catch {
         ownerTaskId = undefined;
       }
-      parent_run_id = ownerTaskId !== undefined ? `run-${ownerTaskId}` : `run-${api.taskId}`;
+      if (ownerTaskId !== undefined) parent_run_id = `run-${ownerTaskId}`;
     }
+    if (!parent_run_id && isRootConversation) {
+      parent_run_id = currentRunId?.() ?? null;
+    }
+    if (!parent_run_id) parent_run_id = `run-${api.taskId}`;
     const parentWriter = parentEntry ? parentEntry.subagent_id : parent_run_id;
 
     let childPrompt = prompt;

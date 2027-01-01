@@ -53,16 +53,22 @@ function makeHostTool(
         const needsWriter = Boolean(mutating || writerContext);
         let writer;
         if (needsWriter) {
-          const resolvedRun =
+          const currentRun = () =>
             !sub && api?.conversationId !== undefined && typeof getRunWriter === 'function'
               ? getRunWriter(api.conversationId)
               : null;
+          const resolvedRun = currentRun();
           if (sub) {
             writer = sub.subagent_id;
           } else if (typeof resolvedRun === 'string' && resolvedRun) {
             writer = resolvedRun;
           } else if (api && api.taskId !== undefined) {
-            writer = runTaskId !== undefined ? `run-${runTaskId}` : `run-${api.taskId}`;
+            if (runTaskId !== undefined) {
+              writer = `run-${runTaskId}`;
+            } else {
+              const fallbackRun = currentRun();
+              writer = typeof fallbackRun === 'string' && fallbackRun ? fallbackRun : `run-${api.taskId}`;
+            }
           } else {
             writer = 'ai';
           }
@@ -497,6 +503,7 @@ export function createWorkspaceTools(
         additionalProperties: false,
       },
       method: 'eventAppend',
+      mutating: true,
     }),
     makeTool(host, {
       name: 'event_query',
@@ -681,6 +688,7 @@ export function createWorkspaceTools(
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       method: 'gitStatus',
       replay: 'safe',
+      writerContext: true,
     }),
     makeTool(host, {
       name: 'git_diff',
@@ -696,6 +704,7 @@ export function createWorkspaceTools(
       },
       method: 'gitDiff',
       replay: 'safe',
+      writerContext: true,
     }),
     makeTool(host, {
       name: 'git_log',
@@ -711,6 +720,7 @@ export function createWorkspaceTools(
       },
       method: 'gitLog',
       replay: 'safe',
+      writerContext: true,
     }),
     makeTool(host, {
       name: 'git_commit',
@@ -727,6 +737,7 @@ export function createWorkspaceTools(
         additionalProperties: false,
       },
       method: 'gitCommit',
+      writerContext: true,
     }),
   ];
 }

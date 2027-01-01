@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './errors.mjs';
 import { resolveSubject } from './events.mjs';
-import { confinedRealPath, resolveWorkspacePath } from './paths.mjs';
+import { confinedRealPath, readFileBounded, resolveWorkspacePath } from './paths.mjs';
 
 const HIDDEN_DIRS = new Set(['.git', '.sparkel']);
+const KNOWLEDGE_MAX_BYTES = 8 * 1024 * 1024;
 
 const MAX_PATH_SEGMENTS = 8;
 const MAX_PATH_SEGMENT_CHARS = 64;
@@ -135,9 +136,9 @@ export function readKnowledgeSubject(root, subject) {
   const real = confinedRealPath(root, file);
   if (real) {
     try {
-      raw = fs.readFileSync(real, 'utf8');
+      raw = readFileBounded(real, { maxBytes: KNOWLEDGE_MAX_BYTES, rel }).data;
     } catch (e) {
-      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+      if (e.code !== 'E_NOT_FOUND') throw e;
     }
   }
   const result = {
