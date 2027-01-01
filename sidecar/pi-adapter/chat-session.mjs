@@ -13,6 +13,7 @@ import { resolveSubject } from '../host/events.mjs';
 import { resolveChatSetup } from './chat-provider.mjs';
 import { EventNormalizer, messageBlocks } from './poc-session.mjs';
 import { createWorkspaceTools } from './tools.mjs';
+import { createApprovalGate, DEFAULT_APPROVAL_TIMEOUT_MS } from './approvals.mjs';
 import {
   SubagentAnchorTask,
   createSubagentManager,
@@ -148,6 +149,24 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     }
   }
 
+  const states = new Map();
+  const rawApprovalTimeout = Number(process.env.SPARKEL_APPROVAL_TIMEOUT_MS);
+  const approvals = createApprovalGate({
+    timeoutMs:
+      Number.isFinite(rawApprovalTimeout) && rawApprovalTimeout > 0
+        ? rawApprovalTimeout
+        : DEFAULT_APPROVAL_TIMEOUT_MS,
+    onEvent: (event) => {
+      const st = event.conversation_id !== undefined && event.conversation_id !== null
+        ? states.get(event.conversation_id)
+        : undefined;
+      onEvent?.({
+        ...event,
+        ...(st?.subject ? { subject: st.subject } : {}),
+      });
+    },
+  });
+
   const subagentEvents = (event) => {
     const conversationId = event?.conversation_id ?? event?.parent_conversation_id ?? null;
     const subject = conversationId ? subjectOfConversation(conversationId) : null;
@@ -163,7 +182,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     limits: host.config?.load?.().limits ?? {},
     onEvent: subagentEvents,
   });
-  const tools = createWorkspaceTools(host, { subagents, model: () => currentModel });
+  const tools = createWorkspaceTools(host, { subagents, model: () => currentModel, approvals });
   tools.push(...createSubagentTools(subagents));
   const chatExtension = defineExtension({
     name: 'sparkel-chat-tools',
@@ -223,7 +242,6 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     saveMeta();
   }
 
-  const states = new Map();
   const watches = new Set();
   const closed = { value: false };
 
@@ -267,6 +285,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     }
     if (event.type === 'run.ended') {
       const runId = event.run_id ?? st.currentRunId;
+      approvals.cancelForRun(st.currentRunId ?? runId, 'run_ended');
       while (st.pendingUserEvents.length > 0) {
         const pending = st.pendingUserEvents.shift();
         onEvent?.({ ...pending, run_id: runId });
@@ -515,6 +534,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     if (!st) {
       return { cancelled: false, run_id: runId ?? null, error: 'no active run' };
     }
+    approvals.cancelForRun(st.currentRunId ?? runId, 'cancelled');
     let error = null;
     try {
       await st.handle.abort(BACKGROUND_CONTEXT);
@@ -533,6 +553,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   const reset = async (args = {}) => {
     const { st } = await resolveState(args);
+    approvals.cancelForConversation(st.id, 'reset');
     await subagents.cancelAll({ release: true, conversation_id: st.id });
     if (st.busy) {
       try {
@@ -607,6 +628,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     if (!found) fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id ?? null });
     const st = states.get(found.record.conversation_id);
     if (st) {
+      approvals.cancelForConversation(st.id, 'session_deleted');
       await subagents.cancelAll({ release: true, conversation_id: st.id }).catch(() => {});
       try {
         await st.handle.abort(BACKGROUND_CONTEXT);
@@ -646,6 +668,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   const close = async () => {
     if (closed.value) return;
     closed.value = true;
+    approvals.cancelAll('shutdown');
     try {
       await subagents.shutdown();
     } catch {
@@ -670,6 +693,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     reset,
     history,
     cancelSubagents,
+    respondApproval: (args = {}) => approvals.respond(args),
     sessions: {
       list: sessionsList,
       create: sessionsCreate,

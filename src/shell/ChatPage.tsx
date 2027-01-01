@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -43,6 +44,23 @@ interface ChatEvent {
   subagent_id?: string;
   parent_run_id?: string | null;
   last_event?: string;
+  approval_id?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
+  timeout_ms?: number;
+  subject?: string;
+}
+
+interface ApprovalRequest {
+  approval_id: string;
+  run_id?: string | null;
+  conversation_id?: string | null;
+  subject?: string;
+  tool: string;
+  args: Record<string, unknown>;
+  args_summary?: string;
+  tool_call_id?: string | null;
+  timeout_ms?: number;
 }
 
 interface HistoryMessage {
@@ -272,6 +290,8 @@ export function ChatPage({
   const [uploading, setUploading] = useState(false);
   const [connected, setConnected] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
 
   const threadsRef = useRef<Record<string, Thread>>({});
   const conversationIdRef = useRef<string | null>(null);
@@ -526,7 +546,59 @@ export function ChatPage({
     }
   };
 
+  const handleApprovalEvent = (ev: ChatEvent) => {
+    if (ev.type === 'approval.request' && ev.approval_id) {
+      setApprovalError(null);
+      setApprovals((prev) =>
+        prev.some((a) => a.approval_id === ev.approval_id)
+          ? prev
+          : [
+              ...prev,
+              {
+                approval_id: ev.approval_id as string,
+                run_id: ev.run_id ?? null,
+                conversation_id:
+                  ev.conversation_id === undefined || ev.conversation_id === null
+                    ? null
+                    : String(ev.conversation_id),
+                subject: ev.subject,
+                tool: ev.tool ?? 'unknown',
+                args: ev.args ?? {},
+                args_summary: ev.args_summary,
+                tool_call_id: ev.tool_call_id ?? null,
+                timeout_ms: ev.timeout_ms,
+              },
+            ],
+      );
+      return;
+    }
+    if (ev.type === 'run.ended' && ev.run_id) {
+      setApprovals((prev) => prev.filter((a) => a.run_id !== ev.run_id));
+      return;
+    }
+    if (ev.type === 'tool.ended' && ev.tool_call_id) {
+      setApprovals((prev) => prev.filter((a) => a.tool_call_id !== ev.tool_call_id));
+    }
+  };
+
+  const respondApproval = async (approvalId: string, decision: 'approve' | 'deny') => {
+    if (!base) return;
+    setApprovalError(null);
+    try {
+      await rpc(base, 'approval.respond', { approval_id: approvalId, decision });
+    } catch (e) {
+      if (!(e instanceof SidecarRpcError && e.code === 'E_NOT_FOUND')) {
+        const message =
+          e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
+        setApprovalError(`回应失败：${message}`);
+      }
+    } finally {
+      setApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));
+    }
+  };
+
   const routeEvent = (ev: ChatEvent) => {
+    handleApprovalEvent(ev);
     if (
       ev.type === 'run.ended' ||
       (ev.type === 'tool.ended' && ev.status === 'ok' && MUTATING_TOOLS[ev.name ?? ''] === true)
@@ -914,6 +986,55 @@ export function ChatPage({
           </div>
         )}
       </div>
+
+      {approvals.length > 0 &&
+        createPortal(
+          <div
+            className="ws-overlay approval-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="approval-title"
+          >
+            <div className="ws-card approval-card">
+              <h2 id="approval-title">AI 请求执行高危操作</h2>
+              <p className="ws-hint">批准后将立即执行；拒绝或超时该操作会被取消。</p>
+              {approvalError && (
+                <p className="approval-error" role="alert">
+                  {approvalError}
+                </p>
+              )}
+              {approvals.map((a) => {
+                const pathArg = typeof a.args?.path === 'string' ? a.args.path : null;
+                return (
+                  <div key={a.approval_id} className="approval-item">
+                    <div className="approval-head">
+                      <span className="approval-tool">{a.tool}</span>
+                      {pathArg && <span className="approval-path">{pathArg}</span>}
+                    </div>
+                    <pre className="approval-args">{JSON.stringify(a.args ?? {}, null, 2)}</pre>
+                    <div className="approval-actions">
+                      <button
+                        type="button"
+                        className="approval-deny"
+                        onClick={() => void respondApproval(a.approval_id, 'deny')}
+                      >
+                        拒绝
+                      </button>
+                      <button
+                        type="button"
+                        className="approval-approve"
+                        onClick={() => void respondApproval(a.approval_id, 'approve')}
+                      >
+                        批准
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>,
+          document.body,
+        )}
 
       <form
         className="chat-composer"

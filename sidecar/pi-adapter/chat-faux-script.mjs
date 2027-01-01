@@ -76,6 +76,22 @@ export function installChatFauxScript(faux) {
       .join('\n');
     trace({ userText, systemText, roles: messages.map((message) => message.role), resultCount: results.length });
 
+    if (userText.startsWith('RISK_DELETE:')) {
+      const target = userText.slice('RISK_DELETE:'.length).trim();
+      if (results.length === 0) {
+        return toolUse(fauxToolCall('fs_delete', { path: target }));
+      }
+      return stop(`RISK_DELETE_RESULT:${results[0]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('RISK_WRITE:')) {
+      const target = userText.slice('RISK_WRITE:'.length).trim();
+      if (results.length === 0) {
+        return toolUse(fauxToolCall('fs_write', { path: target, content: 'RISK_WRITE_CONTENT\n' }));
+      }
+      return stop(`RISK_WRITE_RESULT:${results[0]?.text ?? ''}`);
+    }
+
     if (userText.startsWith('MVP1_HOLD:')) {
       const match = /^MVP1_HOLD:(\d+)/.exec(userText);
       const ms = match ? Number(match[1]) : 200;

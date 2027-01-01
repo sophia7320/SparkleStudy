@@ -18,7 +18,7 @@ function errorResult(err) {
   };
 }
 
-function makeHostTool(host, { name, label, description, parameters, method, replay, mutating }, subagents) {
+function makeHostTool(host, { name, label, description, parameters, method, replay, mutating }, subagents, approvals) {
   return defineTool({
     name,
     label,
@@ -28,11 +28,8 @@ function makeHostTool(host, { name, label, description, parameters, method, repl
     execute: async (args, api, context) => {
       try {
         const sub = subagents && api?.conversationId ? subagents.forConversation(api.conversationId) : null;
-        let writer;
-        if (sub) {
-          writer = sub.subagent_id;
-        } else if (api && api.taskId !== undefined) {
-          let runTaskId;
+        let runTaskId;
+        if (api && api.taskId !== undefined) {
           try {
             const live = await api.snapshot(LiveDoc, api.conversationId, context);
             runTaskId = live?.run?.taskId;
@@ -46,6 +43,11 @@ function makeHostTool(host, { name, label, description, parameters, method, repl
               runTaskId = undefined;
             }
           }
+        }
+        let writer;
+        if (sub) {
+          writer = sub.subagent_id;
+        } else if (api && api.taskId !== undefined) {
           writer = runTaskId !== undefined ? `run-${runTaskId}` : `run-${api.taskId}`;
         } else if (mutating) {
           writer = 'ai';
@@ -57,9 +59,20 @@ function makeHostTool(host, { name, label, description, parameters, method, repl
               ...(sub ? { caller: { kind: 'subagent', subagent_id: sub.subagent_id } } : {}),
             }
           : (args ?? {});
+        if (approvals && name === 'fs_delete' && host.config?.load?.().confirm_high_risk !== false) {
+          await approvals.request({
+            tool: name,
+            args: args ?? {},
+            run_id: runTaskId !== undefined ? `run-${runTaskId}` : undefined,
+            conversation_id: api?.conversationId,
+            tool_call_id: api?.callId,
+            abortSignal: context?.abortSignal,
+          });
+        }
         const result = await host[method](payload);
         return okResult(result ?? {});
       } catch (err) {
+        if (context?.abortSignal?.aborted) throw err;
         return errorResult(err);
       }
     },
@@ -167,8 +180,8 @@ function createAssetReadTool(host, getVisionSupport) {
   });
 }
 
-export function createWorkspaceTools(host, { subagents = null, model = null } = {}) {
-  const makeTool = (h, definition) => makeHostTool(h, definition, subagents);
+export function createWorkspaceTools(host, { subagents = null, model = null, approvals = null } = {}) {
+  const makeTool = (h, definition) => makeHostTool(h, definition, subagents, approvals);
   const getModel = typeof model === 'function' ? model : () => model;
   const getVisionSupport = () => {
     const current = getModel();

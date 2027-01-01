@@ -38,6 +38,10 @@ const RPC_METHODS = {
   'chat.sessions.select': (p) => chatSessions('select', p),
   'chat.sessions.rename': (p) => chatSessions('rename', p),
   'chat.sessions.delete': (p) => chatSessions('delete', p),
+  'approval.respond': async (p) => {
+    const session = await getChatSession();
+    return session.respondApproval(p);
+  },
   'workspace.get': (p) => host.workspaceGet(p),
   'workspace.inspect': (p) => host.workspaceInspect(p),
   'workspace.use': (p) => host.workspaceUse(p),
