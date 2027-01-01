@@ -458,15 +458,6 @@ export function PanelWorkspace({
         bridgeReadyRef.current = true;
         logBridge('ready');
         if (!loadedOnceRef.current) return;
-        if (!initSentRef.current) {
-          initSentRef.current = true;
-          sendToPanel({
-            v: 1,
-            ns: 'ss',
-            type: 'init',
-            payload: { panelId: activePathRef.current, theme: themeRef.current, data: null },
-          });
-        }
         flushPendingBridge();
         return;
       }
