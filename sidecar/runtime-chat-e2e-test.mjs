@@ -674,6 +674,49 @@ async function main() {
       `images=${imageState.length}`,
     );
 
+    // N4: one run with multiple fs_write must not repeatedly degrade the mounted image to loading
+    await sleep(350);
+    await page.eval(`(() => {
+      window.__tinyReads = 0;
+      window.__n4OrigFetch = window.fetch;
+      window.fetch = async (...args) => {
+        const url = typeof args[0] === 'string' ? args[0] : args[0]?.url ?? '';
+        if (url.includes('/rpc/user_read')) {
+          try {
+            const body = JSON.parse(String(args[1]?.body ?? '{}'));
+            if (body.path === 'tiny.png') window.__tinyReads += 1;
+          } catch {}
+        }
+        return window.__n4OrigFetch(...args);
+      };
+      window.__n4BadSamples = 0;
+      window.__n4Samples = 0;
+      window.__n4Timer = setInterval(() => {
+        window.__n4Samples += 1;
+        const hasImg = Array.from(document.querySelectorAll('.chat-md-img')).some((el) => (el.getAttribute('src') ?? '').includes(${JSON.stringify(PNG_B)}));
+        if (!hasImg || document.querySelectorAll('.chat-img-fallback').length > 0) window.__n4BadSamples += 1;
+      }, 15);
+      return true;
+    })()`);
+    await sendChat(page, 'MVP1_ROOT_EDIT');
+    await waitIdle(page);
+    await sleep(600);
+    const n4State = await page.eval(`(() => {
+      clearInterval(window.__n4Timer);
+      return {
+        reads: window.__tinyReads,
+        bad: window.__n4BadSamples,
+        samples: window.__n4Samples,
+        hasImg: Array.from(document.querySelectorAll('.chat-md-img')).some((el) => (el.getAttribute('src') ?? '').includes(${JSON.stringify(PNG_B)})),
+      };
+    })()`);
+    await page.eval(`window.fetch = window.__n4OrigFetch; true`);
+    check(
+      'n4-run-multi-fs-write-keeps-image-loaded',
+      n4State.reads <= 1 && n4State.bad === 0 && n4State.hasImg === true && n4State.samples > 0,
+      JSON.stringify(n4State),
+    );
+
     // Install fetch controls for SSE drop/filter, delayed conflict/rename responses, and fetch counters.
     const fetchControls = `(() => {
       if (window !== window.top) return;
@@ -896,10 +939,57 @@ async function main() {
       JSON.stringify(renameState),
     );
 
+    // N3: rename in flight then switch session must not leave renameSaving stuck
+    const n3Return = await page.eval(`document.querySelector('.chat-session-select')?.value ?? ''`);
+    const n3OptionsBefore = await page.eval(`document.querySelectorAll('.chat-session-select option').length`);
+    await clickButtonByText(page, '.chat-head button', '新建会话');
+    await page.waitFor(
+      `document.querySelector('.chat-session-select')?.value && document.querySelector('.chat-session-select').value !== ${JSON.stringify(n3Return)} && document.querySelectorAll('.chat-session-select option').length > ${n3OptionsBefore}`,
+      'n3 new session selected',
+      8000,
+    );
+    await clickButtonByText(page, '.chat-head button', '重命名');
+    await page.waitFor(`Boolean(document.querySelector('.chat-rename-input'))`, 'n3 rename form open');
+    await setField(page, `document.querySelector('.chat-rename-input')`, 'N3_STALE_BEFORE_SWITCH');
+    await page.eval(`window.__renameDelayMs = 700; true`);
+    await clickSelector(page, `document.querySelector('.chat-rename-form button[type="submit"]')`);
+    await setField(page, `document.querySelector('.chat-session-select')`, n3Return);
+    await page.waitFor(
+      `document.querySelector('.chat-session-select')?.value === ${JSON.stringify(n3Return)}`,
+      'n3 switched back to original session',
+    );
+    await clickButtonByText(page, '.chat-head button', '重命名');
+    await page.waitFor(`Boolean(document.querySelector('.chat-rename-input'))`, 'n3 rename form reopened', 3000);
+    const n3Reopen = await page.eval(`({
+      inputDisabled: document.querySelector('.chat-rename-input')?.disabled === true,
+      saveDisabled: document.querySelector('.chat-rename-form button[type="submit"]')?.disabled === true,
+    })`);
+    await setField(page, `document.querySelector('.chat-rename-input')`, 'N3_SWITCH_RENAME_OK');
+    await clickSelector(page, `document.querySelector('.chat-rename-form button[type="submit"]')`);
+    await sleep(1200);
+    const n3State = await page.eval(`({
+      form: Boolean(document.querySelector('.chat-rename-form')),
+      selected: document.querySelector('.chat-session-select')?.selectedOptions?.[0]?.textContent ?? '',
+      renameBtnDisabled: document.querySelector('.chat-rename-btn')?.disabled === true,
+    })`);
+    check(
+      'n3-rename-not-stuck-after-session-switch',
+      n3Reopen.inputDisabled === false &&
+        n3Reopen.saveDisabled === false &&
+        n3State.form === false &&
+        n3State.selected === 'N3_SWITCH_RENAME_OK' &&
+        n3State.renameBtnDisabled === false,
+      `reopen=${JSON.stringify(n3Reopen)} state=${JSON.stringify(n3State)}`,
+    );
+
     // R6: SSE reconnect reconciles active run from chat.history and clears stuck running state
     const mathConv = await page.eval(`document.querySelector('.chat-session-select')?.value ?? ''`);
     await sendChat(page, 'MVP1_HOLD:1300');
     await waitRunning(page);
+    await waitFor(async () => {
+      const hist = await rpc.ok('chat.history', { conversation_id: mathConv });
+      return Boolean(hist.active_run);
+    }, 5000, 'server active run started');
     const countsBeforeR6 = await page.eval(`({ ...window.__fetchCounts })`);
     await page.eval(`(() => {
       window.__sseHold = new Promise((resolve) => { window.__releaseSse = resolve; });
@@ -927,7 +1017,18 @@ async function main() {
       8000,
     );
     await waitIdle(page);
+    await waitFor(
+      () =>
+        page.eval(
+          `Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).some((el) => (el.textContent ?? '').includes('held:1300'))`,
+        ),
+      6000,
+      'r6 restored assistant reply',
+    );
     const countsAfterR6 = await page.eval(`({ ...window.__fetchCounts, stopDisabled: document.querySelector('.shell-stop-btn')?.disabled })`);
+    const r6ReplyVisible = await page.eval(
+      `Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).some((el) => (el.textContent ?? '').includes('held:1300'))`,
+    );
     check(
       'r6-sse-reconnect-reconciles-active-run',
       stillRunningWhileOffline === true &&
@@ -936,6 +1037,11 @@ async function main() {
         countsAfterR6.stopDisabled === true,
       `offline=${stillRunningWhileOffline} before=${JSON.stringify(countsBeforeR6)} after=${JSON.stringify(countsAfterR6)}`,
     );
+    check(
+      'n5-reconnect-restores-completed-assistant-reply',
+      r6ReplyVisible === true,
+      `visible=${r6ReplyVisible}`,
+    );
     await sendChat(page, 'after reconnect');
     await page.waitFor(
       `Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).some((el) => (el.textContent ?? '').includes('after reconnect'))`,
@@ -943,6 +1049,79 @@ async function main() {
       12000,
     );
     await waitIdle(page);
+
+    // N5: already-loaded background thread is reconciled via sessions list active_run_id + chat.history
+    const bgReturn = await page.eval(`document.querySelector('.chat-session-select')?.value ?? ''`);
+    const bgOptionsBefore = await page.eval(`document.querySelectorAll('.chat-session-select option').length`);
+    await clickButtonByText(page, '.chat-head button', '新建会话');
+    await page.waitFor(
+      `document.querySelector('.chat-session-select')?.value && document.querySelector('.chat-session-select').value !== ${JSON.stringify(bgReturn)} && document.querySelectorAll('.chat-session-select option').length > ${bgOptionsBefore}`,
+      'background test session selected',
+      8000,
+    );
+    const bgConv = await page.eval(`document.querySelector('.chat-session-select')?.value ?? ''`);
+    await sendChat(page, 'MVP1_HOLD:1600');
+    await waitRunning(page);
+    await waitFor(async () => {
+      const hist = await rpc.ok('chat.history', { conversation_id: bgConv });
+      return Boolean(hist.active_run);
+    }, 5000, 'background server active run started');
+    await setField(page, `document.querySelector('.chat-session-select')`, bgReturn);
+    await page.waitFor(
+      `document.querySelector('.chat-session-select')?.value === ${JSON.stringify(bgReturn)}`,
+      'switched away while background run active',
+    );
+    const bgCountsBefore = await page.eval(`({ ...window.__fetchCounts })`);
+    await page.eval(`(() => {
+      window.__sseHold = new Promise((resolve) => { window.__releaseSse = resolve; });
+      for (const drop of window.__sseErrors ?? []) drop();
+      return true;
+    })()`);
+    await page.waitFor(
+      `!document.querySelector('.chat-conn')?.classList.contains('on')`,
+      'SSE disconnected for background run',
+      6000,
+    );
+    await waitFor(async () => {
+      const hist = await rpc.ok('chat.history', { conversation_id: bgConv });
+      return hist.active_run === null;
+    }, 8000, 'background run ended on server');
+    await page.eval(`(() => {
+      if (window.__releaseSse) window.__releaseSse();
+      window.__sseHold = null;
+      return true;
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.chat-conn')?.classList.contains('on') === true`,
+      'SSE reconnected after background run',
+      8000,
+    );
+    await waitFor(
+      () => page.eval(`window.__fetchCounts.history > ${bgCountsBefore.history}`),
+      7000,
+      'background thread history reconcile',
+    );
+    await sleep(300);
+    await setField(page, `document.querySelector('.chat-session-select')`, bgConv);
+    await page.waitFor(
+      `document.querySelector('.chat-session-select')?.value === ${JSON.stringify(bgConv)}`,
+      'switched to background thread',
+    );
+    await page.waitFor(
+      `document.querySelector('.shell-run-label')?.textContent === '空闲'`,
+      'background thread idle after reconcile',
+      6000,
+    );
+    const bgState = await page.eval(`({
+      running: document.querySelector('.shell-run-label')?.textContent === '运行中',
+      stopDisabled: document.querySelector('.shell-stop-btn')?.disabled === true,
+      reply: Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).some((el) => (el.textContent ?? '').includes('held:1600')),
+    })`);
+    check(
+      'n5-background-loaded-thread-reconciled-after-reconnect',
+      bgState.running === false && bgState.stopDisabled === true && bgState.reply === true,
+      JSON.stringify(bgState),
+    );
   } finally {
     if (chrome) await chrome.stop().catch(() => {});
     if (staticServer) {
