@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
+
 export const PANEL_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 export const PANEL_THEMES = {
   mocha: {
@@ -59,6 +61,7 @@ const BRIDGE_SCRIPT = `(function () {
   'use strict';
   var BOOT = "__BOOT__";
   var THEMES = "__THEMES__";
+  var NONCE = "__NONCE__";
   function applyTheme(theme) {
     var t = theme === 'latte' ? 'latte' : 'mocha';
     var vars = THEMES[t];
@@ -77,7 +80,7 @@ const BRIDGE_SCRIPT = `(function () {
     try { parentTarget().postMessage(msg, '*'); } catch (e) {}
   }
   function bridgeMsg(type, payload, id) {
-    var m = { v: 1, ns: 'ss', type: type, payload: payload === undefined ? {} : payload };
+    var m = { v: 1, ns: 'ss', nonce: NONCE, type: type, payload: payload === undefined ? {} : payload };
     if (id !== undefined && id !== null) m.id = id;
     return m;
   }
@@ -492,51 +495,24 @@ const BRIDGE_SCRIPT = `(function () {
         post({
           v: 1,
           ns: 'ss',
+          nonce: NONCE,
           type: 'capture.reply',
           id: id,
           payload: { id: id, mime: 'image/png', png_base64: r.png_base64, width: r.width, height: r.height }
         });
       }).catch(function (e) {
-        post({ v: 1, ns: 'ss', type: 'capture.reply', id: id, payload: { id: id, error: String(e && e.message || e) } });
+        post({ v: 1, ns: 'ss', nonce: NONCE, type: 'capture.reply', id: id, payload: { id: id, error: String(e && e.message || e) } });
       });
     }
   }, false);
   applyTheme(BOOT.theme);
-  if (BOOT.captureMode === 'hidden') {
-    var bootHidden = function () {
-      applyTheme(BOOT.theme);
-      var initPayload = { panelId: BOOT.panelId, theme: BOOT.theme, data: BOOT.state === undefined ? null : BOOT.state };
-      var initMsg = bridgeMsg('init', initPayload);
-      if (typeof window.ss.onInit === 'function') {
-        try { window.ss.onInit(initPayload); } catch (e) { window.ss.error(e && e.message || e, e && e.stack); }
-      }
-      window.ss.lastInit = initPayload;
-      window.ss.data = initPayload.data;
-      try { window.postMessage(initMsg, '*'); } catch (e) {}
-      window.ss.ready();
-    };
-    if (document.readyState === 'complete') setTimeout(bootHidden, 0);
-    else window.addEventListener('load', function () { setTimeout(bootHidden, 0); });
-  } else {
-    var announce = function () { window.ss.ready(); };
-    if (document.readyState === 'complete') setTimeout(announce, 0);
-    else window.addEventListener('load', function () { setTimeout(announce, 0); });
-  }
+  var announce = function () { window.ss.ready(); };
+  if (document.readyState === 'complete') setTimeout(announce, 0);
+  else window.addEventListener('load', function () { setTimeout(announce, 0); });
 })();`;
 
-function injectIntoHead(html, snippet) {
-  const headMatch = /<head\b[^>]*>/i.exec(html);
-  if (headMatch) {
-    const at = headMatch.index + headMatch[0].length;
-    return html.slice(0, at) + snippet + html.slice(at);
-  }
-  const htmlMatch = /<html\b[^>]*>/i.exec(html);
-  if (htmlMatch) {
-    const at = htmlMatch.index + htmlMatch[0].length;
-    return html.slice(0, at) + `<head>${snippet}</head>` + html.slice(at);
-  }
-  return `<!doctype html><html><head>${snippet}</head><body>${html}</body></html>`;
-}
+const DOCTYPE_RE = /^\uFEFF?\s*<!doctype[^>]*>/i;
+const BODY_OPEN_RE = /<body\b[^>]*>/i;
 
 const VIEWPORT_OPEN =
   '<div id="sparkel-viewport" style="position:fixed;left:0;top:0;right:0;bottom:0;overflow:hidden;">';
@@ -556,24 +532,27 @@ function wrapWorld(html) {
 
 export function buildPanelDocument({
   code,
-  panelId,
   theme = 'mocha',
-  state = null,
-  captureMode = 'iframe',
+  nonce = null,
 } = {}) {
+  const bridgeNonce = typeof nonce === 'string' && nonce.length > 0 ? nonce : crypto.randomBytes(16).toString('hex');
   const boot = {
-    panelId: panelId ?? null,
     theme: theme === 'latte' ? 'latte' : 'mocha',
-    state: state === undefined ? null : state,
-    captureMode,
   };
-  const script = BRIDGE_SCRIPT.replace('"__BOOT__"', () => safeJson(boot)).replace(
-    '"__THEMES__"',
-    () => safeJson(PANEL_THEMES),
-  );
+  const script = BRIDGE_SCRIPT.replace('"__BOOT__"', () => safeJson(boot))
+    .replace('"__THEMES__"', () => safeJson(PANEL_THEMES))
+    .replace('"__NONCE__"', () => safeJson(bridgeNonce));
   const snippet =
     `<meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}">` +
     `<style id="ss-theme">${themeStyle()}</style>` +
     `<script id="ss-bridge">${script}</script>`;
-  return wrapWorld(injectIntoHead(typeof code === 'string' ? code : '', snippet));
+  const source = typeof code === 'string' ? code : '';
+  const doctypeMatch = DOCTYPE_RE.exec(source);
+  const doctype = doctypeMatch ? doctypeMatch[0].trim() : '<!doctype html>';
+  const rest = doctypeMatch ? source.slice(doctypeMatch[0].length) : source;
+  // CSP meta and bridge script go at the very front regardless of comments or fake <head> tags in user code.
+  const document = BODY_OPEN_RE.test(rest)
+    ? `${doctype}<head>${snippet}</head>${rest}`
+    : `${doctype}<html><head>${snippet}</head><body>${rest}</body></html>`;
+  return wrapWorld(document);
 }

@@ -146,7 +146,7 @@ function metaFile(root, rel) {
 }
 
 function orphanNames(dir, base) {
-  return fs.readdirSync(dir).filter((name) => name.startsWith(`${base}.tmp.orphan-`));
+  return fs.readdirSync(dir).filter((name) => name.startsWith(`${base}.sparkel-tmp.orphan-`));
 }
 
 async function main() {
@@ -850,8 +850,9 @@ async function main() {
         writing: { writer: 'dead-run', expires_at: Date.now() - 1000 },
       }),
     );
-    fs.writeFileSync(path.join(mainWs, 'subject/orphan-target.txt.tmp'), 'partial live');
-    fs.writeFileSync(path.join(mainWs, 'subject/stray.txt.tmp'), 'stray partial');
+    fs.writeFileSync(path.join(mainWs, 'subject/orphan-target.txt.sparkel-tmp'), 'partial live');
+    fs.writeFileSync(path.join(mainWs, 'subject/stray.txt.sparkel-tmp'), 'stray partial');
+    fs.writeFileSync(path.join(mainWs, 'subject/user-note.tmp'), 'user owns .tmp');
 
     sidecarB = await startSidecar({ SPARKEL_APPDATA: appdata, ...GIT_OFF });
     const B = client(sidecarB.port, sidecarB.token);
@@ -878,12 +879,14 @@ async function main() {
     const orphanMetaAfter = JSON.parse(fs.readFileSync(orphanMeta, 'utf8'));
     check(
       'startup-renames-tmp-to-orphan',
-      entriesAfter.every((n) => !n.endsWith('.tmp')) &&
+      entriesAfter.every((n) => !n.endsWith('.sparkel-tmp')) &&
         orphanNames(subjectDir, 'orphan-target.txt').length === 1 &&
         orphanNames(subjectDir, 'stray.txt').length === 1 &&
         orphanMetaAfter.writing === null &&
         fs.readFileSync(path.join(subjectDir, orphanNames(subjectDir, 'orphan-target.txt')[0]), 'utf8') ===
-          'partial live',
+          'partial live' &&
+        fs.readFileSync(path.join(subjectDir, 'user-note.tmp'), 'utf8') === 'user owns .tmp' &&
+        !entriesAfter.some((n) => n.startsWith('user-note.tmp.orphan-')),
       `orphans=${entriesAfter.filter((n) => n.includes('.orphan-')).join(',')}`,
     );
 

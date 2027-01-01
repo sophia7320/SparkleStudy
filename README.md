@@ -18,7 +18,7 @@ npm ci
 npm run tauri dev
 ```
 
-`tauri dev` 会先运行 `scripts/stage-sidecar.mjs` 准备 sidecar 运行目录、启动 Vite 开发服务器，然后由 Rust 壳启动 Node sidecar；sidecar 监听 `127.0.0.1` 随机端口并打印 `PORT=<n> TOKEN=<hex>`，Rust 读取后交给前端。
+`tauri dev` 会先运行 `scripts/stage-sidecar.mjs` 准备 sidecar 运行目录、启动 Vite 开发服务器，然后由 Rust 壳启动 Node sidecar；sidecar 监听 `127.0.0.1` 随机端口并打印 `PORT=<n> TOKEN=<hex>`，Rust 读取后交给前端。前端只通过 `Authorization: Bearer`/`x-sparkel-token` 请求头鉴权（SSE 也走 fetch 流 + 头，不把 token 放进 URL）；CORS 仅允许应用自身源与本地测试源；release 启动注入 `SPARKEL_RELEASE=1` 关闭 `/poc/*`。
 
 ### 首次运行与工作区
 
@@ -75,13 +75,14 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs` 与 `node sidecar/session-names-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/server-hardening-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs` 与 `node sidecar/session-names-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
 - `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载。
 - `thinking-test.mjs` 覆盖 `thinking_level` 的默认/允许值/非法值/持久化与加载回落，以及 faux 请求实际携带的思考等级（根会话、已有会话、新建会话、子代理继承、改配置后下一次运行生效）；`thinking-e2e-test.mjs` 用 headless Chromium 验证设置弹窗控件、保存持久化与下一次运行生效。
-- `panel-canvas-e2e-test.mjs` 用 headless Chromium 驱动构建后的前端与真实 sidecar：在面板空白背景左键拖拽平移（无边界、负坐标内容可见）、交互元素上点击/拖拽不误平移、滚轮以鼠标位置为锚缩放并钳制 10%–800%、`window.sparkel.canvas` helper、平移/缩放后 `panel_capture` 像素与当前视口一致、旧简单流式面板仍渲染。
+- `panel-canvas-e2e-test.mjs` 用 headless Chromium 驱动构建后的前端与真实 sidecar：在面板空白背景左键拖拽平移（无边界、负坐标内容可见）、交互元素上点击/拖拽不误平移、滚轮以鼠标位置为锚缩放并钳制 10%–800%、`window.sparkel.canvas` helper、平移/缩放后 `panel_capture` 像素与当前视口一致、旧简单流式面板仍渲染；另验证假 `<head>` 注释下 CSP 仍置于文档最前并阻断 `connect-src`、伪造 nonce 消息被拒、iframe 导航后桥禁用并提示重载、保存按钮在 clean/dirty 间正确禁用/启用。
+- `server-hardening-test.mjs` 验证 sidecar 认证/边界：仅头 token（query token 拒绝、无/错 token 401）、CORS 限源、`/capture/*` 旧路由移除、畸形 percent-encoding 路径 400 且进程存活、~720KB 中文 JSON 无 U+FFFD、`SPARKEL_RELEASE=1` 关闭 `/poc/*`、面板桥统一 `appendEvent` 轮转/ULID/限流/大小与路径校验、`panel_save` 同 writer 租约复用、SSE 捕获请求不含 token/url；`skill-test.mjs` 追加 staged runtime（含 `external.mjs`）启动冒烟。
 - `session-names-test.mjs` 覆盖会话标题来源与默认规则、RPC 改名校验与用户来源保护、首轮后自动命名（faux 命名调用、仅一次、失败/空静默规则与清理截断）、`chat_rename` 工具（主会话成功、子代理拒绝、空/超长校验、`agent` 来源不被覆盖）、旧数据缺 `title_source` 兼容与重启持久化、`chat.session.renamed` SSE；`session-names-e2e-test.mjs` 用 headless Chromium 验证「重命名」按钮、内联输入（预填/Enter 保存/Esc 取消/空与超长报错）、刷新与切会话保留、主题切换下可见与自动命名实时更新下拉。
 - 聊天 Markdown 渲染的 headless Chromium（mock sidecar）检查结果与截图见 `verification/markdown-results.json` 与 `verification/markdown-*.png`。
 
@@ -91,14 +92,15 @@ npm test
 npm run tauri build
 ```
 
-构建前会执行 `npm run build && node scripts/stage-sidecar.mjs`。`stage-sidecar.mjs` 将当前 Node 可执行文件拷贝为 Tauri `externalBin`（`src-tauri/binaries/sparkelstudy-node-<target-triple>`），并把 `server.mjs`、`sidecar/host`、`sidecar/pi-adapter`、`sidecar/skills` 及其生产依赖闭包放入 `src-tauri/sidecar-runtime`（打包为资源目录 `sidecar`）。release 版从可执行文件同目录的 `sparkelstudy-node` 与资源目录的 `sidecar/server.mjs` 启动 sidecar，不依赖系统 Node。产物位于 `src-tauri/target/release/bundle/`。
+构建前会执行 `npm run build && node scripts/stage-sidecar.mjs`。`stage-sidecar.mjs` 将当前 Node 可执行文件拷贝为 Tauri `externalBin`（`src-tauri/binaries/sparkelstudy-node-<target-triple>`），并把 `server.mjs`、`external.mjs`、`sidecar/host`、`sidecar/pi-adapter`、`sidecar/skills` 及其生产依赖闭包放入 `src-tauri/sidecar-runtime`（打包为资源目录 `sidecar`），随后校验关键文件存在、staged `.mjs` 相对 import 闭包无缺失并执行入口语法检查。release 版从可执行文件同目录的 `sparkelstudy-node` 与资源目录的 `sidecar/server.mjs` 启动 sidecar（注入 `SPARKEL_RELEASE=1`），不依赖系统 Node。产物位于 `src-tauri/target/release/bundle/`。
 
 ## 目录结构
 
 ```
 src/                      React 19 + Vite 前端（固定外壳、面板、聊天、文件/事件、设置、开发自检页）
 sidecar/
-  server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、token 鉴权
+  server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、仅头 token 鉴权、CORS 限源
+  external.mjs            外部资源代理（白名单/私网与 IPv6 SSRF 防护/重定向）
   host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git、bash
   pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
   skills/<name>/SKILL.md  内置只读技能（随 staging 打包；skill_list/skill_read 读取）
@@ -110,16 +112,18 @@ sidecar/
   thinking-test.mjs, thinking-e2e-test.mjs        思考等级 sidecar 与 headless Chromium 端到端测试脚本
   session-names-test.mjs, session-names-e2e-test.mjs  会话命名 sidecar 与 headless Chromium 端到端测试脚本
   knowledge-test.mjs, knowledge-e2e-test.mjs     知识点 sidecar 与 headless Chromium 端到端测试
-  panel-canvas-e2e-test.mjs                      面板无限画布 headless Chromium 端到端测试
-src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
+  panel-canvas-e2e-test.mjs                      面板无限画布与桥安全 headless Chromium 端到端测试
+  server-hardening-test.mjs                      sidecar 加固（鉴权/CORS/UTF-8 body/路由/面板桥/POC 门控）测试脚本
+src-tauri/                Tauri 2 Rust 壳（启动 sidecar、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
 docs/design.md            设计与约束文档
 ```
 
 ## 已知限制
 
-- 仅 Linux x64 经过验证；macOS / Windows 的打包、WebView 行为与原生截图未实现或未验证。
-- 平台原生截图未实现：当前为隐藏 WebView 尝试（Linux WebKitGTK 下不可用）+ iframe 内 rasterizer + `state` JSON 回落；回落 rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片。隐藏 WebView 路径在独立窗口重载面板文档，截到初始视图；Linux 实际使用的 iframe rasterizer 截当前平移/缩放视口。
+- 仅 Linux x64 经过验证；macOS / Windows 的打包与 WebView 行为未验证。
+- 截图仅走 iframe rasterizer（截当前平移/缩放视口，不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片）+ `state` JSON 回落；隐藏 WebView 路径与 `/capture/*` 路由已移除，URL 中不携带 token。
+- 主窗口 `security.csp = null` 为已知风险接受项（srcdoc 面板继承父 CSP，严格策略会阻断面板内联脚本/样式；补偿控制与残余风险见 `docs/design.md` §12.1 与 `docs/architecture.md` §7）。
 - 面板无限画布不做触屏手势；面板内 `body` 的 `margin`/`padding`/flex 等盒布局属性不再作用于内容（内容位于 `#sparkel-world` 内），旧面板的内边距需移入内容或 `#sparkel-world`；脚本动态添加的节点需 append 到 `#sparkel-world`（或已有元素内）才随画布平移/缩放，整体替换 `body` 会退化为屏幕固定内容。
 - `@earendil-works/pi-durable` 1.12.0 为精确锁版的 Experimental 依赖；升级需通过 `sidecar/pi-adapter/` 适配。
 - 面板草稿只存于 sidecar 内存，不自动保存（仅显式 `panel_save`/保存按钮落盘），sidecar 退出后草稿丢失。

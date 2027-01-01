@@ -84,7 +84,7 @@ function createPanelCaptureTool(host) {
     name: 'panel_capture',
     label: 'Panel Capture',
     description:
-      'Capture a PNG of the panel viewport as currently viewed (iframe rasterizer applies the current pan/zoom view; hidden WebView path renders the starting view). Returns the image as a tool image content block plus metadata; when no image is possible returns state JSON with image_unavailable:true.',
+      'Capture a PNG of the panel viewport as currently viewed (in-panel iframe rasterizer applies the current pan/zoom view). Returns the image as a tool image content block plus metadata; when no image is possible returns state JSON with image_unavailable:true.',
     parameters: {
       type: 'object',
       properties: {
@@ -101,7 +101,7 @@ function createPanelCaptureTool(host) {
         if (result.image) {
           meta.width = result.width;
           meta.height = result.height;
-          meta.mode = result.mode ?? 'hidden';
+          meta.mode = result.mode ?? 'rasterizer';
           meta.bytes = result.bytes;
           meta.base64_bytes = result.base64_bytes;
           meta.duration_ms = result.duration_ms;

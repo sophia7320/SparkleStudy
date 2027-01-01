@@ -63,6 +63,40 @@ export function hostAllowed(hostname, allowlist) {
   return false;
 }
 
+function parseIPv6(raw) {
+  const text = String(raw || '').split('%')[0].toLowerCase();
+  if (!text.includes(':')) return null;
+  const parsePart = (part) => {
+    if (part === '') return [];
+    const groups = [];
+    const segs = part.split(':');
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (seg.includes('.')) {
+        if (i !== segs.length - 1) return null;
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(seg);
+        if (!m) return null;
+        const octets = m.slice(1).map(Number);
+        if (octets.some((o) => o > 255)) return null;
+        groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(seg)) return null;
+        groups.push(parseInt(seg, 16));
+      }
+    }
+    return groups;
+  };
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const head = parsePart(halves[0]);
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = parsePart(halves[1]);
+  if (!tail) return null;
+  if (head.length + tail.length >= 8) return null;
+  return [...head, ...new Array(8 - head.length - tail.length).fill(0), ...tail];
+}
+
 export function isPrivateIp(ip) {
   const host = bareHostname(ip);
   const family = net.isIP(host);
@@ -80,17 +114,31 @@ export function isPrivateIp(ip) {
     return false;
   }
   if (family === 6) {
-    let v = host.split('%')[0];
-    if (v === '::' || v === '::1') return true;
-    if (v.startsWith('::ffff:')) {
-      const v4 = v.slice('::ffff:'.length);
-      if (net.isIP(v4) === 4) return isPrivateIp(v4);
+    const g = parseIPv6(host);
+    if (!g) return true;
+    // 0000::/8: unspecified, loopback, IPv4-compatible (::/96), IPv4-mapped (::ffff:0:0/96), other reserved.
+    if (g[0] === 0) return true;
+    // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64).
+    if (g[0] === 0x64 && g[1] === 0xff9b && (g[2] === 1 || (g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0))) {
+      return true;
     }
-    const first = parseInt(v.split(':')[0] || '0', 16);
-    if (!Number.isFinite(first)) return false;
-    if ((first & 0xfe00) === 0xfc00) return true;
-    if ((first & 0xffc0) === 0xfe80) return true;
-    if ((first & 0xff00) === 0xff00) return true;
+    // 100::/64 discard-only.
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+    // 2001::/23 IETF special purpose (Teredo, ORCHID, benchmarking, etc.), 2001:db8::/32 documentation.
+    if (g[0] === 0x2001 && (g[1] & 0xfe00) === 0) return true;
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+    // 2002::/16 6to4 embeds an IPv4 address in bytes 2..5.
+    if (g[0] === 0x2002) {
+      const v4 = `${g[1] >> 8}.${g[1] & 0xff}.${g[2] >> 8}.${g[2] & 0xff}`;
+      if (isPrivateIp(v4)) return true;
+    }
+    // 3fff::/20 documentation.
+    if (g[0] === 0x3fff && (g[1] & 0xf000) === 0) return true;
+    // fc00::/7 ULA, fe80::/10 link-local, fec0::/10 site-local, ff00::/8 multicast.
+    if ((g[0] & 0xfe00) === 0xfc00) return true;
+    if ((g[0] & 0xffc0) === 0xfe80) return true;
+    if ((g[0] & 0xffc0) === 0xfec0) return true;
+    if ((g[0] & 0xff00) === 0xff00) return true;
     return false;
   }
   return false;

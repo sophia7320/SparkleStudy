@@ -3,6 +3,7 @@
 // sidecar sources and their production dependency closure as Tauri resources.
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,8 +27,59 @@ fs.chmodSync(nodeBin, 0o755);
 // 2. Sidecar sources.
 fs.rmSync(stage, { recursive: true, force: true });
 fs.mkdirSync(stage, { recursive: true });
-for (const item of ['server.mjs', 'host', 'pi-adapter', 'skills']) {
+const stageItems = ['server.mjs', 'external.mjs', 'host', 'pi-adapter', 'skills'];
+for (const item of stageItems) {
   fs.cpSync(path.join(root, 'sidecar', item), path.join(stage, item), { recursive: true });
+}
+
+// 2b. Staged runtime smoke: required files, relative import closure, and syntax checks.
+const requiredStaged = [
+  'server.mjs',
+  'external.mjs',
+  'host/index.mjs',
+  'host/panels.mjs',
+  'host/panel-template.mjs',
+  'host/resources.mjs',
+  'pi-adapter/index.mjs',
+  'skills/sparkelstudy/SKILL.md',
+];
+for (const rel of requiredStaged) {
+  if (!fs.existsSync(path.join(stage, rel))) {
+    throw new Error(`staged sidecar runtime missing required file: ${rel}`);
+  }
+}
+
+function listMjs(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listMjs(full));
+    else if (entry.isFile() && entry.name.endsWith('.mjs')) out.push(full);
+  }
+  return out;
+}
+
+const stagedModules = listMjs(stage);
+const importRe = /(?:from\s*|\bimport\s*\(\s*)(['"])(\.{1,2}\/[^'"]+)\1/g;
+const missingImports = [];
+for (const file of stagedModules) {
+  const text = fs.readFileSync(file, 'utf8');
+  for (const match of text.matchAll(importRe)) {
+    const target = path.resolve(path.dirname(file), match[2]);
+    if (!fs.existsSync(target)) {
+      missingImports.push(`${path.relative(stage, file)} -> ${match[2]}`);
+    }
+  }
+}
+if (missingImports.length > 0) {
+  throw new Error(`staged sidecar runtime has unresolved relative imports:\n- ${missingImports.join('\n- ')}`);
+}
+
+for (const rel of ['server.mjs', 'external.mjs', 'host/index.mjs', 'pi-adapter/index.mjs']) {
+  const check = spawnSync(process.execPath, ['--check', path.join(stage, rel)], { encoding: 'utf8' });
+  if (check.status !== 0) {
+    throw new Error(`staged syntax check failed for ${rel}: ${(check.stderr || check.stdout || '').trim().slice(0, 400)}`);
+  }
 }
 
 // 3. Production node_modules closure needed by the sidecar.

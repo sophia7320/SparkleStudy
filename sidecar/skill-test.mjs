@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Host } from './host/index.mjs';
 import { buildSystemPrompt } from './host/prompt.mjs';
@@ -184,16 +184,63 @@ async function main() {
       encoding: 'utf8',
       timeout: 60000,
     });
-    const stagedSkill = path.join(projectRoot, 'src-tauri', 'sidecar-runtime', 'skills', 'sparkelstudy', 'SKILL.md');
-    const stagedModule = path.join(projectRoot, 'src-tauri', 'sidecar-runtime', 'host', 'skills.mjs');
+    const stagedRoot = path.join(projectRoot, 'src-tauri', 'sidecar-runtime');
+    const stagedSkill = path.join(stagedRoot, 'skills', 'sparkelstudy', 'SKILL.md');
+    const stagedModule = path.join(stagedRoot, 'host', 'skills.mjs');
+    const stagedExternal = path.join(stagedRoot, 'external.mjs');
     check(
       'staging-includes-skills',
       stage.status === 0 &&
         fs.existsSync(stagedSkill) &&
         fs.existsSync(stagedModule) &&
+        fs.existsSync(stagedExternal) &&
         fs.readFileSync(stagedSkill, 'utf8') === fs.readFileSync(path.join(skillsSource, 'sparkelstudy', 'SKILL.md'), 'utf8'),
       `exit=${stage.status} stderr=${String(stage.stderr ?? '').trim().slice(0, 120)}`,
     );
+
+    const smokeDir = path.join(tmpRoot, 'stage-smoke');
+    fs.mkdirSync(smokeDir, { recursive: true });
+    const booted = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(stagedRoot, 'server.mjs')], {
+        cwd: stagedRoot,
+        env: { ...process.env, SPARKEL_APPDATA: smokeDir, SPARKEL_RELEASE: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already exited
+        }
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish({ ok: false, detail: `timeout stderr=${err.slice(0, 200)}` }), 12000);
+      child.stdout.on('data', (chunk) => {
+        out += chunk;
+        const portMatch = /PORT=(\d+)/.exec(out);
+        const tokenMatch = /TOKEN=([0-9a-fA-F]+)/.exec(out);
+        if (!portMatch || !tokenMatch || settled) return;
+        void fetch(`http://127.0.0.1:${portMatch[1]}/health`, {
+          headers: { authorization: `Bearer ${tokenMatch[1]}` },
+        })
+          .then(async (res) => {
+            const body = await res.json();
+            finish({ ok: res.status === 200 && body?.ok === true, detail: `port=${portMatch[1]}` });
+          })
+          .catch((e) => finish({ ok: false, detail: String(e?.message ?? e) }));
+      });
+      child.stderr.on('data', (chunk) => {
+        err += chunk;
+      });
+      child.once('exit', (code) => finish({ ok: false, detail: `exited early code=${code} stderr=${err.slice(0, 200)}` }));
+    });
+    check('staging-runtime-boots', booted.ok, booted.detail);
 
     host.shutdown();
   } finally {

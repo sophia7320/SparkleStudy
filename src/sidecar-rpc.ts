@@ -19,11 +19,6 @@ export function setSidecarToken(token: string): void {
   authToken = token;
 }
 
-export function sidecarSseUrl(base: string, pathname: string): string {
-  const sep = pathname.includes('?') ? '&' : '?';
-  return `${base}${pathname}${sep}token=${encodeURIComponent(requireToken())}`;
-}
-
 export async function sidecarFetch(
   base: string,
   pathname: string,
@@ -32,6 +27,45 @@ export async function sidecarFetch(
   const headers = new Headers(init.headers);
   headers.set('authorization', `Bearer ${requireToken()}`);
   return fetch(`${base}${pathname}`, { ...init, headers });
+}
+
+export async function readSidecarSse(
+  base: string,
+  pathname: string,
+  handlers: {
+    signal?: AbortSignal;
+    onOpen?: () => void;
+    onData: (data: string) => void;
+  },
+): Promise<void> {
+  const res = await sidecarFetch(base, pathname, {
+    headers: { accept: 'text/event-stream' },
+    signal: handlers.signal,
+  });
+  if (!res.ok || !res.body) throw new Error(`SSE ${pathname} failed: HTTP ${res.status}`);
+  handlers.onOpen?.();
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        for (const line of frame.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload) handlers.onData(payload);
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export async function resolveSidecarBase(): Promise<string> {

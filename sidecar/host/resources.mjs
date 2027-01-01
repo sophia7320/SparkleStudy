@@ -354,7 +354,7 @@ export class ResourceStore {
     }));
   }
 
-  /** Startup cleanup: clear residual `writing` in meta and rename leftover `.tmp` files. */
+  /** Startup cleanup: clear residual `writing` in meta and rename leftover `.sparkel-tmp` files. */
   initCleanup() {
     let writingCleared = 0;
     let orphans = 0;
@@ -407,7 +407,7 @@ export class ResourceStore {
         const abs = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           stack.push(abs);
-        } else if (entry.isFile() && entry.name.endsWith('.tmp')) {
+        } else if (entry.isFile() && entry.name.endsWith('.sparkel-tmp')) {
           let target = `${abs}.orphan-${ts}`;
           let n = 1;
           while (fs.existsSync(target)) target = `${abs}.orphan-${ts}-${n++}`;

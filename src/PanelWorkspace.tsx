@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { SidecarRpcError, isTauri, resolveSidecarBase, rpc, sidecarSseUrl } from './sidecar-rpc';
+import { SidecarRpcError, readSidecarSse, resolveSidecarBase, rpc } from './sidecar-rpc';
 
 type Theme = 'mocha' | 'latte';
 
@@ -17,20 +16,14 @@ interface PanelRenderResult {
   draft_id: string;
   dirty: boolean;
   committed_version: number;
+  bridge_nonce: string;
   srcdoc: string;
-}
-
-interface CaptureInvokeResult {
-  image_base64: string;
-  width: number;
-  height: number;
-  duration_ms?: number;
-  base64_bytes?: number;
 }
 
 interface BridgeMessage {
   v?: number;
   ns?: string;
+  nonce?: string;
   type?: string;
   id?: string;
   payload?: Record<string, unknown>;
@@ -73,6 +66,10 @@ export function PanelWorkspace({
   const themeRef = useRef<Theme>(theme);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const initSentRef = useRef(false);
+  const bridgeNonceRef = useRef<string | null>(null);
+  const bridgeReadyRef = useRef(false);
+  const navigatedRef = useRef(false);
+  const loadedOnceRef = useRef(false);
   const pendingRasterRef = useRef<Set<string>>(new Set());
   const handledOpenRef = useRef(0);
 
@@ -81,7 +78,17 @@ export function PanelWorkspace({
     setBridgeLines((prev) => [...prev.slice(-5), stamped]);
   }, []);
 
+  const resetBridge = useCallback(() => {
+    bridgeNonceRef.current = null;
+    bridgeReadyRef.current = false;
+    navigatedRef.current = false;
+    loadedOnceRef.current = false;
+    initSentRef.current = false;
+    pendingRasterRef.current.clear();
+  }, []);
+
   const sendToPanel = useCallback((msg: Record<string, unknown>) => {
+    if (navigatedRef.current || !bridgeNonceRef.current) return;
     iframeRef.current?.contentWindow?.postMessage(msg, '*');
   }, []);
 
@@ -110,13 +117,14 @@ export function PanelWorkspace({
     try {
       const res = await rpc<PanelRenderResult>(b, 'panel_render', { panel_path: p });
       if (workspaceEpochRef.current !== epoch || activePathRef.current !== p) return;
-      initSentRef.current = false;
+      resetBridge();
+      bridgeNonceRef.current = typeof res.bridge_nonce === 'string' ? res.bridge_nonce : null;
       setActive(res);
       setError(null);
     } catch (e) {
       if (workspaceEpochRef.current === epoch && activePathRef.current === p) setError(errorText(e));
     }
-  }, []);
+  }, [resetBridge]);
 
   const selectPanel = useCallback(
     (path: string) => {
@@ -125,10 +133,10 @@ export function PanelWorkspace({
       setActivePath(path);
       setActive(null);
       setError(null);
-      initSentRef.current = false;
+      resetBridge();
       void refreshActive();
     },
-    [refreshActive],
+    [refreshActive, resetBridge],
   );
 
   // Resolve sidecar base once.
@@ -148,7 +156,7 @@ export function PanelWorkspace({
     };
   }, []);
 
-  // Sync theme to sidecar (hidden capture / template defaults).
+  // Sync theme to sidecar/template defaults.
   useEffect(() => {
     themeRef.current = theme;
     const b = baseRef.current;
@@ -171,18 +179,21 @@ export function PanelWorkspace({
     setListLoaded(false);
     setError(null);
     setBridgeLines([]);
-    initSentRef.current = false;
+    resetBridge();
     void refreshList();
     return () => {
       workspaceEpochRef.current += 1;
     };
-  }, [base, workspaceDir, refreshList]);
+  }, [base, workspaceDir, refreshList, resetBridge]);
 
   // Re-scan the workspace panel list when the AI finishes writing files.
   useEffect(() => {
     if (refreshToken === 0) return;
-    void refreshList();
-  }, [refreshToken, refreshList]);
+    void (async () => {
+      await refreshList();
+      if (activePathRef.current) await refreshActive();
+    })();
+  }, [refreshToken, refreshList, refreshActive]);
 
   // Keep the active panel scoped to the current subject and remember selection per subject.
   useEffect(() => {
@@ -198,9 +209,9 @@ export function PanelWorkspace({
     setActive(null);
     setError(null);
     setBridgeLines([]);
-    initSentRef.current = false;
+    resetBridge();
     if (target) void refreshActive();
-  }, [base, workspaceDir, subject, panels, listLoaded, refreshActive]);
+  }, [base, workspaceDir, subject, panels, listLoaded, refreshActive, resetBridge]);
 
   // Open a specific panel requested from another view (e.g. knowledge point's panel).
   useEffect(() => {
@@ -222,45 +233,23 @@ export function PanelWorkspace({
     async (ev: Record<string, unknown>) => {
       const requestId = typeof ev.request_id === 'string' ? ev.request_id : '';
       if (!requestId) return;
-      if (ev.mode === 'hidden') {
-        if (!isTauri()) {
-          await postCaptureReply({ request_id: requestId, ok: false, error: 'not_in_tauri' });
-          return;
-        }
-        try {
-          const res = await invoke<CaptureInvokeResult>('capture_panel', {
-            url: ev.url,
-            width: ev.width,
-            height: ev.height,
-            timeout_ms: ev.timeout_ms,
-            settle_ms: 350,
-          });
-          logBridge(`capture.hidden ok ${res.width}x${res.height} ${res.duration_ms ?? '?'}ms`);
-          await postCaptureReply({
-            request_id: requestId,
-            ok: true,
-            image_base64: res.image_base64,
-            width: res.width,
-            height: res.height,
-            mode: 'hidden',
-          });
-        } catch (e) {
-          const message = e instanceof Error ? e.message : String(e);
-          logBridge(`capture.hidden failed: ${message}`);
-          await postCaptureReply({ request_id: requestId, ok: false, error: message });
-        }
+      if (ev.mode !== 'rasterizer') {
+        await postCaptureReply({ request_id: requestId, ok: false, error: 'unsupported_capture_mode' });
         return;
       }
-      if (ev.mode === 'rasterizer') {
-        const iframe = iframeRef.current;
-        if (!iframe || activePathRef.current !== ev.panel_path) {
-          await postCaptureReply({ request_id: requestId, ok: false, error: 'panel_not_open' });
-          return;
-        }
-        pendingRasterRef.current.add(requestId);
-        logBridge(`capture.rasterizer request ${requestId.slice(0, 12)}`);
-        sendToPanel({ v: 1, ns: 'ss', type: 'capture', id: requestId, payload: { id: requestId } });
+      const iframe = iframeRef.current;
+      if (
+        !iframe ||
+        navigatedRef.current ||
+        !bridgeNonceRef.current ||
+        activePathRef.current !== ev.panel_path
+      ) {
+        await postCaptureReply({ request_id: requestId, ok: false, error: 'panel_not_open' });
+        return;
       }
+      pendingRasterRef.current.add(requestId);
+      logBridge(`capture.rasterizer request ${requestId.slice(0, 12)}`);
+      sendToPanel({ v: 1, ns: 'ss', type: 'capture', id: requestId, payload: { id: requestId } });
     },
     [logBridge, postCaptureReply, sendToPanel],
   );
@@ -328,6 +317,7 @@ export function PanelWorkspace({
       }
 
       if (type === 'ready') {
+        bridgeReadyRef.current = true;
         logBridge('ready');
         if (!initSentRef.current) {
           initSentRef.current = true;
@@ -360,13 +350,16 @@ export function PanelWorkspace({
     [logBridge, postCaptureReply, sendToPanel],
   );
 
-  // Bridge: listen for iframe postMessage.
+  // Bridge: listen for iframe postMessage. Only messages from the current iframe with the per-render nonce are accepted.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current;
       if (!iframe || event.source !== iframe.contentWindow) return;
+      if (navigatedRef.current) return;
+      const nonce = bridgeNonceRef.current;
+      if (!nonce) return;
       const data = event.data as BridgeMessage | null;
-      if (!data || typeof data !== 'object') return;
+      if (!data || typeof data !== 'object' || data.nonce !== nonce) return;
       handleBridgeMessage(data);
     };
     window.addEventListener('message', onMessage);
@@ -376,11 +369,12 @@ export function PanelWorkspace({
   // Sidecar SSE: panel events + capture requests.
   useEffect(() => {
     if (!base) return;
-    const es = new EventSource(sidecarSseUrl(base, '/events'));
-    es.onmessage = (m) => {
+    let closed = false;
+    let controller: AbortController | null = null;
+    const onData = (raw: string) => {
       let ev: Record<string, unknown>;
       try {
-        ev = JSON.parse(m.data) as Record<string, unknown>;
+        ev = JSON.parse(raw) as Record<string, unknown>;
       } catch {
         return;
       }
@@ -399,13 +393,42 @@ export function PanelWorkspace({
         logBridge(`bridge ${String(ev.bridge_type ?? '')}`);
       }
     };
-    es.onerror = () => {
-      // EventSource reconnects automatically; no state change needed.
+    const connect = async () => {
+      while (!closed) {
+        controller = new AbortController();
+        try {
+          await readSidecarSse(base, '/events', { signal: controller.signal, onData });
+        } catch {
+          // reconnect below
+        }
+        if (closed) return;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
     };
-    return () => es.close();
+    void connect();
+    return () => {
+      closed = true;
+      controller?.abort();
+    };
   }, [base, handleCaptureRequest, logBridge, refreshActive, refreshList]);
 
   const iframeLoaded = () => {
+    if (navigatedRef.current) return;
+    if (loadedOnceRef.current && bridgeReadyRef.current) {
+      navigatedRef.current = true;
+      bridgeNonceRef.current = null;
+      bridgeReadyRef.current = false;
+      initSentRef.current = false;
+      const pending = [...pendingRasterRef.current];
+      pendingRasterRef.current.clear();
+      for (const id of pending) {
+        void postCaptureReply({ request_id: id, ok: false, error: 'panel_navigated' });
+      }
+      logBridge('iframe navigated; bridge disabled');
+      setError('面板已导航到其他页面或意外重载，桥接已停用；请点击「重载」恢复面板。');
+      return;
+    }
+    loadedOnceRef.current = true;
     if (!initSentRef.current) {
       initSentRef.current = true;
       sendToPanel({
@@ -496,7 +519,7 @@ export function PanelWorkspace({
           <span className="panel-status">
             {currentActivePath ? `v${version}${dirty ? ' · 未保存' : ''}` : '—'}
           </span>
-          <button type="button" onClick={() => void save()} disabled={!currentActivePath || busy}>
+          <button type="button" onClick={() => void save()} disabled={!currentActivePath || busy || !dirty}>
             保存
           </button>
           <button type="button" className="ws-secondary" onClick={() => void reload()} disabled={!currentActivePath || busy}>
@@ -522,7 +545,7 @@ export function PanelWorkspace({
       {currentActive ? (
         <iframe
           ref={iframeRef}
-          key={currentActive.panel_path}
+          key={`${currentActive.panel_path}:${currentActive.bridge_nonce}`}
           className="panel-frame"
           title={`Panel ${currentActive.panel_path}`}
           sandbox="allow-scripts"

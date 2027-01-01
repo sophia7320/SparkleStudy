@@ -458,12 +458,6 @@ export class Host {
   panelCaptureReply(args) {
     return this.panels.captureReply(args ?? {});
   }
-  panelCaptureDocument(requestId) {
-    return this.panels.captureDocument(requestId);
-  }
-  setSidecarPort(port, token) {
-    this.panels.setBaseUrl(`http://127.0.0.1:${port}`, token);
-  }
 
   // ---------- bash tool ----------
   bash(args = {}, { signal } = {}) {

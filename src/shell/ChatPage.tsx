@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { open } from '@tauri-apps/plugin-dialog';
-import { isTauri, rpc, SidecarRpcError, sidecarSseUrl } from '../sidecar-rpc';
+import { isTauri, readSidecarSse, rpc, SidecarRpcError } from '../sidecar-rpc';
 import { MarkdownText } from './MarkdownText';
 
 interface AssetItem {
@@ -603,21 +603,38 @@ export function ChatPage({
 
   useEffect(() => {
     if (!base) return;
-    const es = new EventSource(sidecarSseUrl(base, '/events'));
-    es.onopen = () => setConnected(true);
-    es.onmessage = (m) => {
-      let ev: ChatEvent;
-      try {
-        ev = JSON.parse(m.data) as ChatEvent;
-      } catch {
-        return;
+    let closed = false;
+    let controller: AbortController | null = null;
+    const connect = async () => {
+      while (!closed) {
+        controller = new AbortController();
+        try {
+          await readSidecarSse(base, '/events', {
+            signal: controller.signal,
+            onOpen: () => setConnected(true),
+            onData: (raw) => {
+              let ev: ChatEvent;
+              try {
+                ev = JSON.parse(raw) as ChatEvent;
+              } catch {
+                return;
+              }
+              if (!ev || typeof ev !== 'object' || typeof ev.type !== 'string' || ev.type === 'hello') return;
+              routeEvent(ev);
+            },
+          });
+        } catch {
+          // reconnect below
+        }
+        if (closed) return;
+        setConnected(false);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
-      if (!ev || typeof ev !== 'object' || typeof ev.type !== 'string' || ev.type === 'hello') return;
-      routeEvent(ev);
     };
-    es.onerror = () => setConnected(false);
+    void connect();
     return () => {
-      es.close();
+      closed = true;
+      controller?.abort();
       setConnected(false);
     };
     // routeEvent reads current state through refs

@@ -494,7 +494,7 @@ async function main() {
     const latteRender = await B.ok('panel_theme', { theme: 'latte' });
     const renderLatte = await B.ok('panel_render', { panel_path: 'math/panel.html' });
     await B.ok('panel_theme', { theme: 'mocha' });
-    const customDoc = buildPanelDocument({ code: '<div>fragment-only</div>', panelId: 'p', theme: 'mocha', captureMode: 'hidden' });
+    const customDoc = buildPanelDocument({ code: '<div>fragment-only</div>', theme: 'mocha' });
     const customScript = extractBridgeScript(customDoc);
     let customParses = false;
     try {
@@ -512,7 +512,8 @@ async function main() {
         render.srcdoc.includes('--ctp-base:#eff1f5') &&
         render.srcdoc.includes("type === 'capture'") &&
         render.srcdoc.includes('rasterize') &&
-        render.srcdoc.includes('captureMode') &&
+        /^[0-9a-f]{32}$/.test(render.bridge_nonce ?? '') &&
+        render.srcdoc.includes(`var NONCE = "${render.bridge_nonce}"`) &&
         render.srcdoc.includes('id="sparkel-viewport"') &&
         render.srcdoc.includes('id="sparkel-world"') &&
         render.srcdoc.includes('window.sparkel') &&
@@ -527,8 +528,7 @@ async function main() {
         customParses &&
         customDoc.includes('<body><div id="sparkel-viewport"') &&
         customDoc.includes('<div id="sparkel-world"') &&
-        customDoc.includes('<div>fragment-only</div></div></div></body></html>') &&
-        customDoc.includes('"captureMode":"hidden"'),
+        customDoc.includes('<div>fragment-only</div></div></div></body></html>'),
       `cspExact=${renderHasMeta} bridgeParses=${bridgeParses} latte=${renderLatte.srcdoc.includes('"theme":"latte"')} fragment=${customDoc.includes('fragment-only')}`,
     );
 
@@ -596,90 +596,70 @@ async function main() {
       `mode=${noClient.mode} reason=${noClient.reason}`,
     );
 
-    // 8b) simulated hidden transport client: first too_large at 1280 -> retry 960 -> success
-    const fakeSeen = [];
-    const fakeReplies = [];
-    let hiddenCaptureUrlBody = '';
-    let hiddenCaptureUrlMeta = '';
-    const tiny = Buffer.from(TINY_PNG_B64, 'base64');
-    const oversize = 'A'.repeat(2 * 1024 * 1024 + 128);
-    sseFake = openSse(sidecarB.port, sidecarB.token, '/events', (ev) => {
-      if (ev.type !== 'panel.capture.request') return;
-      fakeSeen.push({ mode: ev.mode, width: ev.width, height: ev.height, panel_path: ev.panel_path, url: ev.url });
-      void (async () => {
-        if (ev.mode === 'hidden') {
-          const page = await fetch(ev.url);
-          hiddenCaptureUrlMeta = page.headers.get('content-type') ?? '';
-          hiddenCaptureUrlBody = await page.text();
-          if (ev.width === 1280) {
-            fakeReplies.push({ request_id: ev.request_id, ok: true, image_base64: oversize, width: 1280, height: 800 });
-          } else {
-            fakeReplies.push({
-              request_id: ev.request_id,
-              ok: true,
-              image_base64: TINY_PNG_B64,
-              width: tiny.readUInt32BE(16),
-              height: tiny.readUInt32BE(20),
-              mode: 'hidden',
-            });
-          }
-        } else {
-          fakeReplies.push({ request_id: ev.request_id, ok: false, error: 'unexpected_rasterizer' });
-        }
-        await B.ok('panel_capture_reply', fakeReplies.at(-1));
-      })();
-    });
-    await waitFor(() => sseFake.events.some((e) => e.type === 'hello'));
-    await sleep(30);
-    const hiddenRes = await B.ok('panel_capture', { panel_path: 'math/panel.html', timeout_ms: 800 });
-    check(
-      'capture-hidden-orchestration-and-limit',
-      hiddenRes.mode === 'hidden' &&
-        hiddenRes.image === TINY_PNG_B64 &&
-        hiddenRes.width === 1 &&
-        hiddenRes.height === 1 &&
-        hiddenRes.attempts?.some((a) => a.mode === 'hidden' && a.width === 1280 && a.error === 'too_large') &&
-        fakeSeen.filter((s) => s.mode === 'hidden').map((s) => s.width).join(',') === '1280,960' &&
-        hiddenCaptureUrlMeta.startsWith('text/html') &&
-        containsMetaCsp(hiddenCaptureUrlBody) &&
-        hiddenCaptureUrlBody.includes('"captureMode":"hidden"') &&
-        hiddenCaptureUrlBody.includes('POC3 Saved Twice') &&
-        hiddenRes.base64_bytes === TINY_PNG_B64.length,
-      `seen=${fakeSeen.map((s) => `${s.mode}@${s.width ?? '-'}`).join(',')} attempts=${JSON.stringify(hiddenRes.attempts)} htmlMeta=${hiddenCaptureUrlMeta}`,
-    );
-    sseFake.close();
-    sseFake = null;
-    await sleep(50);
-
-    // 8c) hidden fails -> rasterizer succeeds
+    // 8b) rasterizer transport: request carries no hidden WebView URL/token, PNG reply validated
     const rasterSeen = [];
+    const tiny = Buffer.from(TINY_PNG_B64, 'base64');
     sseFake = openSse(sidecarB.port, sidecarB.token, '/events', (ev) => {
       if (ev.type !== 'panel.capture.request') return;
-      rasterSeen.push({ mode: ev.mode, width: ev.width });
+      rasterSeen.push({ mode: ev.mode, width: ev.width, height: ev.height, panel_path: ev.panel_path, url: ev.url });
       void B.ok('panel_capture_reply', {
         request_id: ev.request_id,
-        ok: ev.mode === 'rasterizer',
-        ...(ev.mode === 'rasterizer'
-          ? { image_base64: TINY_PNG_B64, width: 1, height: 1, mode: 'rasterizer' }
-          : { error: 'simulated_hidden_failure' }),
+        ok: true,
+        image_base64: TINY_PNG_B64,
+        width: tiny.readUInt32BE(16),
+        height: tiny.readUInt32BE(20),
+        mode: 'rasterizer',
       });
     });
     await waitFor(() => sseFake.events.some((e) => e.type === 'hello'));
     await sleep(30);
     const rasterRes = await B.ok('panel_capture', { panel_path: 'math/panel.html', timeout_ms: 800 });
     check(
-      'capture-hidden-fails-rasterizer-fallback',
+      'capture-rasterizer-orchestration',
       rasterRes.mode === 'rasterizer' &&
         rasterRes.image === TINY_PNG_B64 &&
-        rasterSeen.map((s) => s.mode).join(',') === 'hidden,rasterizer' &&
-        rasterRes.attempts?.some((a) => a.mode === 'hidden' && a.error === 'simulated_hidden_failure'),
-      `seen=${rasterSeen.map((s) => s.mode).join(',')} mode=${rasterRes.mode}`,
+        rasterRes.width === 1 &&
+        rasterRes.height === 1 &&
+        rasterRes.base64_bytes === TINY_PNG_B64.length &&
+        rasterSeen.length === 1 &&
+        rasterSeen[0].mode === 'rasterizer' &&
+        rasterSeen[0].panel_path === 'math/panel.html' &&
+        rasterSeen[0].url === undefined &&
+        rasterSeen[0].width === undefined,
+      `seen=${JSON.stringify(rasterSeen)} mode=${rasterRes.mode} attempts=${JSON.stringify(rasterRes.attempts)}`,
     );
     sseFake.close();
     sseFake = null;
     await sleep(50);
 
-    // 8d) both transports fail -> state fallback with image_unavailable
+    // 8c) too-large rasterizer PNG rejected -> state fallback with image_unavailable
+    sseFake = openSse(sidecarB.port, sidecarB.token, '/events', (ev) => {
+      if (ev.type !== 'panel.capture.request') return;
+      void B.ok('panel_capture_reply', {
+        request_id: ev.request_id,
+        ok: true,
+        image_base64: 'A'.repeat(2 * 1024 * 1024 + 128),
+        width: 1,
+        height: 1,
+        mode: 'rasterizer',
+      });
+    });
+    await waitFor(() => sseFake.events.some((e) => e.type === 'hello'));
+    await sleep(30);
+    const tooLargeRes = await B.ok('panel_capture', { panel_path: 'math/panel.html', timeout_ms: 800 });
+    check(
+      'capture-rasterizer-limit-rejected',
+      tooLargeRes.image_unavailable === true &&
+        tooLargeRes.mode === 'state' &&
+        tooLargeRes.attempts?.some((a) => a.mode === 'rasterizer' && a.error === 'too_large') &&
+        !tooLargeRes.image,
+      `reason=${tooLargeRes.reason} attempts=${JSON.stringify(tooLargeRes.attempts)}`,
+    );
+    sseFake.close();
+    sseFake = null;
+    await sleep(50);
+
+    // 8d) rasterizer failure -> state fallback with image_unavailable
     sseFake = openSse(sidecarB.port, sidecarB.token, '/events', (ev) => {
       if (ev.type !== 'panel.capture.request') return;
       void B.ok('panel_capture_reply', { request_id: ev.request_id, ok: false, error: `fail_${ev.mode}` });
@@ -692,8 +672,7 @@ async function main() {
       stateRes.image_unavailable === true &&
         stateRes.mode === 'state' &&
         stateRes.state?.count === 7 &&
-        stateRes.attempts?.length === 2 &&
-        stateRes.attempts.some((a) => a.mode === 'hidden' && a.error === 'fail_hidden') &&
+        stateRes.attempts?.length === 1 &&
         stateRes.attempts.some((a) => a.mode === 'rasterizer' && a.error === 'fail_rasterizer') &&
         !stateRes.image,
       `reason=${stateRes.reason}`,
@@ -702,7 +681,7 @@ async function main() {
     sseFake = null;
     await sleep(50);
 
-    // 8e) hidden timeout respects timeout_ms and falls back without fabricating image
+    // 8e) rasterizer timeout respects timeout_ms and falls back without fabricating image
     sseFake = openSse(sidecarB.port, sidecarB.token, '/events', (ev) => {
       if (ev.type === 'panel.capture.request') {
         // intentionally never reply
@@ -716,11 +695,13 @@ async function main() {
     check(
       'capture-timeout-fallback',
       timeoutRes.image_unavailable === true &&
-        timeoutRes.attempts?.some((a) => a.mode === 'hidden' && a.error === 'timeout') &&
+        timeoutRes.attempts?.some((a) => a.mode === 'rasterizer' && a.error === 'timeout') &&
         elapsed < 1200 &&
         elapsed >= 100,
       `elapsed=${elapsed}ms attempts=${JSON.stringify(timeoutRes.attempts)}`,
     );
+    const hiddenModeRes = await B.err('panel_capture', { panel_path: 'math/panel.html', mode: 'hidden' });
+    check('capture-hidden-mode-removed', hiddenModeRes.code === 'E_INVALID_ARG', `code=${hiddenModeRes.code}`);
     sseFake.close();
     sseFake = null;
 
@@ -740,7 +721,7 @@ async function main() {
             ok: ev.mode === 'rasterizer',
             ...(ev.mode === 'rasterizer'
               ? { image_base64: TINY_PNG_B64, width: 1, height: 1, mode: 'rasterizer' }
-              : { error: 'hidden_unavailable_in_node' }),
+              : { error: 'rasterizer_unavailable_in_node' }),
           });
         }, 0);
       };
@@ -798,8 +779,6 @@ async function main() {
     evidence.bridgeLogKinds = logLines.map((l) => l.kind);
     evidence.capture = {
       noClientReason: noClient.reason,
-      hiddenWidths: fakeSeen.filter((s) => s.mode === 'hidden').map((s) => s.width),
-      hiddenHtmlCsp: containsMetaCsp(hiddenCaptureUrlBody),
       rasterizerSeen: rasterSeen.map((s) => s.mode),
       stateFallbackReason: stateRes.reason,
       timeoutAttempts: timeoutRes.attempts,

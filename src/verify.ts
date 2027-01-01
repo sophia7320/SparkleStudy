@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { setSidecarToken, sidecarFetch, sidecarSseUrl } from './sidecar-rpc';
+import { readSidecarSse, setSidecarToken, sidecarFetch } from './sidecar-rpc';
 
 type Log = (message: string) => void;
 
@@ -439,21 +439,26 @@ export async function runVerification(iframe: HTMLIFrameElement, log: Log): Prom
     const ev0 = performance.now();
     const { promise: eventPromise, resolve: resolveEvent, reject: rejectEvent } =
       Promise.withResolvers<unknown>();
-    const es = new EventSource(sidecarSseUrl(base, '/events'));
+    const eventAbort = new AbortController();
     const timer = window.setTimeout(() => {
-      es.close();
+      eventAbort.abort();
       rejectEvent(new Error('timed out waiting for sidecar event'));
     }, 5000);
-    es.onmessage = (m) => {
-      clearTimeout(timer);
-      es.close();
-      try {
-        const parsed: unknown = JSON.parse(m.data);
-        resolveEvent(parsed);
-      } catch (err) {
-        rejectEvent(err instanceof Error ? err : new Error(String(err)));
-      }
-    };
+    void readSidecarSse(base, '/events', {
+      signal: eventAbort.signal,
+      onData: (raw) => {
+        window.clearTimeout(timer);
+        eventAbort.abort();
+        try {
+          resolveEvent(JSON.parse(raw));
+        } catch (err) {
+          rejectEvent(err instanceof Error ? err : new Error(String(err)));
+        }
+      },
+    }).catch((err) => {
+      window.clearTimeout(timer);
+      rejectEvent(err instanceof Error ? err : new Error(String(err)));
+    });
     const event = await eventPromise;
     const eventLatencyMs = +(performance.now() - ev0).toFixed(2);
 
