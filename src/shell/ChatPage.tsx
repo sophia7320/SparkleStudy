@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri, readSidecarSse, rpc, SidecarRpcError } from '../sidecar-rpc';
-import { MarkdownText, clearWorkspaceImageCache } from './MarkdownText';
+import { MarkdownText, clearWorkspaceImageCache, invalidateWorkspaceImage } from './MarkdownText';
 
 interface AssetItem {
   asset_id: string;
@@ -86,7 +86,10 @@ interface SessionInfo {
 interface SessionsResult {
   subject: string | null;
   active_conversation_id: string | number | null;
-  sessions: (Omit<SessionInfo, 'conversation_id'> & { conversation_id: string | number })[];
+  sessions: (Omit<SessionInfo, 'conversation_id'> & {
+    conversation_id: string | number;
+    active_run_id?: string;
+  })[];
 }
 
 type AssetRef = { asset_id: string; name: string };
@@ -132,6 +135,8 @@ const MUTATING_TOOLS: Record<string, true> = {
   panel_save: true,
   git_commit: true,
 };
+
+const IMAGE_PATH_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg|avif)$/i;
 
 interface Props {
   base: string | null;
@@ -274,6 +279,8 @@ export function ChatPage({
   const creatingRef = useRef(false);
   const chatTaskReqRef = useRef(0);
   const renameSeqRef = useRef(0);
+  const toolPathsRef = useRef<Record<string, string>>({});
+  const imageClearTimerRef = useRef<number | null>(null);
 
   subjectRef.current = subject;
   workspaceRef.current = workspaceDir;
@@ -281,6 +288,35 @@ export function ChatPage({
   const nextKey = () => {
     keySeqRef.current += 1;
     return `k${keySeqRef.current}`;
+  };
+
+  // Coalesce whole-cache invalidations (e.g. run.ended) instead of clearing on every tool event.
+  const scheduleImageCacheClear = () => {
+    if (imageClearTimerRef.current !== null) return;
+    imageClearTimerRef.current = window.setTimeout(() => {
+      imageClearTimerRef.current = null;
+      clearWorkspaceImageCache();
+    }, 150);
+  };
+
+  const toolPathOf = (ev: ChatEvent): string | null => {
+    if (ev.type === 'tool.started' && ev.tool_call_id) {
+      const match = /"(?:path|file_path|target)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(ev.args_summary ?? '');
+      if (!match) return null;
+      try {
+        const path = JSON.parse(`"${match[1]}"`) as string;
+        if (typeof path === 'string' && path) toolPathsRef.current[ev.tool_call_id] = path;
+        return path;
+      } catch {
+        return null;
+      }
+    }
+    if (ev.type === 'tool.ended' && ev.tool_call_id) {
+      const path = toolPathsRef.current[ev.tool_call_id] ?? null;
+      delete toolPathsRef.current[ev.tool_call_id];
+      return path;
+    }
+    return null;
   };
 
   const commitThreads = (fn: (prev: Record<string, Thread>) => Record<string, Thread>) => {
@@ -309,6 +345,15 @@ export function ChatPage({
   useEffect(() => {
     if (renaming) renameInputRef.current?.select();
   }, [renaming]);
+
+  useEffect(() => {
+    return () => {
+      if (imageClearTimerRef.current !== null) {
+        window.clearTimeout(imageClearTimerRef.current);
+        imageClearTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const applyEvent = (convId: string, ev: ChatEvent) => {
     const thread = threadsRef.current[convId];
@@ -605,53 +650,100 @@ export function ChatPage({
   reconcileRef.current = async () => {
     if (!base || !workspaceDir) return;
     const cid = conversationIdRef.current;
-    if (!cid) return;
     const subj = subjectRef.current;
     const params = subj ? { subject: subj } : {};
+    const stillSame = () =>
+      workspaceRef.current === workspaceDir &&
+      (subjectRef.current ?? '') === (subj ?? '') &&
+      conversationIdRef.current === cid;
     try {
-      const [listRes, hist] = await Promise.all([
-        rpc<SessionsResult>(base, 'chat.sessions.list', params),
-        rpc<{ messages: HistoryMessage[]; active_run?: { run_id?: string } | null }>(base, 'chat.history', {
-          ...params,
-          conversation_id: cid,
-        }),
-      ]);
-      if (workspaceRef.current !== workspaceDir || (subjectRef.current ?? '') !== (subj ?? '')) return;
-      if (conversationIdRef.current !== cid) return;
-      setSessions((listRes.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
-      const local = threadsRef.current[cid];
-      if (!local || !local.loaded || local.pending) return;
-      const serverRunId =
-        typeof hist.active_run?.run_id === 'string' && hist.active_run.run_id ? hist.active_run.run_id : null;
-      if (local.activeRunId === serverRunId) return;
-      if (serverRunId) {
-        const cached = pendingEventsRef.current[cid] ?? [];
-        delete pendingEventsRef.current[cid];
-        patchThread(cid, (cur) => ({
+      const listRes = await rpc<SessionsResult>(base, 'chat.sessions.list', params);
+      if (!stillSame()) return;
+      const list = (listRes.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) }));
+      setSessions(list);
+      const listRuns = new Map<string, string | null>();
+      for (const s of list) listRuns.set(s.conversation_id, s.active_run_id ?? null);
+
+      const ids = new Set<string>();
+      if (cid) ids.add(cid);
+      for (const [id, thread] of Object.entries(threadsRef.current)) {
+        if (thread?.loaded && !thread.pending && (thread.running || thread.activeRunId)) ids.add(id);
+      }
+
+      const attach = (id: string, runId: string) => {
+        const cached = pendingEventsRef.current[id] ?? [];
+        delete pendingEventsRef.current[id];
+        patchThread(id, (cur) => ({
           ...cur,
           running: true,
-          activeRunId: serverRunId,
+          activeRunId: runId,
           pending: false,
           cancelRequested: false,
           buffer: [],
           runItemStart: cur.items.length,
         }));
-        for (const ev of cached.filter((e) => e.run_id === serverRunId)) applyEvent(cid, ev);
-        return;
+        for (const ev of cached.filter((e) => e.run_id === runId)) applyEvent(id, ev);
+      };
+
+      const settleFromHistory = (id: string, messages: HistoryMessage[]) => {
+        const rebuilt = historyToItems(messages);
+        patchThread(id, (cur) => ({
+          ...cur,
+          items:
+            rebuilt.length > 0
+              ? rebuilt
+              : cur.items.map((item) =>
+                  item.kind === 'assistant' && item.streaming ? { ...item, streaming: false } : item,
+                ),
+          running: false,
+          activeRunId: null,
+          pending: false,
+          buffer: [],
+          cancelRequested: false,
+          runItemStart: 0,
+        }));
+      };
+
+      for (const id of ids) {
+        if (!stillSame()) return;
+        const local = threadsRef.current[id];
+        if (!local || !local.loaded || local.pending) continue;
+        const inList = listRuns.has(id);
+        const listRun = inList ? listRuns.get(id) ?? null : null;
+        if (inList) {
+          if (listRun) {
+            if (local.activeRunId !== listRun || !local.running) attach(id, listRun);
+            continue;
+          }
+          if (!local.activeRunId && !local.running) continue;
+        } else {
+          if (!local.activeRunId && !local.running) continue;
+          if (!Object.prototype.hasOwnProperty.call(conversationSubjectsRef.current, id)) continue;
+        }
+        const threadSubject = inList ? subj : conversationSubjectsRef.current[id] ?? null;
+        let hist: { messages: HistoryMessage[]; active_run?: { run_id?: string } | null };
+        try {
+          hist = await rpc<{ messages: HistoryMessage[]; active_run?: { run_id?: string } | null }>(
+            base,
+            'chat.history',
+            { ...(threadSubject ? { subject: threadSubject } : {}), conversation_id: id },
+          );
+        } catch {
+          continue;
+        }
+        if (!stillSame()) return;
+        const cur = threadsRef.current[id];
+        if (!cur || !cur.loaded || cur.pending) continue;
+        const historyRun =
+          typeof hist.active_run?.run_id === 'string' && hist.active_run.run_id ? hist.active_run.run_id : null;
+        const serverRunId = historyRun ?? listRun;
+        if (serverRunId) {
+          if (cur.activeRunId !== serverRunId || !cur.running) attach(id, serverRunId);
+          continue;
+        }
+        if (!cur.activeRunId && !cur.running) continue;
+        settleFromHistory(id, hist.messages ?? []);
       }
-      if (!local.activeRunId && !(local.running && !local.pending)) return;
-      patchThread(cid, (cur) => ({
-        ...cur,
-        items: cur.items.map((item) =>
-          item.kind === 'assistant' && item.streaming ? { ...item, streaming: false } : item,
-        ),
-        running: false,
-        activeRunId: null,
-        pending: false,
-        buffer: [],
-        cancelRequested: false,
-        runItemStart: 0,
-      }));
     } catch {
       // reconnect reconcile is best-effort
     }
@@ -673,11 +765,22 @@ export function ChatPage({
       return;
     }
     handleApprovalEvent(ev);
-    if (
-      ev.type === 'run.ended' ||
-      (ev.type === 'tool.ended' && ev.status === 'ok' && MUTATING_TOOLS[ev.name ?? ''] === true)
-    ) {
-      clearWorkspaceImageCache();
+    if (ev.type === 'tool.started' || ev.type === 'tool.ended') {
+      const path = toolPathOf(ev);
+      if (
+        ev.type === 'tool.ended' &&
+        ev.status === 'ok' &&
+        MUTATING_TOOLS[ev.name ?? ''] === true &&
+        path &&
+        IMAGE_PATH_RE.test(path)
+      ) {
+        invalidateWorkspaceImage(path);
+      }
+    }
+    if (ev.type === 'run.ended') {
+      scheduleImageCacheClear();
+      onWorkspaceChanged?.();
+    } else if (ev.type === 'tool.ended' && ev.status === 'ok' && MUTATING_TOOLS[ev.name ?? ''] === true) {
       onWorkspaceChanged?.();
     }
     const rawConvId = ev.conversation_id ?? conversationIdRef.current;
@@ -905,6 +1008,7 @@ export function ChatPage({
   const selectSession = async (nextId: string) => {
     if (!base || !nextId) return;
     renameSeqRef.current += 1;
+    setRenameSaving(false);
     conversationIdRef.current = nextId;
     conversationSubjectsRef.current[nextId] = subject;
     setConversationId(nextId);
@@ -949,6 +1053,7 @@ export function ChatPage({
       setRefPath('');
       setRefError(null);
       renameSeqRef.current += 1;
+      setRenameSaving(false);
       setRenaming(false);
       setRenameDraft('');
       setRenameError(null);

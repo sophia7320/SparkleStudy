@@ -541,6 +541,21 @@ export function clearWorkspaceImageCache() {
   for (const listener of imageCacheListeners) listener();
 }
 
+export function invalidateWorkspaceImage(path: string) {
+  const cleaned = workspaceImagePath(path);
+  if (!cleaned) return;
+  const suffix = `\n${cleaned}`;
+  let removed = false;
+  for (const key of [...imageCache.keys()]) {
+    if (!key.endsWith(suffix)) continue;
+    imageCache.delete(key);
+    removed = true;
+  }
+  if (!removed) return;
+  imageCacheGeneration += 1;
+  for (const listener of imageCacheListeners) listener();
+}
+
 function subscribeImageCache(listener: () => void) {
   imageCacheListeners.add(listener);
   return () => {
@@ -651,9 +666,14 @@ function MarkdownImage({
       setState({ status: 'done', ok: false, reason: '工作区未连接' });
       return;
     }
-    setState({ status: 'loading' });
+    // Keep an already loaded image visible while a refetch is in flight (avoids loading flicker on cache invalidation).
+    setState((prev) => (prev.status === 'done' && prev.ok ? prev : { status: 'loading' }));
     void loadWorkspaceImage(base, path).then((res) => {
-      if (!cancelled) setState({ status: 'done', ...res });
+      if (cancelled) return;
+      setState((prev) => {
+        if (res.ok && prev.status === 'done' && prev.ok && prev.src === res.src) return prev;
+        return { status: 'done', ...res };
+      });
     });
     return () => {
       cancelled = true;

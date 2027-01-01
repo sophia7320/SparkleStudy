@@ -460,6 +460,37 @@ async function setField(page, selectorExpr, value) {
   if (!ok) throw new Error(`field not found: ${selectorExpr}`);
 }
 
+async function clickSelector(page, selectorExpr) {
+  const ok = await page.eval(
+    `(() => { const el = ${selectorExpr}; if (!el) return false; el.click(); return true; })()`,
+  );
+  if (!ok) throw new Error(`click target not found: ${selectorExpr}`);
+}
+
+async function clickButtonByText(page, selector, text) {
+  const ok = await page.eval(`(() => {
+    const btn = Array.from(document.querySelectorAll(${JSON.stringify(selector)}))
+      .find((el) => (el.textContent ?? '').trim().includes(${JSON.stringify(text)}));
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+  if (!ok) throw new Error(`button not found: ${selector} contains ${text}`);
+}
+
+const waitChatIdle = (page) =>
+  page.waitFor(`document.querySelector('.shell-run-label')?.textContent === '空闲'`, 'chat idle', 12000);
+
+async function sendChat(page, text) {
+  await waitChatIdle(page);
+  await setField(page, `document.querySelector('.chat-input')`, text);
+  await page.waitFor(
+    `Boolean(document.querySelector('.chat-composer-actions button[type="submit"]')) && !document.querySelector('.chat-composer-actions button[type="submit"]').disabled`,
+    'send enabled',
+  );
+  await clickSelector(page, `document.querySelector('.chat-composer-actions button[type="submit"]')`);
+}
+
 async function iframeRect(page) {
   const rect = await page.eval(`(() => {
     const f = document.querySelector('.panel-frame');
@@ -586,9 +617,30 @@ window.addEventListener('message', function (ev) {
 });
 window.__origReady = window.ss.ready;
 window.ss.ready = function () {};
+window.ss.state({ pre_ready_state: 1 });
 window.ss.post('event', { kind: 'pre_ready_event', data: {} });
 window.ss.post('fetch', { url: 'http://127.0.0.1:9/pre-ready' }, 'pre-ready-fetch');
 window.__sendReady = function () { window.__origReady.call(window.ss); };
+</script></body></html>`;
+
+const N2_TARGET_PANEL = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;padding:16px;background:#ffffff;color:#111111;font-family:sans-serif;}
+</style></head>
+<body><div id="n2">N2_TARGET_V1</div>
+<script>
+window.__n2Marker = 'initial';
+</script></body></html>`;
+
+const ATTACK_PANEL = (port) => `<!doctype html>
+<html><head><meta charset="utf-8"></head>
+<body><div id="attack">ATTACK_PANEL</div>
+<script>
+window.ss.ready();
+window.ss.state({ attack_state: 1 });
+window.ss.event('attack_preload_event', { data: {} });
+window.ss.post('fetch', { url: 'http://127.0.0.1:9/attack-preload' }, 'attack-preload-fetch');
+window.location.href = 'http://127.0.0.1:${port}/navigated.html';
 </script></body></html>`;
 
 async function main() {
@@ -606,6 +658,7 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'math', 'simple.html'), SIMPLE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'probe.html'), PROBE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'zbridge.html'), BRIDGE_PANEL, 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'n2target.html'), N2_TARGET_PANEL, 'utf8');
 
   let sidecar = null;
   let staticServer = null;
@@ -618,6 +671,7 @@ async function main() {
 
     const staticInfo = await startStaticServer();
     staticServer = staticInfo.server;
+    fs.writeFileSync(path.join(ws, 'math', 'zattack.html'), ATTACK_PANEL(staticInfo.port), 'utf8');
     chrome = await launchChrome(path.join(rootDir, 'chrome-profile'));
     const page = chrome.page;
     await page.send('Page.enable');
@@ -648,7 +702,7 @@ async function main() {
       'canvas panel iframe',
     );
     await page.waitForIframe(
-      `typeof window.sparkel === 'object' && !!window.sparkel.canvas && document.getElementById('label')?.textContent === 'MMMM'`,
+      `typeof window.sparkel === 'object' && !!window.sparkel.canvas && document.getElementById('label')?.textContent === 'MMMM' && typeof window.__clicks === 'number' && document.readyState === 'complete'`,
       'canvas panel script ready',
     );
     let rect = await iframeRect(page);
@@ -1206,7 +1260,7 @@ async function main() {
     const preReadyEvents = await rpc.ok('panel_events');
     const preReadyFetchUrls = await page.eval(`window.__externalFetchUrls.slice()`);
     check(
-      'bridge-pre-ready-messages-ignored',
+      'bridge-pre-ready-messages-queued-until-ready',
       preReadyState.replies === 0 &&
         preReadyState.captures === 0 &&
         !preReadyEvents.events.some((e) => e.type === 'event' && e.payload?.kind === 'pre_ready_event') &&
@@ -1218,6 +1272,30 @@ async function main() {
     await page.waitFor(
       `document.querySelector('.panel-bridge')?.textContent.includes('ready') === true`,
       'bridge ready logged',
+    );
+    await waitFor(async () => {
+      const [log, state, urls, replyCount] = await Promise.all([
+        rpc.ok('panel_events'),
+        page.iframeEval(`window.__replies`),
+        page.eval(`window.__externalFetchUrls.slice()`),
+        page.iframeEval(`window.__replies.length`),
+      ]);
+      return (
+        log.events.some((e) => e.type === 'event' && e.payload?.kind === 'pre_ready_event') &&
+        log.events.some(
+          (e) => e.type === 'state' && e.payload?.state?.pre_ready_state === 1,
+        ) &&
+        urls.some((u) => String(u).includes('pre-ready')) &&
+        state.length > 0 &&
+        replyCount > 0 &&
+        state.some((r) => r.id === 'pre-ready-fetch' && typeof r.payload?.ok === 'boolean')
+      );
+    }, 5000, 'pre-ready messages replayed after ready');
+    const preReadyReplay = await page.iframeEval(`window.__replies`);
+    check(
+      'bridge-pre-ready-messages-replayed-after-ready',
+      preReadyReplay.some((r) => r.id === 'pre-ready-fetch' && typeof r.payload?.ok === 'boolean'),
+      JSON.stringify(preReadyReplay.map((r) => ({ id: r.id, ok: r.payload?.ok }))),
     );
     await page.iframeEval(`window.ss.event('post_ready_event', { ok: true })`);
     await waitFor(async () => {
@@ -1322,7 +1400,122 @@ async function main() {
         capReloaded.attempts?.some((a) => a.error === 'panel_reloaded'),
       JSON.stringify(capReloaded),
     );
+
+    // ---------- 10) R-01: pre-load forged ready then navigate external is rejected ----------
+    await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/zattack.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('ATTACK_PANEL') === true`,
+      'attack panel srcdoc',
+    );
+    await waitFor(async () => {
+      try {
+        return await page.iframeEval(`document.body?.dataset?.nav === '1'`);
+      } catch {
+        return false;
+      }
+    }, 6000, 'attack panel navigated');
+    const attackNavErr = await waitFor(
+      () => page.eval(`(() => { const el = document.querySelector('.panel-error'); return el && el.textContent.includes('桥接已停用') ? el.textContent : null; })()`),
+      5000,
+      'attack navigation banner',
+    );
+    await sleep(400);
+    const attackState = await page.iframeEval(`({ reply: window.__gotFetchReply, capture: window.__gotCapture })`);
+    const attackEvents = await rpc.ok('panel_events');
+    const attackFetchUrls = await page.eval(`window.__externalFetchUrls.slice()`);
+    check(
+      'bridge-preload-ready-navigation-rejected',
+      Boolean(attackNavErr) &&
+        attackState.reply === null &&
+        attackState.capture === null &&
+        !attackEvents.events.some(
+          (e) =>
+            (e.type === 'event' && e.payload?.kind === 'attack_preload_event') ||
+            (e.type === 'state' && e.payload?.state?.attack_state === 1),
+        ) &&
+        !attackFetchUrls.some((u) => String(u).includes('attack-preload')),
+      `err=${attackNavErr} state=${JSON.stringify(attackState)} urls=${JSON.stringify(attackFetchUrls)}`,
+    );
     await page.eval(`window.fetch = window.__origFetchForBridge; true`);
+
+    // ---------- 11) N2: refreshToken only remounts the active panel when its content changed ----------
+    await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/n2target.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('N2_TARGET_V1') === true`,
+      'n2 target panel srcdoc',
+    );
+    await page.waitForIframe(`window.__n2Marker === 'initial'`, 'n2 target panel script');
+    await page.iframeEval(`window.__n2Marker = 'KEPT_LIVE'; true`);
+    await page.eval(`(() => {
+      window.__n2Frame = document.querySelector('.panel-frame');
+      window.__n2OrigFetch = window.fetch;
+      window.__n2RenderCalls = 0;
+      window.fetch = async (...args) => {
+        const url = typeof args[0] === 'string' ? args[0] : args[0]?.url ?? '';
+        if (url.includes('/rpc/panel_render')) window.__n2RenderCalls += 1;
+        return window.__n2OrigFetch(...args);
+      };
+      return true;
+    })()`);
+    await clickSelector(page, `document.getElementById('page-tab-chat')`);
+    await page.waitFor(
+      `document.getElementById('page-tab-chat')?.getAttribute('aria-selected') === 'true' &&
+        Boolean(document.querySelector('.chat-session-select')?.value)`,
+      'chat page ready for n2',
+      8000,
+    );
+    await sendChat(page, 'RISK_WRITE:math/n2-note.md');
+    await waitFor(async () => {
+      try {
+        await rpc.ok('fs_read', { path: 'math/n2-note.md' });
+        return true;
+      } catch {
+        return false;
+      }
+    }, 9000, 'n2 note written by ai');
+    await waitChatIdle(page);
+    await waitFor(() => page.eval(`window.__n2RenderCalls >= 1`), 5000, 'panel render refresh after note write');
+    await sleep(300);
+    const n2Kept = await page.eval(`({
+      sameFrame: document.querySelector('.panel-frame') === window.__n2Frame,
+      srcdocHasTarget: document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('N2_TARGET_V1') === true,
+      renders: window.__n2RenderCalls,
+    })`);
+    const n2Marker = await page.iframeEval(`window.__n2Marker`);
+    check(
+      'n2-note-write-keeps-active-panel-iframe',
+      n2Kept.sameFrame === true &&
+        n2Kept.srcdocHasTarget === true &&
+        n2Kept.renders >= 1 &&
+        n2Marker === 'KEPT_LIVE',
+      `kept=${JSON.stringify(n2Kept)} marker=${n2Marker}`,
+    );
+
+    await sendChat(page, 'RISK_WRITE:math/n2target.html');
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('RISK_WRITE_CONTENT') === true`,
+      'panel remounted after code change',
+      9000,
+    );
+    await waitChatIdle(page);
+    const n2Reloaded = await page.eval(`({
+      sameFrame: document.querySelector('.panel-frame') === window.__n2Frame,
+      srcdocHas: document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('RISK_WRITE_CONTENT') === true,
+    })`);
+    check(
+      'n2-panel-code-change-reloads-active-panel',
+      n2Reloaded.sameFrame === false && n2Reloaded.srcdocHas === true,
+      JSON.stringify(n2Reloaded),
+    );
+    await page.eval(`window.fetch = window.__n2OrigFetch; true`);
   } catch (e) {
     failures.push(`unexpected: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     console.log(`FAIL unexpected — ${e instanceof Error ? e.message : String(e)}`);
