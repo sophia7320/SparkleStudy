@@ -18,7 +18,13 @@ function errorResult(err) {
   };
 }
 
-function makeHostTool(host, { name, label, description, parameters, method, replay, mutating }, subagents, approvals) {
+function makeHostTool(
+  host,
+  { name, label, description, parameters, method, replay, mutating, writerContext },
+  subagents,
+  approvals,
+  getRunWriter,
+) {
   return defineTool({
     name,
     label,
@@ -44,13 +50,22 @@ function makeHostTool(host, { name, label, description, parameters, method, repl
             }
           }
         }
+        const needsWriter = Boolean(mutating || writerContext);
         let writer;
-        if (sub) {
-          writer = sub.subagent_id;
-        } else if (api && api.taskId !== undefined) {
-          writer = runTaskId !== undefined ? `run-${runTaskId}` : `run-${api.taskId}`;
-        } else if (mutating) {
-          writer = 'ai';
+        if (needsWriter) {
+          const resolvedRun =
+            !sub && api?.conversationId !== undefined && typeof getRunWriter === 'function'
+              ? getRunWriter(api.conversationId)
+              : null;
+          if (sub) {
+            writer = sub.subagent_id;
+          } else if (typeof resolvedRun === 'string' && resolvedRun) {
+            writer = resolvedRun;
+          } else if (api && api.taskId !== undefined) {
+            writer = runTaskId !== undefined ? `run-${runTaskId}` : `run-${api.taskId}`;
+          } else {
+            writer = 'ai';
+          }
         }
         const payload = mutating
           ? {
@@ -58,7 +73,9 @@ function makeHostTool(host, { name, label, description, parameters, method, repl
               writer,
               ...(sub ? { caller: { kind: 'subagent', subagent_id: sub.subagent_id } } : {}),
             }
-          : (args ?? {});
+          : writerContext
+            ? { ...(args ?? {}), ...(writer ? { writer } : {}) }
+            : (args ?? {});
         if (approvals && name === 'fs_delete' && host.config?.load?.().confirm_high_risk !== false) {
           await approvals.request({
             tool: name,
@@ -322,8 +339,11 @@ export function createChatRenameTool({ subagents = null, renameConversation } = 
   });
 }
 
-export function createWorkspaceTools(host, { subagents = null, model = null, approvals = null } = {}) {
-  const makeTool = (h, definition) => makeHostTool(h, definition, subagents, approvals);
+export function createWorkspaceTools(
+  host,
+  { subagents = null, model = null, approvals = null, getRunWriter = null } = {},
+) {
+  const makeTool = (h, definition) => makeHostTool(h, definition, subagents, approvals, getRunWriter);
   const getModel = typeof model === 'function' ? model : () => model;
   const getVisionSupport = () => {
     const current = getModel();
@@ -552,6 +572,7 @@ export function createWorkspaceTools(host, { subagents = null, model = null, app
       },
       method: 'resStatus',
       replay: 'safe',
+      writerContext: true,
     }),
     makeTool(host, {
       name: 'panel_get',

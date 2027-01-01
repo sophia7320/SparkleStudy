@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { rpc, SidecarRpcError } from '../sidecar-rpc';
 
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
@@ -60,6 +60,7 @@ export function FileView({ base, path, onBack, onError }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const opSeqRef = useRef(0);
 
   const load = useCallback(async () => {
     if (!base) {
@@ -73,11 +74,13 @@ export function FileView({ base, path, onBack, onError }: Props) {
       onError(message);
       return;
     }
+    const seq = ++opSeqRef.current;
     setLoading(true);
     setError(null);
     setNotice(null);
     try {
       const res = await rpc<ReadResult>(base, 'user_read', { path });
+      if (seq !== opSeqRef.current) return;
       setKind(res.kind);
       if (res.kind === 'text') {
         setContent(res.content);
@@ -103,6 +106,7 @@ export function FileView({ base, path, onBack, onError }: Props) {
       }
       setMissing(false);
     } catch (e) {
+      if (seq !== opSeqRef.current) return;
       if (e instanceof SidecarRpcError && e.code === 'E_NOT_FOUND' && editable) {
         setKind('text');
         setContent('');
@@ -118,11 +122,12 @@ export function FileView({ base, path, onBack, onError }: Props) {
         onError(message);
       }
     } finally {
-      setLoading(false);
+      if (seq === opSeqRef.current) setLoading(false);
     }
   }, [base, path, editable, forbidden, onError]);
 
   useEffect(() => {
+    opSeqRef.current += 1;
     setKind('text');
     setImageUrl(null);
     setBinarySize(0);
@@ -133,42 +138,48 @@ export function FileView({ base, path, onBack, onError }: Props) {
     setMissing(false);
     setError(null);
     setNotice(null);
+    setSaving(false);
     void load();
   }, [load]);
 
   const save = async () => {
     if (!base || saving) return;
+    const seq = opSeqRef.current;
+    const savePath = path;
+    const saveContent = content;
     setSaving(true);
     setError(null);
     setNotice(null);
     try {
       // No writer field => host records actor "user" (root_file_edit / preference_edit).
-      const res = await rpc<{ version: number }>(base, 'fs_write', { path, content, mode: 'upsert' });
-      setOriginal(content);
+      const res = await rpc<{ version: number }>(base, 'fs_write', { path: savePath, content: saveContent, mode: 'upsert' });
+      if (seq !== opSeqRef.current) return;
+      setOriginal(saveContent);
       setVersion(res.version);
       setMissing(false);
       setNotice(`已保存（v${res.version}）`);
     } catch (e) {
-      const message = describeError(e);
-      setError(message);
+      if (seq === opSeqRef.current) setError(describeError(e));
     } finally {
-      setSaving(false);
+      if (seq === opSeqRef.current) setSaving(false);
     }
   };
 
   const remove = async () => {
     if (!base || saving) return;
     if (!window.confirm(`确认删除 ${path}？此操作不可撤销。`)) return;
+    const seq = opSeqRef.current;
+    const removePath = path;
     setSaving(true);
     setError(null);
     setNotice(null);
     try {
-      await rpc(base, 'fs_delete', { path });
-      onBack();
+      await rpc(base, 'fs_delete', { path: removePath });
+      if (seq === opSeqRef.current) onBack();
     } catch (e) {
-      setError(describeError(e));
+      if (seq === opSeqRef.current) setError(describeError(e));
     } finally {
-      setSaving(false);
+      if (seq === opSeqRef.current) setSaving(false);
     }
   };
 

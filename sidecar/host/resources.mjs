@@ -23,10 +23,14 @@ function envIntAllowZero(name, fallback) {
  * `<workspace>/.sparkel/meta/<sha256(relpath)>.json`.
  */
 export class ResourceStore {
-  constructor({ root, ttlMs, heartbeatMs } = {}) {
+  constructor({ root, ttlMs, heartbeatMs, defaultWaitMs } = {}) {
     if (!root) throw new Error('ResourceStore requires root');
     this.root = root;
     this.ttlMs = ttlMs ?? envInt('SPARKEL_LEASE_TTL_MS', 60_000);
+    this.defaultWaitMs =
+      typeof defaultWaitMs === 'number' && Number.isFinite(defaultWaitMs) && defaultWaitMs >= 0
+        ? Math.floor(defaultWaitMs)
+        : 30_000;
     this.heartbeatMs =
       heartbeatMs ??
       envIntAllowZero(
@@ -107,7 +111,7 @@ export class ResourceStore {
   }
 
   acquire(rel, { writer = 'ai', waitMs } = {}) {
-    const wait = waitMs === undefined || waitMs === null ? 30_000 : waitMs;
+    const wait = waitMs === undefined || waitMs === null ? this.defaultWaitMs : waitMs;
     if (typeof wait !== 'number' || !Number.isFinite(wait) || wait < 0) {
       fail('E_INVALID_ARG', 'wait_ms must be a non-negative number');
     }
@@ -167,23 +171,29 @@ export class ResourceStore {
     return this.leases.get(rel) ?? null;
   }
 
-  renew(leaseId) {
+  renew(leaseId, { writer } = {}) {
     this.sweep();
     const lease = this._findLease(leaseId);
     if (!lease) fail('E_LEASE_LOST', 'lease not found or expired', { lease_id: leaseId });
+    if (writer !== undefined && lease.writer !== writer) {
+      fail('E_CONFLICT', 'lease is held by another writer', { lease_id: leaseId, writer: lease.writer });
+    }
     lease.expires_at = Date.now() + this.ttlMs;
     this._setWriting(lease.path, lease);
     return { expires_at: lease.expires_at };
   }
 
   /** Transfer a held lease to a child writer; the previous writer is stacked for automatic rollback. */
-  transferGrant(leaseId, toWriter) {
+  transferGrant(leaseId, toWriter, { from: expectedFrom } = {}) {
     this.sweep();
     if (typeof toWriter !== 'string' || toWriter.length === 0) {
       fail('E_INVALID_ARG', 'toWriter must be a non-empty string');
     }
     const lease = this._findLease(leaseId);
     if (!lease) fail('E_LEASE_LOST', 'lease not found or expired', { lease_id: leaseId });
+    if (expectedFrom !== undefined && lease.writer !== expectedFrom) {
+      fail('E_CONFLICT', 'lease is not held by the caller', { lease_id: leaseId, writer: lease.writer });
+    }
     const from = lease.writer;
     lease.grant_stack = [...(lease.grant_stack ?? []), from];
     lease.writer = toWriter;
@@ -344,17 +354,31 @@ export class ResourceStore {
     };
   }
 
-  listLeases() {
+  listLeases({ writer } = {}) {
     this.sweep();
-    return [...this.leases.values()].map((lease) => ({
-      path: lease.path,
-      lease_id: lease.lease_id,
-      writer: lease.writer,
-      expires_at: lease.expires_at,
-    }));
+    return [...this.leases.values()]
+      .filter((lease) => writer === undefined || lease.writer === writer)
+      .map((lease) => ({
+        path: lease.path,
+        lease_id: lease.lease_id,
+        writer: lease.writer,
+        expires_at: lease.expires_at,
+      }));
   }
 
-  /** Startup cleanup: clear residual `writing` in meta and rename leftover `.tmp` files. */
+  getLease(leaseId) {
+    this.sweep();
+    const lease = this._findLease(leaseId);
+    if (!lease) return null;
+    return {
+      lease_id: lease.lease_id,
+      path: lease.path,
+      writer: lease.writer,
+      expires_at: lease.expires_at,
+    };
+  }
+
+  /** Startup cleanup: clear residual `writing` in meta and rename leftover `.sparkel-tmp` files. */
   initCleanup() {
     let writingCleared = 0;
     let orphans = 0;
@@ -407,7 +431,7 @@ export class ResourceStore {
         const abs = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           stack.push(abs);
-        } else if (entry.isFile() && entry.name.endsWith('.tmp')) {
+        } else if (entry.isFile() && entry.name.endsWith('.sparkel-tmp')) {
           let target = `${abs}.orphan-${ts}`;
           let n = 1;
           while (fs.existsSync(target)) target = `${abs}.orphan-${ts}-${n++}`;

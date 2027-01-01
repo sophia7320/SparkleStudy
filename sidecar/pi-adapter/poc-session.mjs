@@ -12,6 +12,7 @@ import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/n
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createPocModels, resolvePocProvider } from './provider.mjs';
 import { createWorkspaceTools } from './tools.mjs';
+import { createApprovalGate, DEFAULT_APPROVAL_TIMEOUT_MS } from './approvals.mjs';
 import {
   SubagentAnchorTask,
   createSubagentManager,
@@ -497,6 +498,14 @@ export async function openPocSession({
   fs.mkdirSync(filesDir, { recursive: true });
 
   const setup = await createPocModels(resolved, { tokensPerSecond });
+  const rawApprovalTimeout = Number(process.env.SPARKEL_APPROVAL_TIMEOUT_MS);
+  const approvals = createApprovalGate({
+    timeoutMs:
+      Number.isFinite(rawApprovalTimeout) && rawApprovalTimeout > 0
+        ? rawApprovalTimeout
+        : DEFAULT_APPROVAL_TIMEOUT_MS,
+    onEvent: (event) => onEvent?.(event),
+  });
   const subagents = createSubagentManager({
     host,
     limits: host?.config?.load?.().limits ?? {},
@@ -504,7 +513,11 @@ export async function openPocSession({
   });
   host?.setModelVision?.(Array.isArray(setup.model?.input) ? setup.model.input.includes('image') : false);
   const tools = createPocTools(filesDir);
-  if (host) tools.push(...createWorkspaceTools(host, { subagents, model: setup.model ?? null }));
+  const getRunWriter = (conversationId) =>
+    conversationId === root?.id ? (normalizer?.run?.runId ?? null) : null;
+  if (host) {
+    tools.push(...createWorkspaceTools(host, { subagents, model: setup.model ?? null, approvals, getRunWriter }));
+  }
   tools.push(...createSubagentTools(subagents));
   const pocExtension = defineExtension({
     name: 'poc-tools',
@@ -556,10 +569,22 @@ export async function openPocSession({
     requestedModel: resolved.requestedModel ?? null,
   };
 
-  const normalizer = new EventNormalizer({ info, onEvent });
+  let pendingEpoch = null;
+  const handlePocEvent = (event) => {
+    if (event?.type === 'run.started' && event.run_id) {
+      host?.bindWriterEpoch?.(event.run_id, pendingEpoch ?? host?.workspaceEpoch);
+      pendingEpoch = null;
+    } else if (event?.type === 'run.ended') {
+      if (event.run_id) host?.unbindWriterEpoch?.(event.run_id);
+      approvals.cancelForRun(event.run_id, 'run_ended');
+    }
+    onEvent?.(event);
+  };
+  const normalizer = new EventNormalizer({ info, onEvent: handlePocEvent });
   subagents.attach(harness, modelRef, {
     rootConversationId: root.id,
     currentRunId: () => normalizer.run?.runId ?? null,
+    resolveRunId: (conversationId) => (conversationId === root.id ? (normalizer.run?.runId ?? null) : null),
   });
   const watch = await root.watch(BACKGROUND_CONTEXT, { min: 50, max: 200 });
   normalizer.attach(watch.value);
@@ -575,6 +600,7 @@ export async function openPocSession({
     if (typeof text !== 'string' || text.trim().length === 0) {
       throw new Error('prompt must be a non-empty string');
     }
+    pendingEpoch = host?.workspaceEpoch ?? null;
     return root.submit(
       {
         type: 'input',
@@ -600,6 +626,8 @@ export async function openPocSession({
     return page.items;
   };
   const cancelRun = async (runId) => {
+    approvals.cancelForRun(runId, 'cancelled');
+    approvals.cancelAll('cancelled');
     let error = null;
     try {
       await root.abort(BACKGROUND_CONTEXT);
@@ -615,9 +643,21 @@ export async function openPocSession({
     };
   };
 
+  const unregisterWorkspaceGuard = host?.registerWorkspaceGuard?.(async () => {
+    approvals.cancelAll('workspace_changed');
+    try {
+      await root.abort(BACKGROUND_CONTEXT);
+    } catch {
+      // run may already be idle
+    }
+    await subagents.cancelAll({ release: true }).catch(() => {});
+  });
+
   const close = async () => {
     if (closed.value) return;
     closed.value = true;
+    unregisterWorkspaceGuard?.();
+    approvals.cancelAll('shutdown');
     try {
       await subagents.shutdown();
     } catch {
@@ -642,6 +682,7 @@ export async function openPocSession({
     promptAndWait,
     waitForIdle,
     cancelRun,
+    respondApproval: (args = {}) => approvals.respond(args),
     listEntries,
     close,
   };

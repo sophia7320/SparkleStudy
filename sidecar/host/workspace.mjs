@@ -64,10 +64,39 @@ export class Host {
     this.refStore = new RefStore();
     this.bashRunner = new BashRunner();
     this.visionSupport = null;
+    this.workspaceEpoch = 0;
+    this.writerEpochs = new Map();
+    this.workspaceGuards = new Set();
   }
 
   setModelVision(supported) {
     this.visionSupport = typeof supported === 'boolean' ? supported : null;
+  }
+
+  registerWorkspaceGuard(fn) {
+    this.workspaceGuards.add(fn);
+    return () => this.workspaceGuards.delete(fn);
+  }
+
+  bindWriterEpoch(writer, epoch = this.workspaceEpoch) {
+    if (typeof writer === 'string' && writer) this.writerEpochs.set(writer, epoch);
+  }
+
+  unbindWriterEpoch(writer) {
+    if (typeof writer === 'string' && writer) this.writerEpochs.delete(writer);
+  }
+
+  checkWriterEpoch(writer) {
+    if (typeof writer !== 'string' || !writer) return;
+    const bound = this.writerEpochs.get(writer);
+    if (bound !== undefined && bound !== this.workspaceEpoch) {
+      fail('E_CONFLICT', 'workspace changed since this run started', { writer });
+    }
+  }
+
+  leaseWaitMs() {
+    const raw = this.config.load().limits?.lease_wait_ms;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined;
   }
 
   async init() {
@@ -75,9 +104,10 @@ export class Host {
     const stored = cfg.workspace_dir;
     if (stored && isDirectory(stored)) {
       const realRoot = fs.realpathSync(stored);
+      this.workspaceEpoch += 1;
       this.root = realRoot;
       this.git.setRoot(realRoot);
-      this.resources = new ResourceStore({ root: realRoot });
+      this.resources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
       this.resources.initCleanup();
     }
   }
@@ -265,11 +295,19 @@ export class Host {
     }
     const realRoot = fs.realpathSync(target);
     const gitInfo = await this.git.initRepo(realRoot);
+    for (const guard of [...this.workspaceGuards]) {
+      try {
+        await guard({ path: realRoot });
+      } catch {
+        // aborting active runs is best-effort; epoch checks still reject stale writes
+      }
+    }
+    this.workspaceEpoch += 1;
     this.resources?.shutdown();
     this.bashRunner.shutdown();
     this.panels.reset();
     this.root = realRoot;
-    this.resources = new ResourceStore({ root: realRoot });
+    this.resources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
     const cleanup = this.resources.initCleanup();
     this.config.setWorkspaceDir(realRoot);
     return {
@@ -287,11 +325,13 @@ export class Host {
     return fsRead(this, args);
   }
   async fsWrite(args) {
+    this.checkWriterEpoch(args?.writer);
     const result = await fsWrite(this, args);
     this.recordFsChange(args, result);
     return result;
   }
   async fsEdit(args) {
+    this.checkWriterEpoch(args?.writer);
     const result = await fsEdit(this, args);
     this.recordFsChange(args, result, result.applied);
     return result;
@@ -326,6 +366,7 @@ export class Host {
     return userRead(this, args);
   }
   async fsDelete(args) {
+    this.checkWriterEpoch(args?.writer);
     const result = await fsDelete(this, args);
     const { root } = this.requireRoot();
     const { rel } = resolveWorkspacePath(root, args.path);
@@ -342,9 +383,11 @@ export class Host {
   // ---------- resource tools ----------
   async resLock(args = {}) {
     const { root, store } = this.requireRoot();
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
+    this.checkWriterEpoch(writer);
     const { rel } = resolveWorkspacePath(root, args.path);
     const lease = await store.acquire(rel, {
-      writer: typeof args.writer === 'string' && args.writer ? args.writer : 'ai',
+      writer,
       waitMs: args.wait_ms,
     });
     return { lease_id: lease.lease_id, expires_at: lease.expires_at };
@@ -355,7 +398,9 @@ export class Host {
     if (typeof args.lease_id !== 'string' || args.lease_id.length === 0) {
       fail('E_INVALID_ARG', 'lease_id must be a non-empty string');
     }
-    return store.renew(args.lease_id);
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : undefined;
+    if (writer) this.checkWriterEpoch(writer);
+    return store.renew(args.lease_id, { writer });
   }
 
   async resRelease(args = {}) {
@@ -363,11 +408,9 @@ export class Host {
     if (typeof args.lease_id !== 'string' || args.lease_id.length === 0) {
       fail('E_INVALID_ARG', 'lease_id must be a non-empty string');
     }
-    const options =
-      args.caller?.kind === 'subagent' && typeof args.writer === 'string' && args.writer
-        ? { writer: args.writer }
-        : {};
-    return store.release(args.lease_id, options);
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : undefined;
+    if (writer) this.checkWriterEpoch(writer);
+    return store.release(args.lease_id, { writer });
   }
 
   resStatus(args = {}) {
@@ -376,13 +419,14 @@ export class Host {
       const { rel } = resolveWorkspacePath(root, args.path);
       return store.status(rel);
     }
+    const writer = typeof args.writer === 'string' && args.writer ? args.writer : undefined;
     return {
       path: null,
       version: null,
       writing: null,
       writer: null,
       updated_at: null,
-      leases: store.listLeases(),
+      leases: store.listLeases({ writer }),
     };
   }
 
@@ -427,6 +471,7 @@ export class Host {
     return this.panels.edit(args ?? {});
   }
   panelSave(args) {
+    this.checkWriterEpoch(args?.writer);
     return this.panels.save(args ?? {});
   }
   panelReload(args) {
@@ -496,6 +541,8 @@ export class Host {
     this.resources?.shutdown();
     this.resources = null;
     this.refStore.clearAll();
+    this.writerEpochs.clear();
+    this.workspaceGuards.clear();
     this.root = null;
   }
 }

@@ -171,6 +171,31 @@ function buildMockResponse(context) {
   const turn = userIndex >= 0 ? messages.slice(userIndex + 1) : messages;
   const results = turn.filter((m) => m.role === 'toolResult');
   const names = results.map((m) => m.toolName);
+  const userText = userIndex >= 0 ? contentText(messages[userIndex].content).trim() : '';
+
+  if (userText.startsWith('POC_GRANT_STEAL:')) {
+    const lease = userText.slice('POC_GRANT_STEAL:'.length).trim();
+    const taskRes = results.find((m) => m.toolName === 'task');
+    if (!taskRes) {
+      return fauxAssistantMessage(
+        [fauxText('POC grant steal test'), fauxToolCall('task', { prompt: 'CHILD', name: 'steal', grants: [lease] })],
+        { stopReason: 'toolUse' },
+      );
+    }
+    return fauxAssistantMessage(`POC_GRANT_STEAL_RESULT:${contentText(taskRes.content).trim()}`, { stopReason: 'stop' });
+  }
+
+  if (userText.startsWith('POC_DELETE:')) {
+    const target = userText.slice('POC_DELETE:'.length).trim();
+    const del = results.find((m) => m.toolName === 'fs_delete');
+    if (!del) {
+      return fauxAssistantMessage(
+        [fauxText('POC 删除测试'), fauxToolCall('fs_delete', { path: target })],
+        { stopReason: 'toolUse' },
+      );
+    }
+    return fauxAssistantMessage(`POC_DELETE_RESULT:${contentText(del.content).trim()}`, { stopReason: 'stop' });
+  }
 
   if (!names.includes('poc_echo') || !names.includes('poc_fs_write')) {
     return fauxAssistantMessage(

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 export interface GraphNode {
@@ -125,6 +125,7 @@ export function KnowledgeGraph({ nodes, edges, selectedKey, onSelect }: Props) {
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const dragRef = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const positions = useMemo(() => layoutGraph(nodes, edges, WIDTH, HEIGHT), [nodes, edges]);
   const incident = useMemo(() => {
     const set = new Set<string>();
@@ -150,6 +151,18 @@ export function KnowledgeGraph({ nodes, edges, selectedKey, onSelect }: Props) {
 
   const zoom = (factor: number) =>
     setView((v) => ({ ...v, k: Math.min(2.5, Math.max(0.4, Number((v.k * factor).toFixed(3)))) }));
+
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.1 : 1 / 1.1;
+      setView((v) => ({ ...v, k: Math.min(2.5, Math.max(0.4, Number((v.k * factor).toFixed(3)))) }));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const onPointerDown = (ev: ReactPointerEvent<SVGSVGElement>) => {
     if ((ev.target as Element).closest('[data-node-key]')) return;
@@ -191,6 +204,7 @@ export function KnowledgeGraph({ nodes, edges, selectedKey, onSelect }: Props) {
         </button>
       </div>
       <svg
+        ref={svgRef}
         className="kg-svg"
         data-testid="knowledge-graph"
         data-node-count={nodes.filter((n) => !n.ghost).length}
@@ -199,10 +213,6 @@ export function KnowledgeGraph({ nodes, edges, selectedKey, onSelect }: Props) {
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
         aria-label="知识点关系图"
-        onWheel={(ev) => {
-          ev.preventDefault();
-          zoom(ev.deltaY < 0 ? 1.1 : 1 / 1.1);
-        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}

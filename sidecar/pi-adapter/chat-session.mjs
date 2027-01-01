@@ -305,6 +305,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   }
 
   const states = new Map();
+  const attaches = new Map();
   const rawApprovalTimeout = Number(process.env.SPARKEL_APPROVAL_TIMEOUT_MS);
   const approvals = createApprovalGate({
     timeoutMs:
@@ -337,7 +338,13 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     limits: host.config?.load?.().limits ?? {},
     onEvent: subagentEvents,
   });
-  const tools = createWorkspaceTools(host, { subagents, model: () => currentModel, approvals });
+  const getRunWriter = (conversationId) => states.get(String(conversationId))?.currentRunId ?? null;
+  const tools = createWorkspaceTools(host, {
+    subagents,
+    model: () => currentModel,
+    approvals,
+    getRunWriter,
+  });
   tools.push(...createSubagentTools(subagents));
   tools.push(
     createChatRenameTool({
@@ -427,6 +434,8 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     };
     if (event.type === 'run.started') {
       st.currentRunId = event.run_id;
+      host.bindWriterEpoch?.(event.run_id, st.pendingEpoch ?? host.workspaceEpoch);
+      st.pendingEpoch = null;
       onEvent?.(base);
       while (st.pendingUserEvents.length > 0) {
         const pending = st.pendingUserEvents.shift();
@@ -459,6 +468,8 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     }
     if (event.type === 'run.ended') {
       const runId = event.run_id ?? st.currentRunId;
+      if (st.currentRunId) host.unbindWriterEpoch?.(st.currentRunId);
+      if (runId && runId !== st.currentRunId) host.unbindWriterEpoch?.(runId);
       approvals.cancelForRun(st.currentRunId ?? runId, 'run_ended');
       while (st.pendingUserEvents.length > 0) {
         const pending = st.pendingUserEvents.shift();
@@ -483,58 +494,71 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   }
 
   async function attachState(subject, record) {
-    const existing = states.get(record.conversation_id);
+    const id = record.conversation_id;
+    const existing = states.get(id);
     if (existing) return existing;
-    const handle = await harness.conversation(record.conversation_id, BACKGROUND_CONTEXT);
-    if (!handle) {
-      fail('E_NOT_FOUND', 'conversation not found', { conversation_id: record.conversation_id });
-    }
-    const st = {
-      id: record.conversation_id,
-      subject,
-      record,
-      handle,
-      watch: null,
-      normalizer: null,
-      latestView: null,
-      busy: false,
-      currentRunId: null,
-      pendingUserEvents: [],
-      pendingUserMessages: [],
-      startWaiter: null,
-    };
-    const normalizer = new EventNormalizer({
-      info,
-      onEvent: (event) => handleNormalized(st, event),
-      emitUsers: true,
-      onUserMessage: ({ message_id, text }) => {
-        const summary = text ?? '';
-        if (st.currentRunId !== null) {
-          appendChatMessage(st.subject, 'user', summary, message_id, st.currentRunId, st.id);
-        } else {
-          st.pendingUserMessages.push({ subject: st.subject, summary, message_id });
-        }
-      },
-    });
-    st.normalizer = normalizer;
-    const watch = await handle.watch(BACKGROUND_CONTEXT, { min: 50, max: 200 });
-    st.watch = watch;
-    st.latestView = watch.value;
-    watches.add(watch);
-    states.set(st.id, st);
-    normalizer.attach(watch.value);
-    watch.start(async (call) => {
-      if (call.kind === 'value') {
-        st.latestView = call.value;
-        normalizer.handle(call.value);
+    const pending = attaches.get(id);
+    if (pending) return pending;
+    const task = (async () => {
+      const handle = await harness.conversation(id, BACKGROUND_CONTEXT);
+      if (!handle) {
+        fail('E_NOT_FOUND', 'conversation not found', { conversation_id: id });
       }
-    });
-    return st;
+      const st = {
+        id,
+        subject,
+        record,
+        handle,
+        watch: null,
+        normalizer: null,
+        latestView: null,
+        busy: false,
+        currentRunId: null,
+        pendingEpoch: null,
+        pendingUserEvents: [],
+        pendingUserMessages: [],
+        startWaiter: null,
+      };
+      const normalizer = new EventNormalizer({
+        info,
+        onEvent: (event) => handleNormalized(st, event),
+        emitUsers: true,
+        onUserMessage: ({ message_id, text }) => {
+          const summary = text ?? '';
+          if (st.currentRunId !== null) {
+            appendChatMessage(st.subject, 'user', summary, message_id, st.currentRunId, st.id);
+          } else {
+            st.pendingUserMessages.push({ subject: st.subject, summary, message_id });
+          }
+        },
+      });
+      st.normalizer = normalizer;
+      const watch = await handle.watch(BACKGROUND_CONTEXT, { min: 50, max: 200 });
+      st.watch = watch;
+      st.latestView = watch.value;
+      watches.add(watch);
+      states.set(st.id, st);
+      normalizer.attach(watch.value);
+      watch.start(async (call) => {
+        if (call.kind === 'value') {
+          st.latestView = call.value;
+          normalizer.handle(call.value);
+        }
+      });
+      return st;
+    })();
+    attaches.set(id, task);
+    try {
+      return await task;
+    } finally {
+      if (attaches.get(id) === task) attaches.delete(id);
+    }
   }
 
   subagents.attach(harness, modelRef, {
     rootConversationId: null,
     currentRunId: () => null,
+    resolveRunId: getRunWriter,
   });
   harness.resume();
 
@@ -608,6 +632,8 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       active_conversation_id: bucket.active_conversation_id,
       sessions: bucket.conversations.map((c) => {
         const knowledge = publicKnowledge(c.knowledge);
+        const state = states.get(c.conversation_id);
+        const activeRunId = state?.busy && state.currentRunId ? state.currentRunId : null;
         return {
           conversation_id: c.conversation_id,
           title: c.title,
@@ -615,6 +641,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
           created_at: c.created_at,
           updated_at: c.updated_at,
           ...(knowledge ? { knowledge } : {}),
+          ...(activeRunId ? { active_run_id: activeRunId } : {}),
         };
       }),
     };
@@ -631,6 +658,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       });
     }
     st.busy = true;
+    st.pendingEpoch = host.workspaceEpoch ?? null;
 
     let setup;
     try {
@@ -658,6 +686,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       );
     } catch (e) {
       st.busy = false;
+      st.pendingEpoch = null;
       throw e;
     }
 
@@ -668,6 +697,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       await st.handle.submit({ type: 'input', content: message }, BACKGROUND_CONTEXT);
     } catch (e) {
       st.busy = false;
+      st.pendingEpoch = null;
       st.startWaiter = null;
       throw e;
     }
@@ -680,6 +710,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       startedEvent = await Promise.race([started, timeout]);
     } catch (e) {
       st.busy = false;
+      st.pendingEpoch = null;
       st.startWaiter = null;
       throw e;
     } finally {
@@ -687,6 +718,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     }
     if (!startedEvent || !startedEvent.run_id) {
       st.busy = false;
+      st.pendingEpoch = null;
       st.startWaiter = null;
       fail('E_INTERNAL', 'chat run did not start', startedEvent?.error ? { reason: startedEvent.error } : undefined);
     }
@@ -774,7 +806,12 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       if (blocks.length === 0) continue;
       messages.push({ message_id: `entry-${entry.id}`, role: msg.role, blocks });
     }
-    return { conversation_id: st.id, subject: st.subject ?? null, messages };
+    return {
+      conversation_id: st.id,
+      subject: st.subject ?? null,
+      messages,
+      active_run: st.busy && st.currentRunId ? { run_id: st.currentRunId } : null,
+    };
   };
 
   const sessionsList = async (args = {}) => {
@@ -848,9 +885,23 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     });
   };
 
+  const unregisterWorkspaceGuard = host.registerWorkspaceGuard?.(async () => {
+    approvals.cancelAll('workspace_changed');
+    for (const state of [...states.values()]) {
+      if (!state.busy && state.currentRunId === null) continue;
+      try {
+        await state.handle.abort(BACKGROUND_CONTEXT);
+      } catch {
+        // run may already be idle
+      }
+    }
+    await subagents.cancelAll({ release: true }).catch(() => {});
+  });
+
   const close = async () => {
     if (closed.value) return;
     closed.value = true;
+    unregisterWorkspaceGuard?.();
     approvals.cancelAll('shutdown');
     try {
       host.cancelBash?.();
