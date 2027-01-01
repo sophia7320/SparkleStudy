@@ -527,6 +527,22 @@ export function createWorkspaceTools(
       replay: 'safe',
     }),
     makeTool(host, {
+      name: 'subject_create',
+      label: 'Subject Create',
+      description:
+        'Create a new top-level subject directory at the workspace root with a placeholder STRUCTURE.md (AI-maintained description of the subject file layout; expand it later). name is trimmed and must be 1-64 characters, contain no path separators or control characters, and not start with "." (so .git/.sparkel/hidden names fail with E_INVALID_ARG); names colliding with existing top-level files/directories or reserved root files (AGENTS.md, SOUL.md, preferences.md) fail with E_CONFLICT. Returns {subject, structure_path}; records a system.subject_create host event.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'New subject directory name (trimmed, 1-64 characters)' },
+        },
+        required: ['name'],
+        additionalProperties: false,
+      },
+      method: 'createSubject',
+      mutating: true,
+    }),
+    makeTool(host, {
       name: 'res_lock',
       label: 'Resource Lock',
       description: 'Acquire an exclusive write lease for a path; queues FIFO and times out with E_LOCK_TIMEOUT.',
