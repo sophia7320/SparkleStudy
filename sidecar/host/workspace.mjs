@@ -12,6 +12,8 @@ import {
   fsList,
   fsRead,
   fsWrite,
+  userList,
+  userRead,
 } from './files.mjs';
 import { GitService } from './git.mjs';
 import { PanelHost } from './panels.mjs';
@@ -246,6 +248,12 @@ export class Host {
   }
   fsList(args) {
     return fsList(this, args);
+  }
+  userList(args) {
+    return userList(this, args);
+  }
+  userRead(args) {
+    return userRead(this, args);
   }
   async fsDelete(args) {
     const result = await fsDelete(this, args);

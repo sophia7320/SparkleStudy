@@ -8,7 +8,8 @@ function isInside(root, target) {
 
 /**
  * Resolve a workspace-relative path. Rejects absolute paths, escapes via `..`,
- * symlinks leaving the workspace, and (unless allowed) any `.sparkel` segment.
+ * symlinks leaving the workspace, any `.git` segment, and (unless allowed)
+ * any `.sparkel` segment.
  */
 export function resolveWorkspacePath(root, rawPath, { allowRoot = false, allowSparkel = false } = {}) {
   if (typeof rawPath !== 'string' || rawPath.length === 0) {
@@ -23,10 +24,14 @@ export function resolveWorkspacePath(root, rawPath, { allowRoot = false, allowSp
     fail('E_PATH_OUTSIDE', 'path escapes the workspace', { path: rawPath });
   }
   const relPosix = path.relative(root, abs).split(path.sep).join('/');
+  const segments = relPosix === '' ? [] : relPosix.split('/');
+  if (segments.includes('.git')) {
+    fail('E_PATH_OUTSIDE', 'access to .git is not allowed', { path: rawPath });
+  }
   if (relPosix === '') {
     if (!allowRoot) fail('E_INVALID_ARG', 'path must point inside the workspace');
-  } else if (!allowSparkel && relPosix.split('/').some((seg) => seg === '.sparkel' || seg === '.git')) {
-    fail('E_PATH_OUTSIDE', 'access to .sparkel/.git is not allowed for file tools', { path: rawPath });
+  } else if (!allowSparkel && segments.includes('.sparkel')) {
+    fail('E_PATH_OUTSIDE', 'access to .sparkel is not allowed for file tools', { path: rawPath });
   }
 
   // Symlink escape: the nearest existing ancestor (or target) must resolve inside the workspace.

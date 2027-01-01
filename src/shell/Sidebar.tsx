@@ -45,7 +45,7 @@ export function Sidebar({
       return;
     }
     let alive = true;
-    void rpc<{ entries: Entry[] }>(base, 'fs_list', { path: treeRoot, recursive: true })
+    void rpc<{ entries: Entry[] }>(base, 'user_list', { path: treeRoot, recursive: true })
       .then((res) => {
         if (!alive) return;
         setTree(
@@ -145,7 +145,7 @@ export function Sidebar({
                   title={full}
                   onClick={() => onOpenFile(full)}
                 >
-                  {entry.name.split('/').at(-1)}
+                  {entry.name}
                 </button>
               );
             })}

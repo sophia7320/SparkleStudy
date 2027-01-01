@@ -2,14 +2,29 @@ import { useCallback, useEffect, useState } from 'react';
 import { rpc, SidecarRpcError } from '../sidecar-rpc';
 
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
-const HIDDEN_SEGMENTS = ['.sparkel', '.git'];
 
-interface ReadResult {
+interface TextResult {
+  kind: 'text';
   content: string;
   version: number;
   truncated?: boolean;
-  writing?: { writer: string } | null;
 }
+
+interface ImageResult {
+  kind: 'image';
+  mime: string;
+  data_base64: string;
+  size?: number;
+  version?: number;
+}
+
+interface BinaryResult {
+  kind: 'binary';
+  size: number;
+  version?: number;
+}
+
+type ReadResult = TextResult | ImageResult | BinaryResult;
 
 interface Props {
   base: string | null;
@@ -27,10 +42,15 @@ function describeError(err: unknown): string {
 }
 
 export function FileView({ base, path, onBack, onError }: Props) {
-  const forbidden = path.split('/').some((seg) => HIDDEN_SEGMENTS.includes(seg));
+  const segments = path.split('/');
+  const forbidden = segments.includes('.git');
+  const sparkel = segments.includes('.sparkel');
   const structure = path === 'STRUCTURE.md' || path.endsWith('/STRUCTURE.md');
-  const editable = !forbidden && !structure;
+  const editable = !forbidden && !sparkel && !structure;
   const deletable = editable && path.includes('/');
+  const [kind, setKind] = useState<'text' | 'image' | 'binary'>('text');
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [binarySize, setBinarySize] = useState(0);
   const [content, setContent] = useState('');
   const [original, setOriginal] = useState('');
   const [version, setVersion] = useState<number | null>(null);
@@ -48,7 +68,7 @@ export function FileView({ base, path, onBack, onError }: Props) {
     }
     if (forbidden) {
       setLoading(false);
-      const message = '禁止访问 .sparkel / .git';
+      const message = '禁止访问 .git';
       setError(message);
       onError(message);
       return;
@@ -57,18 +77,40 @@ export function FileView({ base, path, onBack, onError }: Props) {
     setError(null);
     setNotice(null);
     try {
-      const res = await rpc<ReadResult>(base, 'fs_read', { path });
-      setContent(res.content);
-      setOriginal(res.content);
-      setVersion(res.version);
-      setTruncated(res.truncated === true);
+      const res = await rpc<ReadResult>(base, 'user_read', { path });
+      setKind(res.kind);
+      if (res.kind === 'text') {
+        setContent(res.content);
+        setOriginal(res.content);
+        setVersion(res.version);
+        setTruncated(res.truncated === true);
+        setImageUrl(null);
+        setBinarySize(0);
+      } else if (res.kind === 'image') {
+        setContent('');
+        setOriginal('');
+        setVersion(res.version ?? null);
+        setTruncated(false);
+        setImageUrl(`data:${res.mime};base64,${res.data_base64}`);
+        setBinarySize(res.size ?? 0);
+      } else {
+        setContent('');
+        setOriginal('');
+        setVersion(res.version ?? null);
+        setTruncated(false);
+        setImageUrl(null);
+        setBinarySize(res.size);
+      }
       setMissing(false);
     } catch (e) {
       if (e instanceof SidecarRpcError && e.code === 'E_NOT_FOUND' && editable) {
+        setKind('text');
         setContent('');
         setOriginal('');
         setVersion(null);
         setTruncated(false);
+        setImageUrl(null);
+        setBinarySize(0);
         setMissing(true);
       } else {
         const message = describeError(e);
@@ -81,6 +123,9 @@ export function FileView({ base, path, onBack, onError }: Props) {
   }, [base, path, editable, forbidden, onError]);
 
   useEffect(() => {
+    setKind('text');
+    setImageUrl(null);
+    setBinarySize(0);
     setContent('');
     setOriginal('');
     setVersion(null);
@@ -130,11 +175,13 @@ export function FileView({ base, path, onBack, onError }: Props) {
   const dirty = content !== original;
   const tagLabel = forbidden
     ? '禁止访问'
-    : structure
-      ? 'STRUCTURE.md（只读）'
-      : ROOT_FILES.includes(path)
-        ? '根文件 · 可编辑'
-        : '可编辑';
+    : sparkel
+      ? '.sparkel（只读）'
+      : structure
+        ? 'STRUCTURE.md（只读）'
+        : ROOT_FILES.includes(path)
+          ? '根文件 · 可编辑'
+          : '可编辑';
 
   return (
     <section className="file-view">
@@ -149,11 +196,13 @@ export function FileView({ base, path, onBack, onError }: Props) {
         {version !== null && <span className="file-version">v{version}</span>}
         {dirty && <span className="file-dirty">● 未保存</span>}
         <div className="file-actions">
-          {editable && (
+          {(editable || sparkel) && (
             <>
-              <button type="button" onClick={() => void save()} disabled={!base || saving || !dirty}>
-                {saving ? '保存中…' : '保存'}
-              </button>
+              {editable && kind === 'text' && (
+                <button type="button" onClick={() => void save()} disabled={!base || saving || !dirty}>
+                  {saving ? '保存中…' : '保存'}
+                </button>
+              )}
               <button type="button" className="ws-secondary shell-small-btn" onClick={() => void load()} disabled={saving}>
                 重新载入
               </button>
@@ -183,6 +232,12 @@ export function FileView({ base, path, onBack, onError }: Props) {
 
       {loading ? (
         <div className="panel-placeholder">加载文件…</div>
+      ) : kind === 'image' && imageUrl ? (
+        <div className="file-image-wrap">
+          <img className="file-image" src={imageUrl} alt={path} />
+        </div>
+      ) : kind === 'binary' ? (
+        <div className="panel-placeholder">二进制文件（{binarySize} 字节），无法以文本显示。</div>
       ) : editable ? (
         <textarea
           className="file-editor"
