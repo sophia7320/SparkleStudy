@@ -857,6 +857,7 @@ async function main() {
     fs.writeFileSync(path.join(mainWs, 'subject/orphan-target.txt.sparkel-tmp'), 'partial live');
     fs.writeFileSync(path.join(mainWs, 'subject/stray.txt.sparkel-tmp'), 'stray partial');
     fs.writeFileSync(path.join(mainWs, 'subject/user-note.tmp'), 'user owns .tmp');
+    fs.writeFileSync(path.join(mainWs, 'subject/notes.tmp'), 'user tmp content');
 
     sidecarB = await startSidecar({ SPARKEL_APPDATA: appdata, ...GIT_OFF });
     const B = client(sidecarB.port, sidecarB.token);
@@ -892,6 +893,11 @@ async function main() {
         fs.readFileSync(path.join(subjectDir, 'user-note.tmp'), 'utf8') === 'user owns .tmp' &&
         !entriesAfter.some((n) => n.startsWith('user-note.tmp.orphan-')),
       `orphans=${entriesAfter.filter((n) => n.includes('.orphan-')).join(',')}`,
+    );
+    check(
+      'startup-keeps-user-tmp-files',
+      fs.readFileSync(path.join(subjectDir, 'notes.tmp'), 'utf8') === 'user tmp content',
+      `entries=${entriesAfter.join(',')}`,
     );
 
     // workspace switch: topbar switch uses workspace.use on a different directory

@@ -38,7 +38,7 @@ export function Shell() {
   const [refreshToken, setRefreshToken] = useState(0);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [onboardingMessage, setOnboardingMessage] = useState(ONBOARDING_MESSAGE);
-  const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
+  const [queuedPrompt, setQueuedPrompt] = useState<{ subject: string | null; text: string } | null>(null);
   const [filePath, setFilePath] = useState<string | null>(null);
   const [eventsOpen, setEventsOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -198,7 +198,7 @@ export function Shell() {
     setFilePath(null);
     setEventsOpen(false);
     setPage('chat');
-    setQueuedPrompt(message);
+    setQueuedPrompt({ subject: null, text: message });
   };
 
   const openKnowledgeDetail = (targetPath: string) => {
@@ -211,6 +211,7 @@ export function Shell() {
     const owner = panelPath.includes('/') ? panelPath.split('/')[0] : null;
     autoSelectSubject.current = false;
     setSubject(owner);
+    setQueuedPrompt(null);
     setFilePath(null);
     setEventsOpen(false);
     setPage('panel');
@@ -220,6 +221,7 @@ export function Shell() {
   const askKnowledge = (taskSubject: string | null, knowledge: { id: string; statement: string }) => {
     autoSelectSubject.current = false;
     setSubject(taskSubject);
+    setQueuedPrompt(null);
     setFilePath(null);
     setEventsOpen(false);
     setPage('chat');
@@ -246,7 +248,11 @@ export function Shell() {
           <button
             type="button"
             className="ws-secondary shell-small-btn"
-            onClick={() => setPickerOpen(true)}
+            onClick={() => {
+              chatControl.current.stop?.();
+              setQueuedPrompt(null);
+              setPickerOpen(true);
+            }}
           >
             {workspaceDir ? '切换工作区' : '选择工作区'}
           </button>
@@ -258,6 +264,7 @@ export function Shell() {
             onChange={(ev) => {
               autoSelectSubject.current = false;
               setSubject(ev.target.value || null);
+              setQueuedPrompt(null);
               setFilePath(null);
             }}
             disabled={!workspaceDir}
@@ -319,6 +326,7 @@ export function Shell() {
             onSelectSubject={(s) => {
               autoSelectSubject.current = false;
               setSubject(s);
+              setQueuedPrompt(null);
               setFilePath(null);
             }}
             onOpenFile={(p) => {
@@ -494,6 +502,7 @@ export function Shell() {
           onConfigured={(dir) => {
             autoSelectSubject.current = true;
             setWorkspaceDir(dir);
+            setQueuedPrompt(null);
             setFilePath(null);
             setEventsOpen(false);
             setSubject(null);

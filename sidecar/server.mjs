@@ -67,6 +67,13 @@ const RPC_METHODS = {
   'chat.sessions.rename': (p) => chatSessions('rename', p),
   'chat.sessions.delete': (p) => chatSessions('delete', p),
   'approval.respond': async (p) => {
+    if (pocSession && typeof pocSession.respondApproval === 'function') {
+      try {
+        return pocSession.respondApproval(p);
+      } catch (e) {
+        if (e?.code !== 'E_NOT_FOUND') throw e;
+      }
+    }
     const session = await getChatSession();
     return session.respondApproval(p);
   },

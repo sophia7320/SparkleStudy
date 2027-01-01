@@ -479,7 +479,15 @@ function MarkdownLink({ node: _node, href, children, ...rest }: ComponentPropsWi
         {...rest}
         href={raw}
         onClick={(ev) => {
-          const id = raw.length > 1 ? decodeURIComponent(raw.slice(1)) : '';
+          const rawId = raw.length > 1 ? raw.slice(1) : '';
+          let id = rawId;
+          if (rawId) {
+            try {
+              id = decodeURIComponent(rawId);
+            } catch {
+              id = rawId;
+            }
+          }
           const target = id ? document.getElementById(id) : null;
           if (!target) return;
           ev.preventDefault();
@@ -518,34 +526,45 @@ function MarkdownLink({ node: _node, href, children, ...rest }: ComponentPropsWi
 }
 
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const IMAGE_CACHE_TTL_MS = 60_000;
+const IMAGE_CACHE_MAX_ENTRIES = 32;
 type ImageLoad = { ok: true; src: string } | { ok: false; reason: string };
 type ImageState = { status: 'loading' } | ({ status: 'done' } & ImageLoad);
-const imageCache = new Map<string, Promise<ImageLoad>>();
+const imageCache = new Map<string, { at: number; promise: Promise<ImageLoad> }>();
+
+export function clearWorkspaceImageCache() {
+  imageCache.clear();
+}
 
 function loadWorkspaceImage(base: string, path: string): Promise<ImageLoad> {
   const key = `${base}\n${path}`;
-  let pending = imageCache.get(key);
-  if (!pending) {
-    pending = rpc<{ kind?: string; mime?: string; data_base64?: string; size?: number }>(base, 'user_read', {
-      path,
+  const hit = imageCache.get(key);
+  if (hit && Date.now() - hit.at <= IMAGE_CACHE_TTL_MS) return hit.promise;
+  if (hit) imageCache.delete(key);
+  const pending = rpc<{ kind?: string; mime?: string; data_base64?: string; size?: number }>(base, 'user_read', {
+    path,
+  })
+    .then((res): ImageLoad => {
+      if (
+        res.kind !== 'image' ||
+        typeof res.mime !== 'string' ||
+        !res.mime.startsWith('image/') ||
+        typeof res.data_base64 !== 'string'
+      ) {
+        return { ok: false, reason: '不是可显示的图片' };
+      }
+      if (res.size !== undefined && res.size > MAX_IMAGE_BYTES) return { ok: false, reason: '图片过大' };
+      return { ok: true, src: `data:${res.mime};base64,${res.data_base64}` };
     })
-      .then((res): ImageLoad => {
-        if (
-          res.kind !== 'image' ||
-          typeof res.mime !== 'string' ||
-          !res.mime.startsWith('image/') ||
-          typeof res.data_base64 !== 'string'
-        ) {
-          return { ok: false, reason: '不是可显示的图片' };
-        }
-        if (res.size !== undefined && res.size > MAX_IMAGE_BYTES) return { ok: false, reason: '图片过大' };
-        return { ok: true, src: `data:${res.mime};base64,${res.data_base64}` };
-      })
-      .catch((err) => {
-        imageCache.delete(key);
-        return { ok: false, reason: shortError(err) };
-      });
-    imageCache.set(key, pending);
+    .catch((err): ImageLoad => {
+      imageCache.delete(key);
+      return { ok: false, reason: shortError(err) };
+    });
+  imageCache.set(key, { at: Date.now(), promise: pending });
+  while (imageCache.size > IMAGE_CACHE_MAX_ENTRIES) {
+    const oldest = imageCache.keys().next().value;
+    if (oldest === undefined) break;
+    imageCache.delete(oldest);
   }
   return pending;
 }

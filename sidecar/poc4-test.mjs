@@ -475,7 +475,7 @@ async function main() {
         grantParts[2] === 'release:{"ok":true,"released":true}' &&
         grantParts[3] === 'after-release:null' &&
         grantStatus.writing === null,
-      `childWriter=${childWriterMatch?.[1] ?? 'none'} afterWriter=${grantParts[1] ?? 'none'} file=${JSON.stringify(grantFile.content)} finalWriting=${JSON.stringify(grantStatus.writing)}`,
+      `childWriter=${childWriterMatch?.[1] ?? 'none'} runId=${grantRunId} afterWriter=${grantParts[1] ?? 'none'} release=${grantParts[2] ?? 'none'} afterRelease=${grantParts[3] ?? 'none'} file=${JSON.stringify(grantFile.content)} finalWriting=${JSON.stringify(grantStatus.writing)} task=${grantTask?.status} result=${(grantTask?.result ?? '').slice(0, 200)}`,
     );
 
     // ---- 9) child explicit res_release returns lease to parent ----

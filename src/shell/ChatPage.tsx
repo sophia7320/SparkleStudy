@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri, readSidecarSse, rpc, SidecarRpcError } from '../sidecar-rpc';
-import { MarkdownText } from './MarkdownText';
+import { MarkdownText, clearWorkspaceImageCache } from './MarkdownText';
 
 interface AssetItem {
   asset_id: string;
@@ -118,6 +118,7 @@ interface Thread {
   buffer: ChatEvent[];
   cancelRequested: boolean;
   lastUserText: string | null;
+  runItemStart: number;
 }
 
 function messageOf(e: unknown): string {
@@ -139,7 +140,7 @@ interface Props {
   control: { current: { stop?: () => void } };
   onRunningChange: (running: boolean) => void;
   onWorkspaceChanged?: () => void;
-  queuedPrompt?: string | null;
+  queuedPrompt?: { subject: string | null; text: string } | null;
   onQueuedPromptConsumed?: () => void;
   chatTask?: {
     seq: number;
@@ -158,6 +159,7 @@ function emptyThread(): Thread {
     buffer: [],
     cancelRequested: false,
     lastUserText: null,
+    runItemStart: 0,
   };
 }
 
@@ -254,16 +256,26 @@ export function ChatPage({
   const [renameSaving, setRenameSaving] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState<Record<string, boolean>>({});
+  const [creating, setCreating] = useState(false);
+  const approvalBusyRef = useRef<Record<string, boolean>>({});
 
   const threadsRef = useRef<Record<string, Thread>>({});
+  const pendingEventsRef = useRef<Record<string, ChatEvent[]>>({});
+  const conversationSubjectsRef = useRef<Record<string, string | null>>({});
   const conversationIdRef = useRef<string | null>(null);
   const subjectRef = useRef<string | null>(subject);
+  const workspaceRef = useRef<string | null>(workspaceDir);
   const keySeqRef = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const handledChatTaskRef = useRef(0);
+  const createSeqRef = useRef(0);
+  const creatingRef = useRef(false);
+  const chatTaskReqRef = useRef(0);
 
   subjectRef.current = subject;
+  workspaceRef.current = workspaceDir;
 
   const nextKey = () => {
     keySeqRef.current += 1;
@@ -336,6 +348,17 @@ export function ChatPage({
         };
         return { ...cur, items: copy };
       });
+      return;
+    }
+    if (ev.type === 'run.started' && ev.run_id) {
+      patchThread(convId, (cur) => ({
+        ...cur,
+        activeRunId: ev.run_id ?? null,
+        running: true,
+        pending: false,
+        cancelRequested: false,
+        runItemStart: cur.activeRunId === ev.run_id ? cur.runItemStart : cur.items.length,
+      }));
       return;
     }
     const rid = thread.activeRunId;
@@ -479,11 +502,12 @@ export function ChatPage({
       const status = ev.status ?? 'completed';
       const cancelled = status === 'cancelled' || (thread.cancelRequested && status === 'error');
       patchThread(convId, (cur) => {
+        const startIndex = cur.runItemStart ?? 0;
         let next = cur.items.map((item) =>
           item.kind === 'assistant' && item.streaming ? { ...item, streaming: false, cancelled } : item,
         );
         if (cancelled) {
-          for (let i = next.length - 1; i >= 0; i -= 1) {
+          for (let i = next.length - 1; i >= startIndex; i -= 1) {
             const item = next[i];
             if (item.kind !== 'assistant') continue;
             if (item.cancelled) break;
@@ -511,6 +535,7 @@ export function ChatPage({
           pending: false,
           buffer: [],
           cancelRequested: false,
+          runItemStart: 0,
         };
       });
     }
@@ -552,18 +577,26 @@ export function ChatPage({
   };
 
   const respondApproval = async (approvalId: string, decision: 'approve' | 'deny') => {
-    if (!base) return;
+    if (!base || approvalBusyRef.current[approvalId]) return;
+    approvalBusyRef.current[approvalId] = true;
     setApprovalError(null);
+    setApprovalBusy((prev) => ({ ...prev, [approvalId]: true }));
     try {
       await rpc(base, 'approval.respond', { approval_id: approvalId, decision });
+      setApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));
     } catch (e) {
-      if (!(e instanceof SidecarRpcError && e.code === 'E_NOT_FOUND')) {
-        const message =
-          e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
-        setApprovalError(`回应失败：${message}`);
+      if (e instanceof SidecarRpcError && e.code === 'E_NOT_FOUND') {
+        setApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));
+      } else {
+        setApprovalError(`回应失败：${messageOf(e)}`);
       }
     } finally {
-      setApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));
+      delete approvalBusyRef.current[approvalId];
+      setApprovalBusy((prev) => {
+        const next = { ...prev };
+        delete next[approvalId];
+        return next;
+      });
     }
   };
 
@@ -587,13 +620,23 @@ export function ChatPage({
       ev.type === 'run.ended' ||
       (ev.type === 'tool.ended' && ev.status === 'ok' && MUTATING_TOOLS[ev.name ?? ''] === true)
     ) {
+      clearWorkspaceImageCache();
       onWorkspaceChanged?.();
     }
     const rawConvId = ev.conversation_id ?? conversationIdRef.current;
     const convId = rawConvId === null || rawConvId === undefined ? '' : String(rawConvId);
     if (!convId) return;
     const thread = threadsRef.current[convId];
-    if (!thread || !thread.loaded) return;
+    if (!thread || !thread.loaded) {
+      if (thread?.pending) {
+        patchThread(convId, (cur) => ({ ...cur, buffer: [...cur.buffer, ev] }));
+      } else {
+        const list = pendingEventsRef.current[convId] ?? [];
+        if (list.length < 2000) list.push(ev);
+        pendingEventsRef.current[convId] = list;
+      }
+      return;
+    }
     if (thread.pending) {
       patchThread(convId, (cur) => ({ ...cur, buffer: [...cur.buffer, ev] }));
       return;
@@ -646,9 +689,11 @@ export function ChatPage({
       const cid = conversationIdRef.current;
       if (!cid || !base) return;
       const thread = threadsRef.current[cid];
-      if (!thread?.activeRunId) return;
+      if (!thread || (!thread.activeRunId && !thread.pending)) return;
       patchThread(cid, (cur) => ({ ...cur, cancelRequested: true }));
-      void rpc(base, 'run.cancel', { run_id: thread.activeRunId }).catch(() => undefined);
+      if (thread.activeRunId) {
+        void rpc(base, 'run.cancel', { run_id: thread.activeRunId }).catch(() => undefined);
+      }
     };
     return () => {
       control.current.stop = undefined;
@@ -669,17 +714,62 @@ export function ChatPage({
     if (!base) return;
     if (threadsRef.current[convId]?.loaded) return;
     try {
-      const res = await rpc<{ messages: HistoryMessage[] }>(base, 'chat.history', {
-        ...params,
-        conversation_id: convId,
-      });
+      const res = await rpc<{ messages: HistoryMessage[]; active_run?: { run_id?: string } | null }>(
+        base,
+        'chat.history',
+        {
+          ...params,
+          conversation_id: convId,
+        },
+      );
       if (!isAlive()) return;
       const history = historyToItems(res.messages);
-      patchThread(convId, (cur) => (cur.loaded ? cur : { ...cur, items: history, loaded: true }));
+      const cached = pendingEventsRef.current[convId] ?? [];
+      delete pendingEventsRef.current[convId];
+      const endedRuns = new Set(
+        cached.filter((e) => e.type === 'run.ended' && e.run_id).map((e) => e.run_id as string),
+      );
+      const openRunIds = cached
+        .filter((e) => e.type === 'run.started' && e.run_id && !endedRuns.has(e.run_id))
+        .map((e) => e.run_id as string);
+      const activeRunId =
+        typeof res.active_run?.run_id === 'string' && res.active_run.run_id
+          ? res.active_run.run_id
+          : openRunIds.length > 0
+            ? openRunIds[openRunIds.length - 1]
+            : null;
+      const replay = activeRunId ? cached.filter((e) => e.run_id === activeRunId) : [];
+      patchThread(convId, (cur) => {
+        if (cur.loaded) return cur;
+        return {
+          ...cur,
+          items: history,
+          loaded: true,
+          ...(activeRunId
+            ? { running: true, activeRunId, pending: false, runItemStart: history.length }
+            : {}),
+        };
+      });
+      if (activeRunId) {
+        for (const ev of replay) applyEvent(convId, ev);
+      }
     } catch {
       // history load failure leaves the thread empty
     }
   };
+
+  useEffect(() => {
+    threadsRef.current = {};
+    pendingEventsRef.current = {};
+    conversationSubjectsRef.current = {};
+    setThreads({});
+    setApprovals([]);
+    setApprovalBusy({});
+    approvalBusyRef.current = {};
+    setApprovalError(null);
+    clearWorkspaceImageCache();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base, workspaceDir]);
 
   useEffect(() => {
     if (!base || !workspaceDir) return;
@@ -699,11 +789,16 @@ export function ChatPage({
     setRenameDraft('');
     setRenameError(null);
     setRenameSaving(false);
+    setCreating(false);
+    creatingRef.current = false;
+    createSeqRef.current += 1;
+    chatTaskReqRef.current += 1;
     const params = subject ? { subject } : {};
     void rpc<SessionsResult>(base, 'chat.sessions.list', params)
       .then(async (res) => {
         if (!alive) return;
         const list = (res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) }));
+        for (const s of list) conversationSubjectsRef.current[s.conversation_id] = subject;
         setSessions(list);
         const rawActive = res.active_conversation_id ?? res.sessions?.[0]?.conversation_id ?? null;
         const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
@@ -746,7 +841,9 @@ export function ChatPage({
   const selectSession = async (nextId: string) => {
     if (!base || !nextId) return;
     conversationIdRef.current = nextId;
+    conversationSubjectsRef.current[nextId] = subject;
     setConversationId(nextId);
+    setPendingAssets([]);
     setRefInputOpen(false);
     setRefPath('');
     setRefError(null);
@@ -760,15 +857,24 @@ export function ChatPage({
   };
 
   const createSession = async () => {
-    if (!base) return;
+    if (!base || creatingRef.current) return;
+    const reqSeq = ++createSeqRef.current;
+    const reqSubject = subject;
+    const reqWorkspace = workspaceDir;
+    creatingRef.current = true;
+    setCreating(true);
     setSessionError(null);
     try {
-      const res = await rpc<SessionsResult>(base, 'chat.sessions.create', subject ? { subject } : {});
+      const res = await rpc<SessionsResult>(base, 'chat.sessions.create', reqSubject ? { subject: reqSubject } : {});
+      if (reqSeq !== createSeqRef.current || subjectRef.current !== reqSubject || workspaceRef.current !== reqWorkspace) {
+        return;
+      }
       setSessions((res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
       const rawActive = res.active_conversation_id;
       const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
       if (active) {
         conversationIdRef.current = active;
+        conversationSubjectsRef.current[active] = reqSubject;
         setConversationId(active);
         patchThread(active, () => ({ ...emptyThread(), loaded: true }));
       }
@@ -782,9 +888,16 @@ export function ChatPage({
       setRenameError(null);
       if (active) void loadRefGrants(active);
     } catch (e) {
-      const message =
-        e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
-      setSessionError(`新建会话失败：${message}`);
+      if (reqSeq === createSeqRef.current && subjectRef.current === reqSubject && workspaceRef.current === reqWorkspace) {
+        const message =
+          e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
+        setSessionError(`新建会话失败：${message}`);
+      }
+    } finally {
+      if (reqSeq === createSeqRef.current) {
+        creatingRef.current = false;
+        setCreating(false);
+      }
     }
   };
 
@@ -839,7 +952,10 @@ export function ChatPage({
     if (raw === undefined) setInput('');
     const refs = attached.map((a) => `[asset:${a.asset_id}#p001] ${a.name}`);
     const payload = refs.length > 0 ? `${text}\n\n附件：${refs.join('；')}` : text;
-    const convSubject = subjectRef.current;
+    const convSubject = Object.prototype.hasOwnProperty.call(conversationSubjectsRef.current, cid)
+      ? conversationSubjectsRef.current[cid]
+      : subjectRef.current;
+    const optimisticKey = nextKey();
     patchThread(cid, (cur) => ({
       ...cur,
       loaded: true,
@@ -847,7 +963,7 @@ export function ChatPage({
         ...cur.items,
         {
           kind: 'user',
-          key: nextKey(),
+          key: optimisticKey,
           text,
           assets: attached.map((a) => ({ asset_id: a.asset_id, name: a.name })),
         },
@@ -858,6 +974,7 @@ export function ChatPage({
       activeRunId: null,
       cancelRequested: false,
       lastUserText: payload,
+      runItemStart: cur.items.length + 1,
     }));
     try {
       const res = await rpc<{ run_id: string; conversation_id: string }>(base, 'chat.run', {
@@ -866,9 +983,35 @@ export function ChatPage({
         ...(convSubject ? { subject: convSubject } : {}),
       });
       const buffered = threadsRef.current[cid]?.buffer ?? [];
+      const cancelRequested = threadsRef.current[cid]?.cancelRequested === true;
       patchThread(cid, (cur) => ({ ...cur, activeRunId: res.run_id, pending: false, buffer: [] }));
+      if (cancelRequested) {
+        void rpc(base, 'run.cancel', { run_id: res.run_id }).catch(() => undefined);
+      }
       for (const ev of buffered) applyEvent(cid, ev);
     } catch (e) {
+      if (
+        e instanceof SidecarRpcError &&
+        e.code === 'E_CONFLICT' &&
+        typeof e.data?.run_id === 'string' &&
+        e.data.run_id
+      ) {
+        const activeRunId = e.data.run_id;
+        patchThread(cid, (cur) => {
+          const items = cur.items.filter((item) => !(item.kind === 'user' && item.key === optimisticKey));
+          return {
+            ...cur,
+            items,
+            pending: false,
+            buffer: [],
+            running: true,
+            activeRunId,
+            cancelRequested: false,
+            runItemStart: items.length,
+          };
+        });
+        return;
+      }
       const message =
         e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
       const hint =
@@ -881,6 +1024,8 @@ export function ChatPage({
         buffer: [],
         activeRunId: null,
         running: false,
+        cancelRequested: false,
+        runItemStart: 0,
         items: [
           ...cur.items,
           { kind: 'error', key: nextKey(), text: `发送失败：${message}${hint}`, retryText: payload },
@@ -891,12 +1036,13 @@ export function ChatPage({
 
   useEffect(() => {
     if (!queuedPrompt || !base || !workspaceDir || !conversationId) return;
+    if ((queuedPrompt.subject ?? '') !== (subject ?? '')) return;
     const thread = threadsRef.current[conversationId];
     if (!thread?.loaded || thread.running || thread.pending) return;
     onQueuedPromptConsumed?.();
-    void send(queuedPrompt);
+    void send(queuedPrompt.text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queuedPrompt, base, workspaceDir, conversationId, threads, onQueuedPromptConsumed]);
+  }, [queuedPrompt, base, workspaceDir, conversationId, threads, subject, onQueuedPromptConsumed]);
 
   useEffect(() => {
     if (!chatTask || !base || !workspaceDir) return;
@@ -905,25 +1051,43 @@ export function ChatPage({
     if ((subject ?? '') !== key) return;
     if (sessionsLoadedKey !== key) return;
     handledChatTaskRef.current = chatTask.seq;
+    const reqId = ++chatTaskReqRef.current;
+    const reqSubject = chatTask.subject;
+    const reqWorkspace = workspaceDir;
     const prompt = `请解释这个知识点（id=${chatTask.knowledge.id}）：${chatTask.knowledge.statement}`;
     void (async () => {
       setSessionError(null);
       try {
         const res = await rpc<SessionsResult>(base, 'chat.sessions.create', {
-          ...(chatTask.subject ? { subject: chatTask.subject } : {}),
+          ...(reqSubject ? { subject: reqSubject } : {}),
           knowledge: chatTask.knowledge,
         });
+        if (
+          chatTaskReqRef.current !== reqId ||
+          (subjectRef.current ?? '') !== (reqSubject ?? '') ||
+          workspaceRef.current !== reqWorkspace
+        ) {
+          return;
+        }
         setSessions((res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
         const rawActive = res.active_conversation_id;
         const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
         if (!active) return;
         conversationIdRef.current = active;
+        conversationSubjectsRef.current[active] = reqSubject;
         setConversationId(active);
         patchThread(active, () => ({ ...emptyThread(), loaded: true }));
         setInput('');
         setPendingAssets([]);
         await send(prompt, []);
       } catch (e) {
+        if (
+          chatTaskReqRef.current !== reqId ||
+          (subjectRef.current ?? '') !== (reqSubject ?? '') ||
+          workspaceRef.current !== reqWorkspace
+        ) {
+          return;
+        }
         const message =
           e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
         setSessionError(`新建会话失败：${message}`);
@@ -936,9 +1100,11 @@ export function ChatPage({
     const cid = conversationIdRef.current;
     if (!cid || !base) return;
     const thread = threadsRef.current[cid];
-    if (!thread?.activeRunId) return;
+    if (!thread || (!thread.activeRunId && !thread.pending)) return;
     patchThread(cid, (cur) => ({ ...cur, cancelRequested: true }));
-    void rpc(base, 'run.cancel', { run_id: thread.activeRunId }).catch(() => undefined);
+    if (thread.activeRunId) {
+      void rpc(base, 'run.cancel', { run_id: thread.activeRunId }).catch(() => undefined);
+    }
   };
 
   const upload = async (file: File) => {
@@ -1113,9 +1279,9 @@ export function ChatPage({
           type="button"
           className="ws-secondary shell-small-btn"
           onClick={() => void createSession()}
-          disabled={!base || !workspaceDir}
+          disabled={!base || !workspaceDir || creating}
         >
-          新建会话
+          {creating ? '创建中…' : '新建会话'}
         </button>
         {sessionError && (
           <span className="chat-session-error" role="alert">
@@ -1250,6 +1416,7 @@ export function ChatPage({
                         type="button"
                         className="approval-deny"
                         onClick={() => void respondApproval(a.approval_id, 'deny')}
+                        disabled={Boolean(approvalBusy[a.approval_id])}
                       >
                         拒绝
                       </button>
@@ -1257,6 +1424,7 @@ export function ChatPage({
                         type="button"
                         className="approval-approve"
                         onClick={() => void respondApproval(a.approval_id, 'approve')}
+                        disabled={Boolean(approvalBusy[a.approval_id])}
                       >
                         批准
                       </button>

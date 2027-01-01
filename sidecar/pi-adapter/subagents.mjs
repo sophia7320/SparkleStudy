@@ -81,6 +81,7 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
   let rootModelRef = null;
   let rootConversationId = null;
   let currentRunId = null;
+  let resolveRunId = null;
   let seq = 0;
   let closed = false;
 
@@ -89,6 +90,7 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
     rootModelRef = modelRef ?? null;
     rootConversationId = options.rootConversationId ?? null;
     currentRunId = typeof options.currentRunId === 'function' ? options.currentRunId : null;
+    resolveRunId = typeof options.resolveRunId === 'function' ? options.resolveRunId : null;
   }
 
   function emit(entry, status, lastEvent) {
@@ -236,6 +238,7 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
   async function finalizeEntry(entry) {
     if (entry.terminal) return;
     entry.terminal = true;
+    host?.unbindWriterEpoch?.(entry.subagent_id);
     if (host?.resources) {
       try {
         entry.lease_cleanup = host.resources.releaseSubagent(entry.subagent_id, {
@@ -317,32 +320,8 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
       fail('E_INVALID_ARG', 'grants must be an array of lease_id strings');
     }
 
-    let childPrompt = prompt;
-    if (contextFiles.length > 0) {
-      if (!host) fail('E_INVALID_ARG', 'context_files require a workspace host');
-      const parts = [];
-      for (const p of contextFiles) {
-        const read = await host.fsRead({ path: p, mode: 'committed' });
-        parts.push(`### ${p}\n${read.content}${read.truncated ? '\n(truncated)' : ''}`);
-      }
-      childPrompt = `${prompt}\n\n## Context files\n${parts.join('\n\n')}`;
-    }
-
-    let store = null;
-    if (grantIds.length > 0) {
-      if (!host) fail('E_INVALID_ARG', 'grants require a workspace host');
-      store = host.requireRoot().store;
-      for (const id of grantIds) {
-        if (!store.isLeaseActive(id)) {
-          fail('E_LEASE_LOST', 'grant lease not found or expired', { lease_id: id });
-        }
-      }
-    }
-
-    const subagent_id = `sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const name = nameArg ?? subagent_id;
-    let parent_run_id = null;
-    if (rootConversationId !== null && api.conversationId === rootConversationId) {
+    let parent_run_id = resolveRunId?.(parentConversationId) ?? null;
+    if (!parent_run_id && rootConversationId !== null && api.conversationId === rootConversationId) {
       parent_run_id = currentRunId?.() ?? null;
     }
     if (!parent_run_id) {
@@ -363,6 +342,39 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
       }
       parent_run_id = ownerTaskId !== undefined ? `run-${ownerTaskId}` : `run-${api.taskId}`;
     }
+    const parentWriter = parentEntry ? parentEntry.subagent_id : parent_run_id;
+
+    let childPrompt = prompt;
+    if (contextFiles.length > 0) {
+      if (!host) fail('E_INVALID_ARG', 'context_files require a workspace host');
+      const parts = [];
+      for (const p of contextFiles) {
+        const read = await host.fsRead({ path: p, mode: 'committed' });
+        parts.push(`### ${p}\n${read.content}${read.truncated ? '\n(truncated)' : ''}`);
+      }
+      childPrompt = `${prompt}\n\n## Context files\n${parts.join('\n\n')}`;
+    }
+
+    let store = null;
+    if (grantIds.length > 0) {
+      if (!host) fail('E_INVALID_ARG', 'grants require a workspace host');
+      store = host.requireRoot().store;
+      for (const id of grantIds) {
+        const lease = store.getLease(id);
+        if (!lease) {
+          fail('E_LEASE_LOST', 'grant lease not found or expired', { lease_id: id });
+        }
+        if (lease.writer !== parentWriter) {
+          fail('E_CONFLICT', 'grant lease is not held by the caller', {
+            lease_id: id,
+            owner: lease.writer,
+          });
+        }
+      }
+    }
+
+    const subagent_id = `sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const name = nameArg ?? subagent_id;
 
     const entry = {
       subagent_id,
@@ -416,11 +428,12 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
     entry.anchor_task_id = created.anchorId;
     entry.conversation_id = created.childId;
     byConversation.set(entry.conversation_id, entry);
+    host?.bindWriterEpoch?.(subagent_id);
 
     if (grantIds.length > 0) {
       try {
         for (const leaseId of grantIds) {
-          const grant = store.transferGrant(leaseId, subagent_id);
+          const grant = store.transferGrant(leaseId, subagent_id, { from: parentWriter });
           entry.grants.push({ lease_id: leaseId, path: grant.path, from: grant.from });
         }
       } catch (err) {
