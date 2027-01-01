@@ -10,7 +10,7 @@ SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用�
  - Rust 1.95 及 cargo；**不要删除 `src-tauri/Cargo.lock`**。
  - Linux 桌面开发依赖：webkit2gtk 4.1、libsoup 3、GTK 3、Cairo 及 `pkg-config`、C 编译工具（Arch：`webkit2gtk-4.1`、`libsoup3`、`gtk3`、`cairo`、`pkgconf`、`base-devel`；Debian/Ubuntu 对应 `libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`libgtk-3-dev`、`libcairo2-dev` 等）。
  - 可选但推荐：`/bin/bash`（AI 的 `bash` 工具使用；缺失时命令启动返回 `E_BASH`）与 `uv` + Python 3（推荐安装 uv 管理的 Python 环境；系统提示词与工具描述推荐用 `uv run python ...` 做 PDF/表格/编码/大文件等复杂文件解析，临时依赖可用 `uv run --with <pkg> python ...`，需要时从网络取包）。缺失 uv/python 不影响文件、面板、git 等其余功能。
- - 测试额外前置（`npm test`）：Node ≥22.19；headless Chromium（默认 `/usr/bin/google-chrome-stable`，或用 `CHROME_BIN` 指定）用于 `knowledge-e2e`、`thinking-e2e`、`panel-canvas-e2e`、`session-names-e2e`；`uv` 可选（缺失时 `bash-test` 跳过两项 uv/python 检查并在汇总标 skipped）；无需 `pgrep`（进程残留检查扫描 `/proc`，`/proc` 不可用才回退 `pgrep`，两者都没有则报错而非静默通过）。真实 DeepSeek 调用是显式 opt-in（`MVP1_REAL_DEEPSEEK=1` 且设置 `DEEPSEEK_API_KEY`），默认测试不访问外部 API/网络。
+ - 测试额外前置（`npm test`）：Node ≥22.19；headless Chromium（默认 `/usr/bin/google-chrome-stable`，或用 `CHROME_BIN` 指定）用于 `knowledge-e2e`、`thinking-e2e`、`panel-canvas-e2e`、`session-names-e2e`、`runtime-chat-e2e`；`uv` 可选（缺失时 `bash-test` 跳过两项 uv/python 检查并在汇总标 skipped）；无需 `pgrep`（进程残留检查扫描 `/proc`，`/proc` 不可用才回退 `pgrep`，两者都没有则报错而非静默通过）。真实 DeepSeek 调用是显式 opt-in（`MVP1_REAL_DEEPSEEK=1` 且设置 `DEEPSEEK_API_KEY`），默认测试不访问外部 API/网络。
 
 ## 运行
 
@@ -80,7 +80,7 @@ npm test
 
 - 真实 DeepSeek 调用是显式 opt-in：仅当 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY` 时，`mvp1-test.mjs` 才追加一次真实 DeepSeek 小对话并校验结果；否则该步输出 `SKIP chat-run-real-deepseek — ...`（未开启 opt-in 或缺少 key）并在汇总中标注跳过、不计为通过。默认 `npm test` 不访问外部 API。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入本地 `verification/results.json` 与 `verification/panel-screenshot.png`（`verification/` 已加入 `.gitignore`，本地生成、不进版本库）；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
-- `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载；本机无 `uv` 时两项 uv/python 检查输出 `SKIP` 并计入汇总 skipped（不失败）。`bash-test`/`mvp1-test`/`knowledge-e2e` 的临时目录在 finally 统一清理（`BASH_KEEP=1`/`MVP1_KEEP=1`/`KNOWLEDGE_E2E_KEEP=1` 可保留调试）。
+- `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载；本机无 `uv` 时两项 uv/python 检查输出 `SKIP` 并计入汇总 skipped（不失败）。全部测试的临时目录在 finally 统一清理（`BASH_KEEP=1`/`MVP1_KEEP=1`/`KNOWLEDGE_E2E_KEEP=1`/`THINKING_E2E_KEEP=1`/`PANEL_CANVAS_E2E_KEEP=1`/`SESSION_NAMES_E2E_KEEP=1`/`RUNTIME_CHAT_E2E_KEEP=1` 可保留调试）。
 - `thinking-test.mjs` 覆盖 `thinking_level` 的默认/允许值/非法值/持久化与加载回落，以及 faux 请求实际携带的思考等级（根会话、已有会话、新建会话、子代理继承、改配置后下一次运行生效）；`thinking-e2e-test.mjs` 用 headless Chromium 验证设置弹窗控件、保存持久化与下一次运行生效。
 - `panel-canvas-e2e-test.mjs` 用 headless Chromium 驱动构建后的前端与真实 sidecar：在面板空白背景左键拖拽平移（无边界、负坐标内容可见）、交互元素上点击/拖拽不误平移、滚轮以鼠标位置为锚缩放并钳制 10%–800%、`window.sparkel.canvas` helper、平移/缩放后 `panel_capture` 像素与当前视口一致、旧简单流式面板仍渲染；另验证假 `<head>` 注释下 CSP 仍置于文档最前并阻断 `connect-src`、伪造 nonce 消息被拒、iframe 导航后桥禁用并提示重载、保存按钮在 clean/dirty 间正确禁用/启用。
 - `host-hardening-test.mjs` 验证 ULID 同毫秒单调与 `since_id` 顺序、同 writer 租约复用、symlink 边界与 `.sparkel-tmp` 临时文件防劫持、大文件预检、提示词/知识点 symlink containment、上传事件跨归档、ref UTF-8 分块/PDF 上限/授权根身份、`limits` 校验与 secrets 权限。

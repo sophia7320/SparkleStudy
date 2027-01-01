@@ -375,11 +375,12 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'SOUL.md'), '# SOUL\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\n', 'utf8');
 
-  const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
-  const rpc = rpcClient(sidecar.port, sidecar.token);
+  let sidecar = null;
   let staticServer = null;
   let chrome = null;
   try {
+    sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
+    const rpc = rpcClient(sidecar.port, sidecar.token);
     await rpc.ok('workspace.use', { path: ws, confirm: true });
     await rpc.ok('config.update', { provider: 'faux', model: 'faux-1' });
 
@@ -601,8 +602,9 @@ async function main() {
         // already exited
       }
     }
-    await sidecar.stop().catch(() => {});
-    fs.rmSync(rootDir, { recursive: true, force: true });
+    if (sidecar) await sidecar.stop().catch(() => {});
+    if (process.env.SESSION_NAMES_E2E_KEEP === '1') console.log(`INFO kept temp dir: ${rootDir}`);
+    else fs.rmSync(rootDir, { recursive: true, force: true });
   }
   if (failures.length > 0) {
     console.log(`\n${failures.length} failure(s):`);

@@ -2578,13 +2578,11 @@ name = "sparkelstudy"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "cairo-rs",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
- "webkit2gtk",
 ]
 
 [[package]]

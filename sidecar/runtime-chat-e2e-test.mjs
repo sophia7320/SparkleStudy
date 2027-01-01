@@ -371,11 +371,12 @@ async function main() {
     'utf8',
   );
 
-  const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
-  const rpc = rpcClient(sidecar.port, sidecar.token);
+  let sidecar = null;
   let staticServer = null;
   let chrome = null;
   try {
+    sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
+    const rpc = rpcClient(sidecar.port, sidecar.token);
     await rpc.ok('workspace.use', { path: ws, confirm: true });
     await rpc.ok('config.update', { provider: 'faux', model: 'faux-1' });
 
@@ -651,7 +652,7 @@ async function main() {
     if (staticServer) {
       await new Promise((resolve) => staticServer.close(() => resolve()));
     }
-    await sidecar.stop().catch(() => {});
+    if (sidecar) await sidecar.stop().catch(() => {});
     await Promise.all([...children].map((child) => new Promise((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null) return resolve();
       const timer = setTimeout(resolve, 1500);
