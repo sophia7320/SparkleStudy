@@ -81,6 +81,34 @@ const BRIDGE_SCRIPT = `(function () {
     if (id !== undefined && id !== null) m.id = id;
     return m;
   }
+  var pendingFetches = {};
+  var fetchSeq = 0;
+  function fetchError(err) {
+    var code = err && err.code ? String(err.code) : 'E_FETCH';
+    var message = err && err.message ? String(err.message) : String(err || code);
+    var e = new Error(message);
+    e.code = code;
+    return e;
+  }
+  function externalFetch(url) {
+    return new Promise(function (resolve, reject) {
+      var id = 'fetch_' + (++fetchSeq) + '_' + Date.now();
+      pendingFetches[id] = { resolve: resolve, reject: reject };
+      post(bridgeMsg('fetch', { url: String(url) }, id));
+    });
+  }
+  function settleFetch(data) {
+    var p = data.payload || {};
+    var id = data.id || (p && p.id);
+    var pending = id ? pendingFetches[id] : null;
+    if (!pending) return;
+    delete pendingFetches[id];
+    if (p.ok === true) {
+      pending.resolve({ status: p.status, mime: p.mime, base64: p.base64, final_url: p.final_url });
+    } else {
+      pending.reject(fetchError(p.error));
+    }
+  }
   window.ss = {
     theme: BOOT.theme,
     post: function (type, payload, id) { post(bridgeMsg(type, payload, id)); },
@@ -95,6 +123,14 @@ const BRIDGE_SCRIPT = `(function () {
     getState: null,
     onInit: null,
     onTheme: null
+  };
+  window.sparkel = {
+    fetch: function (url) { return externalFetch(url); },
+    fetchDataUrl: function (url) {
+      return externalFetch(url).then(function (r) {
+        return 'data:' + (r.mime || 'application/octet-stream') + ';base64,' + r.base64;
+      });
+    }
   };
   function visibleColor(c) {
     return c && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)' ? c : null;
@@ -218,7 +254,9 @@ const BRIDGE_SCRIPT = `(function () {
   window.addEventListener('message', function (ev) {
     var data = ev.data;
     if (!data || data.v !== 1 || data.ns !== 'ss') return;
-    if (data.type === 'init') {
+    if (data.type === 'fetch.reply') {
+      settleFetch(data);
+    } else if (data.type === 'init') {
       var p = data.payload || {};
       if (p.theme) applyTheme(p.theme);
       window.ss.lastInit = p;

@@ -8,6 +8,7 @@ export interface AppConfig {
   workspace_dir: string | null;
   theme?: 'mocha' | 'latte';
   font_size?: number;
+  external_allowlist?: string[];
 }
 
 interface ProviderInfo {
@@ -37,6 +38,8 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
     config?.provider ? (config.providers?.[config.provider]?.base_url ?? '') : '',
   );
   const [fontSize, setFontSize] = useState(String(config?.font_size ?? 16));
+  const [allowlist, setAllowlist] = useState<string[]>(config?.external_allowlist ?? []);
+  const [newHost, setNewHost] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +83,21 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, providers]);
 
+  const addAllowEntry = () => {
+    const entry = newHost.trim().toLowerCase();
+    if (!entry) return;
+    if (allowlist.some((item) => item.toLowerCase() === entry)) {
+      setNewHost('');
+      return;
+    }
+    setAllowlist([...allowlist, entry]);
+    setNewHost('');
+  };
+
+  const removeAllowEntry = (index: number) => {
+    setAllowlist(allowlist.filter((_, i) => i !== index));
+  };
+
   const onProviderChange = (next: string) => {
     setProvider(next);
     setModel('');
@@ -109,6 +127,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
         model,
         providers: { [provider]: { base_url: baseUrl.trim() || null } },
         font_size: size,
+        external_allowlist: allowlist,
       });
       setApiKey('');
       onSaved(updated);
@@ -210,6 +229,42 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
               onChange={(ev) => setFontSize(ev.target.value)}
               disabled={saving}
             />
+
+            <label className="ws-label" htmlFor="settings-allow-host">
+              外部资源白名单（主机名或 *.example.com；面板外部请求仅允许白名单主机）
+            </label>
+            <div className="ws-row">
+              <input
+                id="settings-allow-host"
+                value={newHost}
+                placeholder="例如 api.example.com 或 *.example.com"
+                onChange={(ev) => setNewHost(ev.target.value)}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    addAllowEntry();
+                  }
+                }}
+                disabled={saving}
+              />
+              <button type="button" onClick={addAllowEntry} disabled={saving || !newHost.trim()}>
+                添加
+              </button>
+            </div>
+            {allowlist.length > 0 ? (
+              <ul className="allowlist">
+                {allowlist.map((entry, index) => (
+                  <li key={entry} className="allowlist-item">
+                    <code>{entry}</code>
+                    <button type="button" onClick={() => removeAllowEntry(index)} disabled={saving}>
+                      删除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="ws-hint allowlist-empty">当前白名单为空（面板的外部请求全部被拒绝）。</p>
+            )}
 
             {error && (
               <div className="ws-error" role="alert">

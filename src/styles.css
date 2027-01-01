@@ -2112,6 +2112,37 @@ iframe {
   border-color: var(--blue);
 }
 
+.allowlist {
+  list-style: none;
+  margin: 8px 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.allowlist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--base);
+  border: 1px solid var(--surface0);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.allowlist-item button {
+  padding: 3px 9px;
+  font-size: var(--fs-xs);
+}
+
+.allowlist-empty {
+  margin-top: 8px;
+}
+
 @media (max-width: 720px) {
   .sidebar {
     width: 200px;

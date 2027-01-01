@@ -68,6 +68,7 @@ const RPC_METHODS = {
   panel_events: (p) => host.panelEvents(p),
   panel_capture: (p) => host.panelCapture(p),
   panel_capture_reply: (p) => host.panelCaptureReply(p),
+  'external.fetch': (p) => host.externalFetch(p),
   'events.query': (p) => host.eventQuery(p),
   'asset.upload': (p) => host.assetUpload(p),
   asset_list: (p) => host.assetList(p),

@@ -259,6 +259,35 @@ export function PanelWorkspace({
       const path = activePathRef.current;
       const type = data.type;
 
+      if (type === 'fetch') {
+        const id = typeof data.id === 'string' ? data.id : '';
+        if (!id) return;
+        const url = typeof payload.url === 'string' ? payload.url : '';
+        const reply = (body: Record<string, unknown>) => {
+          if (activePathRef.current !== path) return;
+          sendToPanel({ v: 1, ns: 'ss', type: 'fetch.reply', id, payload: { id, ...body } });
+        };
+        if (!b || !path) {
+          reply({ ok: false, error: { code: 'E_FETCH', message: 'sidecar not ready' } });
+          return;
+        }
+        logBridge(`fetch ${url}`);
+        void rpc<{ status: number; mime: string; base64: string; final_url: string }>(b, 'external.fetch', {
+          url,
+        })
+          .then((res) => {
+            logBridge(`fetch ok ${res.status} ${url}`);
+            reply({ ok: true, ...res });
+          })
+          .catch((e) => {
+            const code = e instanceof SidecarRpcError ? e.code : 'E_FETCH';
+            const message = e instanceof Error ? e.message : String(e);
+            logBridge(`fetch failed ${code} ${url}`);
+            reply({ ok: false, error: { code, message } });
+          });
+        return;
+      }
+
       if (type === 'capture.reply') {
         const id = typeof data.id === 'string' ? data.id : typeof payload.id === 'string' ? payload.id : '';
         if (!id || !pendingRasterRef.current.has(id)) return;
