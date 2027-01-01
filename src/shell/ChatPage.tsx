@@ -4,7 +4,8 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { rpc, SidecarRpcError, sidecarSseUrl } from '../sidecar-rpc';
+import { open } from '@tauri-apps/plugin-dialog';
+import { isTauri, rpc, SidecarRpcError, sidecarSseUrl } from '../sidecar-rpc';
 
 interface AssetItem {
   asset_id: string;
@@ -51,6 +52,12 @@ interface HistoryMessage {
   blocks?: ChatBlock[];
 }
 
+interface RefGrant {
+  ref_id: string;
+  name: string;
+  path: string;
+}
+
 interface SessionInfo {
   conversation_id: string;
   title: string;
@@ -93,6 +100,10 @@ interface Thread {
   buffer: ChatEvent[];
   cancelRequested: boolean;
   lastUserText: string | null;
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
 }
 
 const MUTATING_TOOLS: Record<string, true> = {
@@ -270,6 +281,10 @@ export function ChatPage({
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [pendingAssets, setPendingAssets] = useState<AssetItem[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [refGrants, setRefGrants] = useState<Record<string, RefGrant[]>>({});
+  const [refInputOpen, setRefInputOpen] = useState(false);
+  const [refPath, setRefPath] = useState('');
+  const [refError, setRefError] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
@@ -302,6 +317,7 @@ export function ChatPage({
   const activeThread = conversationId ? threads[conversationId] : undefined;
   const items = activeThread?.items ?? [];
   const running = Boolean(activeThread?.running);
+  const activeRefGrants = conversationId ? (refGrants[conversationId] ?? []) : [];
 
   useEffect(() => {
     onRunningChange(running);
@@ -582,6 +598,16 @@ export function ChatPage({
     };
   }, [base, control]);
 
+  const loadRefGrants = async (convId: string) => {
+    if (!base || !convId) return;
+    try {
+      const res = await rpc<{ grants: RefGrant[] }>(base, 'ref.list', { conversation_id: convId });
+      setRefGrants((prev) => ({ ...prev, [convId]: res.grants ?? [] }));
+    } catch {
+      // ref.list failure leaves the chip list empty for this conversation
+    }
+  };
+
   const loadHistory = async (convId: string, params: Record<string, unknown>, isAlive: () => boolean) => {
     if (!base) return;
     if (threadsRef.current[convId]?.loaded) return;
@@ -607,6 +633,10 @@ export function ChatPage({
     setSessions([]);
     setSessionError(null);
     setPendingAssets([]);
+    setRefGrants({});
+    setRefInputOpen(false);
+    setRefPath('');
+    setRefError(null);
     const params = subject ? { subject } : {};
     void rpc<SessionsResult>(base, 'chat.sessions.list', params)
       .then(async (res) => {
@@ -617,7 +647,10 @@ export function ChatPage({
         const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
         conversationIdRef.current = active;
         setConversationId(active);
-        if (active) await loadHistory(active, params, isAlive);
+        if (active) {
+          await loadHistory(active, params, isAlive);
+          void loadRefGrants(active);
+        }
       })
       .catch((e) => {
         if (!alive) return;
@@ -651,8 +684,12 @@ export function ChatPage({
     if (!base || !nextId) return;
     conversationIdRef.current = nextId;
     setConversationId(nextId);
+    setRefInputOpen(false);
+    setRefPath('');
+    setRefError(null);
     const params = subject ? { subject } : {};
     void rpc(base, 'chat.sessions.select', { conversation_id: nextId }).catch(() => undefined);
+    void loadRefGrants(nextId);
     await loadHistory(nextId, params, () => true);
   };
 
@@ -671,6 +708,10 @@ export function ChatPage({
       }
       setInput('');
       setPendingAssets([]);
+      setRefInputOpen(false);
+      setRefPath('');
+      setRefError(null);
+      if (active) void loadRefGrants(active);
     } catch (e) {
       const message =
         e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
@@ -782,6 +823,56 @@ export function ChatPage({
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  const grantFolder = async (rawPath: string) => {
+    const cid = conversationIdRef.current;
+    const value = rawPath.trim();
+    if (!base || !cid) return;
+    if (!value) {
+      setRefError('请输入文件夹路径');
+      return;
+    }
+    setRefError(null);
+    try {
+      const grant = await rpc<RefGrant>(base, 'ref.grant', { conversation_id: cid, path: value });
+      setRefGrants((prev) => {
+        const list = prev[cid] ?? [];
+        if (list.some((g) => g.ref_id === grant.ref_id)) return prev;
+        return { ...prev, [cid]: [...list, grant] };
+      });
+      setRefInputOpen(false);
+      setRefPath('');
+    } catch (e) {
+      setRefError(`引用文件夹失败：${messageOf(e)}`);
+    }
+  };
+
+  const revokeFolder = async (refId: string) => {
+    const cid = conversationIdRef.current;
+    if (!base || !cid) return;
+    setRefError(null);
+    try {
+      await rpc(base, 'ref.revoke', { conversation_id: cid, ref_id: refId });
+      setRefGrants((prev) => ({ ...prev, [cid]: (prev[cid] ?? []).filter((g) => g.ref_id !== refId) }));
+    } catch (e) {
+      setRefError(`撤销引用失败：${messageOf(e)}`);
+    }
+  };
+
+  const pickFolder = async () => {
+    if (!base || !workspaceDir || !conversationId) return;
+    setRefError(null);
+    if (!isTauri()) {
+      setRefInputOpen((v) => !v);
+      return;
+    }
+    try {
+      const picked = await open({ directory: true, multiple: false });
+      if (typeof picked === 'string' && picked) await grantFolder(picked);
+    } catch {
+      setRefInputOpen(true);
     }
   };
 
@@ -915,6 +1006,30 @@ export function ChatPage({
         )}
       </div>
 
+      {(activeRefGrants.length > 0 || refError) && (
+        <div className="chat-refs" aria-label="已引用的外部文件夹">
+          {activeRefGrants.map((g) => (
+            <span key={g.ref_id} className="chat-ref-chip" title={g.path}>
+              <span className="chat-ref-name">📁 {g.name}</span>
+              <button
+                type="button"
+                className="chat-ref-remove"
+                aria-label={`撤销引用 ${g.name}`}
+                title={`撤销引用：${g.path}`}
+                onClick={() => void revokeFolder(g.ref_id)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          {refError && (
+            <span className="chat-ref-error" role="alert">
+              {refError}
+            </span>
+          )}
+        </div>
+      )}
+
       <form
         className="chat-composer"
         onSubmit={(ev) => {
@@ -937,6 +1052,48 @@ export function ChatPage({
           disabled={!base || !workspaceDir}
           aria-label="聊天输入"
         />
+        {refInputOpen && (
+          <div className="chat-ref-input-row">
+            <input
+              className="chat-ref-input"
+              type="text"
+              value={refPath}
+              onChange={(ev) => setRefPath(ev.target.value)}
+              onKeyDown={(ev) => {
+                if (ev.key === 'Enter') {
+                  ev.preventDefault();
+                  void grantFolder(refPath);
+                } else if (ev.key === 'Escape') {
+                  setRefInputOpen(false);
+                  setRefPath('');
+                  setRefError(null);
+                }
+              }}
+              placeholder="输入文件夹绝对路径…"
+              aria-label="引用文件夹路径"
+              disabled={!base || !workspaceDir || !conversationId}
+            />
+            <button
+              type="button"
+              className="ws-secondary shell-small-btn"
+              onClick={() => void grantFolder(refPath)}
+              disabled={!refPath.trim()}
+            >
+              确定
+            </button>
+            <button
+              type="button"
+              className="ws-secondary shell-small-btn"
+              onClick={() => {
+                setRefInputOpen(false);
+                setRefPath('');
+                setRefError(null);
+              }}
+            >
+              取消
+            </button>
+          </div>
+        )}
         <div className="chat-composer-actions">
           <input
             ref={fileRef}
@@ -956,6 +1113,14 @@ export function ChatPage({
           >
             {uploading ? '上传中…' : '附件'}
           </label>
+          <button
+            type="button"
+            className="ws-secondary chat-upload chat-ref-btn"
+            onClick={() => void pickFolder()}
+            disabled={!base || !workspaceDir || !conversationId}
+          >
+            引用文件夹
+          </button>
           {running ? (
             <button type="button" className="chat-stop" onClick={stop}>
               停止

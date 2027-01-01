@@ -72,6 +72,9 @@ const RPC_METHODS = {
   'asset.upload': (p) => host.assetUpload(p),
   asset_list: (p) => host.assetList(p),
   asset_read: (p) => host.assetRead(p),
+  'ref.grant': (p) => host.refGrant(p),
+  'ref.list': (p) => host.refListGrants(p),
+  'ref.revoke': (p) => host.refRevoke(p),
   'run.cancel': async (p) => {
     if (chatSession) return chatSession.cancelRun(p?.run_id);
     if (pocAgentPromise) {

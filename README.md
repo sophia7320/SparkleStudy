@@ -23,7 +23,11 @@ npm run tauri dev
 - 选定后宿主写入 `config.json`，对尚无 git 仓库的目录执行 `git init`，并在根目录写默认 `.gitignore`（已有 `.gitignore` 不覆盖）。非空目录需要确认。
 - 之后可在顶栏“切换工作区”更换。工作区内可创建多个科目目录；根级文件与科目文件在左侧栏查看/编辑。
 
-应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600）、pi-durable 会话与日志。
+应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600）、pi-durable 会话、外部引用 PDF 抽取缓存（`ref-extracts/`）与日志。
+
+### 外部文件夹引用（只读）
+
+聊天输入区「附件」旁的「引用文件夹」可为当前会话临时授权一个外部文件夹（只读）：Tauri 下打开目录选择器，浏览器/dev 下输入绝对路径。授权仅对该聊天会话有效、只存 sidecar 内存（重启即清空，刷新页面后按会话重显 chip），不写盘、不持久化；AI 只能通过 `ref_list`/`ref_read` 读取（列目录、文本、图片、PDF 分页抽取），不能写入/删除/新建/重命名授权目录内任何内容，`fs_*` 仍限制在工作区内。
 
 ### Provider / 模型 / API Key
 
@@ -40,7 +44,7 @@ npm run tauri dev
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）与 `node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。
+`npm test` 依次执行 `npm run build`（tsc + vite build）与 `node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/ref-read-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
@@ -61,7 +65,7 @@ sidecar/
   server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、token 鉴权
   host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git
   pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
-  poc1-test.mjs … poc5-test.mjs, mvp1-test.mjs   测试脚本
+  poc1-test.mjs … poc5-test.mjs, mvp1-test.mjs, ref-read-test.mjs   测试脚本
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
 docs/design.md            设计与约束文档
@@ -75,3 +79,4 @@ docs/design.md            设计与约束文档
 - 面板草稿只存于 sidecar 内存，不自动保存（仅显式 `panel_save`/保存按钮落盘），sidecar 退出后草稿丢失。
 - 无 OCR：扫描版 PDF 不抽取文本；无代码沙箱执行 AI 代码（面板仅在无 same-origin、无网络权限的 iframe 中运行）。
 - 单用户、单机；git 仅本地仓库，不提供远端/推送同步；不包含多用户、家长/教师角色或系统级教学流程。
+- 外部文件夹引用授权为会话级临时内存授权，sidecar 重启后清空；不提供上传/复制外部文件夹、公开网络访问或 OCR。

@@ -70,11 +70,11 @@ function sleep(ms, signal) {
 export function installChatFauxScript(faux) {
   const step = async (context, options) => {
     const { messages, userText, results } = turn(context);
-    const systemText = messages
+    const systemTexts = messages
       .filter((message) => message.role === 'system')
-      .map((message) => getSystemMessageText(message))
-      .join('\n');
-    trace({ userText, systemText, roles: messages.map((message) => message.role), resultCount: results.length });
+      .map((message) => getSystemMessageText(message));
+    const systemText = systemTexts.join('\n');
+    trace({ userText, systemText, systemTexts, roles: messages.map((message) => message.role), resultCount: results.length });
 
     if (userText.startsWith('MVP1_HOLD:')) {
       const match = /^MVP1_HOLD:(\d+)/.exec(userText);
@@ -97,6 +97,26 @@ export function installChatFauxScript(faux) {
         return toolUse(fauxToolCall('event_query', { subject: 'math', kind: 'note.test', limit: 10 }));
       }
       return stop(`EVENT_QUERY_RESULT:${results[2]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('REF_LIST|')) {
+      const [, refId, pathArg] = userText.split('|');
+      if (results.length === 0) {
+        const args = { ref_id: refId };
+        if (pathArg) args.path = pathArg;
+        return toolUse(fauxToolCall('ref_list', args));
+      }
+      return stop(`REF_RESULT:${results[0]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('REF_READ|')) {
+      const [, refId, pathArg, pageArg] = userText.split('|');
+      if (results.length === 0) {
+        const args = { ref_id: refId, path: pathArg };
+        if (pageArg) args.page = Number(pageArg);
+        return toolUse(fauxToolCall('ref_read', args));
+      }
+      return stop(`REF_RESULT:${results[0]?.text ?? ''}`);
     }
 
     if (userText.startsWith('MVP1_ROOT_EDIT')) {

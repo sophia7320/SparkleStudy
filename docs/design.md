@@ -42,6 +42,7 @@ config.json                 # provider、模型、workspace_dir、theme、limits
 secrets.json                # API key，chmod 0600（默认方案；细节见 §14）
 sessions/                   # pi-durable JSONL 会话存储（openNodeJsonlStorage + fsync）
 chat-sessions.json          # 聊天会话元数据：按科目（根用 "."）记录会话列表、标题、时间与各科目当前选中的 conversation_id
+ref-extracts/               # 外部只读引用的 PDF 抽取缓存（按授权文件 realpath 的 sha256 分目录；记录 source/size/mtime，变化时重建；授权本身只存 sidecar 内存，不持久化）
 logs/sidecar.log
 ```
 
@@ -76,9 +77,9 @@ logs/sidecar.log
 
 ## 4. 工具面（AI 可用工具，全部经适配层）
 
-所有工具返回 `{ ok: true, ... }` 或 `{ ok:false, error:{ code, message, data? } }`；错误码：`E_PATH_OUTSIDE`、`E_NOT_FOUND`、`E_LOCK_TIMEOUT`、`E_LEASE_LOST`、`E_CONFLICT`、`E_INVALID_ARG`、`E_LIMIT`、`E_CANCELLED`、`E_NO_ASSET`、`E_GIT`（`data.stderr` 附 stderr 摘要）、`E_CONFIRM_REQUIRED`（非空目录初始化需确认）、`E_INTERNAL`（未归类异常）。
+所有工具返回 `{ ok: true, ... }` 或 `{ ok:false, error:{ code, message, data? } }`；错误码：`E_PATH_OUTSIDE`、`E_NOT_FOUND`、`E_LOCK_TIMEOUT`、`E_LEASE_LOST`、`E_CONFLICT`、`E_INVALID_ARG`、`E_LIMIT`、`E_CANCELLED`、`E_NO_ASSET`、`E_GIT`（`data.stderr` 附 stderr 摘要）、`E_CONFIRM_REQUIRED`（非空目录初始化需确认）、`E_INTERNAL`（未归类异常）；外部只读引用：`E_REF_NOT_FOUND`、`E_REF_PATH_OUTSIDE`、`E_REF_NOT_DIR`、`E_REF_TOO_LARGE`、`E_REF_UNSUPPORTED`、`E_REF_UNREADABLE`。
 
-**路径边界**：所有 path 相对 `workspace_dir`，规范化后必须落在工作区内（拒绝 `..`、绝对路径、symlink 逃逸）；AI 文件工具（`fs_*`）禁止访问 `.sparkel/`、`.git/`（返回 `E_PATH_OUTSIDE`），`.sparkel/` 仅允许工具内经专用接口访问；用户界面只读 RPC `user_list`/`user_read` 允许 `.sparkel/`、始终拒绝 `.git/`。
+**路径边界**：所有 path 相对 `workspace_dir`，规范化后必须落在工作区内（拒绝 `..`、绝对路径、symlink 逃逸）；AI 文件工具（`fs_*`）禁止访问 `.sparkel/`、`.git/`（返回 `E_PATH_OUTSIDE`），`.sparkel/` 仅允许工具内经专用接口访问；用户界面只读 RPC `user_list`/`user_read` 允许 `.sparkel/`、始终拒绝 `.git/`。外部只读引用（`ref_*`）的 `path` 一律相对该 `ref_id` 的授权根：绝对路径返回 `E_REF_PATH_OUTSIDE`，`..` 逃出授权根返回 `E_REF_PATH_OUTSIDE`；授权根在授予时 realpath 并校验存在、是目录、可读，每次访问对目标 realpath 后再次确认仍在授权根内（symlink 逃逸拒绝）；`ref_*` 只有读取工具，无任何写/删/新建/重命名外部文件能力，`fs_*` 仍只允许工作区路径。
 
 | 工具 | 参数 | 返回关键字段 |
 |---|---|---|
@@ -103,6 +104,8 @@ logs/sidecar.log
 | `event_query` | `subject`, `since_id?`, `kind?`, `from_ts?`, `to_ts?`, `limit?: 100`, `offset?: 0` | `events:[...]`（读取当前日志 + `.sparkel/events/` 归档，最新在前） |
 | `asset_list` | `subject?` | `assets:[{asset_id, name, mime, kind, size, extract_status, page_count?, subject?}]`（`extract_status`：`ok\|partial\|no_text\|missing\|none`） |
 | `asset_read` | `asset_id`, `page?: n`, `page_range?:[a,b]` | 文本/图片内容块 + 引用标记 `[asset:<id>#pN]`；`kind:"pdf"` 返回对应页文本 |
+| `ref_list` | `ref_id`, `path?` | 列出授权根内目录（缺省根）：`entries:[{name,type:"dir"\|"file",size,kind:"dir"\|"text"\|"image"\|"pdf"\|"other",path}]`，目录优先、名称升序，单目录最多 500 条（`total`/`truncated`/`limit`）；指向授权根外或 symlink 逃逸的条目不出现在列表中 |
+| `ref_read` | `ref_id`, `path`, `page?`, `offset?` | 文本：UTF-8，单次上限 200KB，`offset` 按字节续读（`truncated`/`next_offset`/`hint`），含 NUL 视为二进制拒绝；图片：≤10MB，模型支持视觉返回 image content block，否则 `notice:"model_no_vision"`；PDF：pdfjs 按页抽取，`page` 缺省返回第 1 页 + `page_count` + `hint`，抽取缓存于 appdata `ref-extracts/`（不写授权目录）；其他/二进制文件返回 `E_REF_UNSUPPORTED` |
 | `git_status` | 无 | `staged:[path]`, `modified:[path]`, `untracked:[path]` |
 | `git_diff` | `paths?: string[]`, `commit?: string`（缺省为工作区 vs HEAD；指定 `commit` 返回该提交的 patch） | `diff`(unified diff 文本), `truncated` |
 | `git_log` | `limit?: 20`, `path?` | `entries:[{sha, message, ts, author}]` |
@@ -117,6 +120,7 @@ logs/sidecar.log
 - 文件/资源：`fs_read`、`fs_write`、`fs_edit`、`fs_grep`、`fs_list`、`fs_delete`、`res_lock`、`res_renew`、`res_release`、`res_status`；用户界面只读读取：`user_list {path, recursive?}` → `{entries:[{name,type,size}]}`（包含 `.sparkel/`、排除 `.git/`）、`user_read {path}` → 文本 `{kind:"text", content, version, truncated}`｜图片 `{kind:"image", mime, data_base64, size, version}`｜其他二进制 `{kind:"binary", size, version}`（不报错）。
 - 面板：`panel_list`、`panel_get`、`panel_edit`、`panel_save`、`panel_reload`、`panel_render`、`panel_theme`、`panel_bridge`、`panel_events`、`panel_capture`、`panel_capture_reply`。
 - 素材：`asset.upload`、`asset_list`、`asset_read`。
+- 外部只读引用（授权只存 sidecar 内存、按 conversation_id 隔离、不写盘不持久化，sidecar 重启即清空，会话删除时清理）：`ref.grant {conversation_id, path}`（校验路径存在、是目录、可读，解析绝对路径与 realpath；返回 `{ref_id:"ref_<ulid>", name, path}`；同一会话同一路径去重）、`ref.list {conversation_id}` → `{conversation_id, grants:[{ref_id,name,path}]}`、`ref.revoke {conversation_id, ref_id}` → `{revoked:true, conversation_id, ref_id, path}`；`ref_id` 仅在其所属会话可用，跨会话、撤销后或重启后返回 `E_REF_NOT_FOUND`。授权/撤销写根事件日志 `system.ref_grant` / `system.ref_revoke`（payload 含 conversation_id、ref_id、path、name，不记录文件内容）。
 - git：`git_status`、`git_diff`、`git_log`、`git_commit`。
 - 事件：`events.query`（复用 `event_query` 逻辑，参数 `subject?`、`kind?`、`limit?` 默认 100、`offset?` 默认 0、`since_id?`、`from_ts?`、`to_ts?`）→ `{events:[{id,ts,subject,kind,actor,source,payload}]}`，读取当前日志 + 归档日志并统一最新在前分页；`subject` 缺省查根事件日志。
 
@@ -135,7 +139,7 @@ logs/sidecar.log
 ```json
 {"id":"evt_<ulid>","ts":"<iso8601>","subject":"math","kind":"...","actor":"user|ai|system","source":"panel|chat|ui|ai|host","payload":{...}}
 ```
-- 宿主自动记录范围与 kind：`panel.state`、`panel.event`、`panel.error`（面板桥 `state`/`event`/`error` 消息，payload 含 panel_path/type/payload，actor=`user`、source=`panel`，写入面板所属 subject 的 `events.jsonl`，根级面板写根 `.sparkel/events.jsonl`）、`chat.message`（用户/助手消息落盘后摘要，payload 含 role/summary/message_id/run_id/conversation_id）、`system.upload`（上传；subject 缺省写根 `.sparkel/events.jsonl`）、`system.save`（文件写入/删除，payload 含 path/version/actor，删除附 `deleted:true`；写入对应 subject 或根日志）、`system.preference_edit`、`system.root_file_edit`、`system.panel_saved`（`panel_save` 成功，payload 含 panel_path/version/actor；写面板所属 subject 或根日志）、`system.event_deleted`。
+- 宿主自动记录范围与 kind：`panel.state`、`panel.event`、`panel.error`（面板桥 `state`/`event`/`error` 消息，payload 含 panel_path/type/payload，actor=`user`、source=`panel`，写入面板所属 subject 的 `events.jsonl`，根级面板写根 `.sparkel/events.jsonl`）、`chat.message`（用户/助手消息落盘后摘要，payload 含 role/summary/message_id/run_id/conversation_id）、`system.upload`（上传；subject 缺省写根 `.sparkel/events.jsonl`）、`system.ref_grant` / `system.ref_revoke`（外部文件夹授权/撤销，写根 `.sparkel/events.jsonl`，payload 含 conversation_id/ref_id/path/name、不含文件内容）、`system.save`（文件写入/删除，payload 含 path/version/actor，删除附 `deleted:true`；写入对应 subject 或根日志）、`system.preference_edit`、`system.root_file_edit`、`system.panel_saved`（`panel_save` 成功，payload 含 panel_path/version/actor；写面板所属 subject 或根日志）、`system.event_deleted`。
 - AI 补记：`event_append`（actor=`ai`）。同一日志，追加锁由单进程内存串行保证。
 - 轮转：每次追加前检查当前 `events.jsonl` 大小；若超过配置 `events_max_bytes`（默认 2,000,000 字节），将其改名为 `.sparkel/events/archive-<ts>-<seq>.jsonl`（新建 `events/` 目录，`<ts>` 为 ISO 时间戳的文件名安全形式，`<seq>` 自 1 递增避免同名），随后新建 `events.jsonl` 继续写入。宿主与 AI 的全部事件写入共用同一轮转逻辑。
 - 查询：`event_query` 与 RPC `events.query` 行为一致：读取当前日志与 `.sparkel/events/` 下全部归档，按追加顺序聚合后以最新在前返回；支持 `kind`、`since_id`、`from_ts`、`to_ts` 过滤与 `limit`（默认 100，上限 1000）+ `offset` 分页；无事件时返回空数组。日志不清空旧事件。
@@ -179,7 +183,7 @@ logs/sidecar.log
 - **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（如 `fs_delete`、覆盖 `AGENTS.md/SOUL.md/preferences.md`）是否启用见 §14（v1 默认不弹窗，靠事件日志可追溯）。
 - **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
 - **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
-- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 事实性工作区现状（宿主检测：缺少哪些根文件或三项均存在、科目目录列表或“暂无”）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。宿主不写入任何模板内容或教学规则，现状信息仅供 AI 自行决定是否创建文件。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
+- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 事实性工作区现状（宿主检测：缺少哪些根文件或三项均存在、科目目录列表或“暂无”）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。若当前会话有外部只读引用授权，追加事实性段落列出每个授权的 `ref_id`、名称与绝对路径并说明只读（仅 `ref_list`/`ref_read`，路径相对授权根）；无授权时不输出该段落。每次 `chat.run` 按该会话当前授权重新组装（pi-durable 以 system section 更新形式下发）。宿主不写入任何模板内容或教学规则，现状信息仅供 AI 自行决定是否创建文件。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
 - **会话模型**：每个科目（根用 `.`）可拥有多个会话（科目 1:N 会话），每个会话是一个独立的 pi-durable conversation（根科目首个会话复用 durable root conversation 以兼容旧数据，其余经 `harness.createConversation({ownership:{kind:"ownerless"}})` 创建，agent 配置含 chat 扩展/工具/模型/maxTurns）。科目 ↔ conversation 列表及 `active_conversation_id` 存 appdata `chat-sessions.json`，重启后保留；首次访问某科目时懒创建默认会话。run/history/reset 以 conversation_id 为准，system prompt 仍按该会话所属科目（或请求传入的 subject 校验）重建。每个会话独立 watch 归一化、独立 run 状态与待发队列；不同会话的 run 可并行，cancel 按 run_id 只中止所属会话及其子代理。
 - **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`、`conversation_id`、`subject?`）：
   - `run.started {run_id, subject, model}`
@@ -213,6 +217,7 @@ logs/sidecar.log
 - **字号**：设置弹窗提供「界面字号」（12–22 px，整数/数值输入，默认 16），保存经 `config.update` 写入 `font_size` 并持久化；前端以根字号 CSS 变量 `--font-size-base` 驱动 `html` 字号，其余界面文本统一使用 rem/em，保存后即时生效（不重启），刷新/切换标签后保持；覆盖顶栏、侧栏文件树、文件查看/编辑、事件页、聊天消息（含 Markdown）、工具块与输入框；面板 iframe 内 AI 编写的 HTML 不随调。Mocha/Latte 两主题共用该变量。
 - **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
 - **聊天会话**：顶栏科目下拉显示当前科目名；聊天页顶部显示当前科目 + 会话下拉（该科目会话列表，持久化上次选中项）+「新建会话」按钮。切换科目/会话只切换当前展示的会话：未加载过的会话向 `chat.history` 拉取，已访问过的会话在内存中按 conversation_id 分桶缓存并继续接收 SSE 更新，切回时保留历史与运行中状态；流式事件按 conversation_id + run_id 路由到对应会话桶，别的会话的 delta 不会画进当前聊天页；后台运行结束或切回时该会话状态正确。发送携带当前 conversation_id，`chat.run` 只在该会话运行；`chat.reset` 只重置当前会话。
+- **外部只读引用**：聊天输入区「附件」旁提供「引用文件夹」按钮；Tauri 下调用 `@tauri-apps/plugin-dialog` 目录选择器（`open({directory:true})`），浏览器/dev 或调用失败时回退为路径输入框（绝对路径，Enter/确定提交，Esc/取消关闭）。授权结果以 chip 显示在输入区上方（文件夹名 + 完整路径 title + × 撤销），仅当前会话有效；切换会话时按 `ref.list {conversation_id}` 重显对应会话的 chips，刷新页面后向 sidecar 查询重显（sidecar 重启后清空）；授权/撤销失败错误内联显示。
 - **当前实现现状**：面板页已按当前科目隔离面板清单、选中面板与渲染内容（根级面板归「根（无科目）」）；聊天已按科目 + 会话隔离（见上条）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；侧栏文件树按 `user_list` 返回的路径以 `/` 构造嵌套树（同层目录在前、名称升序；层级缩进；目录节点带箭头与 `aria-expanded`，点击或键盘可展开/收起，展开状态在重渲染与打开文件时保持；根文件单列入口且不在树中重复出现；含根与各科目 `.sparkel/` 及 `meta`/`uploads`/`extracts` 子树），列出工作区全部文件，`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
 
 ## 11. 配置与密钥
@@ -229,15 +234,15 @@ logs/sidecar.log
 - git：所有 git 操作在宿主进程内单队列串行；无仓库/命令失败返回 `E_GIT`（`data.stderr` 摘要）；git 工具受路径边界约束，仅操作工作区仓库。
 - 租约心跳 10s，TTL 60s；进程崩溃后 meta 中残留 `writing` 在下次启动清理为 `null`，`.tmp` 转 orphan。
 - 取消：run 取消信号经 Harness abort（`harness.abortTask` / `root.abort`）→ 中断工具、释放租约（未保存面板草稿保留）；已完成的原子提交不回滚。
-- 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；系统提示词单文件 `prompt_max_file_chars`（默认 16000）；事件日志按 `events_max_bytes`（默认 2,000,000 字节）轮转归档。
-- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 工具只能访问工作区（`.sparkel`/`.git` 对 AI 工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB。
+- 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；系统提示词单文件 `prompt_max_file_chars`（默认 16000）；事件日志按 `events_max_bytes`（默认 2,000,000 字节）轮转归档；外部只读引用：`ref_list` 单目录 500 条、`ref_read` 文本单次 200KB、图片 ≤10MB，PDF 抽取缓存在 appdata `ref-extracts/`（授权目录永不写入）。
+- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 工具只能访问工作区（`.sparkel`/`.git` 对 AI 工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB；外部只读引用按会话授权仅存 sidecar 内存，授权根与每次访问目标均 realpath 校验在根内（拒绝 symlink/`..` 越界与绝对路径），`ref_*` 仅 `ref_list`/`ref_read` 只读工具，`fs_*` 仍只允许工作区路径。
 - 无系统级沙箱执行 AI 代码：面板只跑在 iframe 内；其他代码执行留待后置工具箱。
 
 ## 13. POC 验证项与验收点（按风险排序）
 
 POC 1–6 已跑通。
 
-- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
+- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/ref-read-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
 - **测试接口与自检页**：`/poc/run`、`/poc/events` 与 `POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS` 环境变量仅用于 poc1/poc3/poc4 测试（faux provider）；不存在 POC 演示 UI、`/poc/info` 与 `/poc/client-report` 路由。开发自检页 `VerifyApp`（`src/VerifyApp.tsx`、`src/verify.ts` 三项自检）仅在 `?verify=1` 或 `VITE_AUTOCLOSE=1` 时挂载。
 
 1. **pi 接入**（已通过）：三包精确锁版跑通带工具调用的对话；provider 切换（mock/faux 与至少一个真实 provider）成功；pi-durable 重启后恢复会话并跳过已完成工具；`openNodeJsonlStorage`（JSONL + fsync）与 `harness.resume()` 生效。
@@ -246,6 +251,7 @@ POC 1–6 已跑通。
 4. **子代理**（已通过）：`task` 并行 2 个子代理、嵌套 1 层；取消父级联取消；租约授予后子代理写、归还；结果回收为父工具结果；子会话仅推 `subagent.status`。
 5. **摄入**（已通过）：上传 PDF 用 pdfjs-dist legacy build 抽取分页文本（`p001` 起，状态 `ok|partial|no_text`）；上传图片作为 image tool result（含 `model_no_vision` 分支）；文本直读；引用标记显示；`asset_list` 含 `extract_status`/`page_count`；subject 缺省落根 `.sparkel`。
 6. **工作区与 git**（已通过）：首次启动选/建工作区 → `config.workspace_dir` 写入；非空目录返回 `E_CONFIRM_REQUIRED` 需确认；宿主 `git init` + 默认 `.gitignore`（`.sparkel/` 下 `events*.jsonl`、`events/`、`meta/`、`extracts/` 被忽略，`.sparkel/uploads/` 与内容文件被跟踪）；已有仓库复用；AI 调 `git_commit` 成功、`git_status`/`git_diff`（指定 `commit` 返回该提交 patch）/`git_log` 可见；无 identity 时兜底生效；路径越界/无仓库返回 `E_GIT`；appdata 位于 `~/.local/share/com.sparkelstudy.app/`。
+7. **外部只读引用**（已通过）：`ref.grant`/`ref.list`/`ref.revoke` 与 `system.ref_grant`/`system.ref_revoke` 事件；`ref_list`（嵌套目录/排序/500 条上限）与 `ref_read`（文本 200KB 分页续读、PDF 按页抽取与 appdata 缓存、图片 image block 与 `model_no_vision`）；越界（`..`、绝对路径、symlink 逃逸）、不可读、超大、二进制/目录拒绝；跨会话、撤销后、会话删除后、重启后 ref_id 不可用；系统提示词授权行与撤销后无授权；`ref_*` 只读工具面与 `fs_*` 工作区边界；授权目录无任何写入。
 - **未验证风险**：Linux 隐藏 WebView 路径（WebKitGTK 隐藏窗口快照不可用，rasterizer 回落已验证）；macOS WKWebView / Windows WebView2 平台原生截图；真实 provider 的视觉与子代理（POC 以 faux provider 覆盖）；Tauri 文件选择器真实点选；`externalBin` 打包 Node sidecar。
 
 ## 14. 待定 / 需用户确认（开放问题；POC 验证项见 §13）

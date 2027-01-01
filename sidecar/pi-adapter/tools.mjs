@@ -167,6 +167,80 @@ function createAssetReadTool(host, getVisionSupport) {
   });
 }
 
+function createRefTools(host, getVisionSupport) {
+  const conversationArgs = (args, api) => ({ ...(args ?? {}), conversation_id: api?.conversationId });
+  const refList = defineTool({
+    name: 'ref_list',
+    label: 'Ref List',
+    description:
+      'List a directory inside a user-granted read-only external folder (ref_id is listed in the system prompt; path is relative to the granted root, default the root). Read-only; returns name, type, size and inferred kind.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref_id: { type: 'string' },
+        path: { type: 'string', description: 'Path relative to the granted root (default root)' },
+      },
+      required: ['ref_id'],
+      additionalProperties: false,
+    },
+    replay: 'safe',
+    execute: async (args, api) => {
+      try {
+        return okResult(await host.refDirList(conversationArgs(args, api)));
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  });
+  const refRead = defineTool({
+    name: 'ref_read',
+    label: 'Ref Read',
+    description:
+      'Read a file inside a user-granted read-only external folder. path is relative to the granted root (symlinks and absolute paths outside the root are rejected). Text returns up to 200KB per call (use offset to continue); images return an image content block when the model supports vision, otherwise notice model_no_vision; PDF returns extracted text for page (default page 1 with a page-count hint). Never writes to the folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref_id: { type: 'string' },
+        path: { type: 'string' },
+        page: { type: 'integer' },
+        offset: { type: 'integer' },
+      },
+      required: ['ref_id', 'path'],
+      additionalProperties: false,
+    },
+    replay: 'safe',
+    execute: async (args, api) => {
+      try {
+        const supportsVision = getVisionSupport();
+        const result = await host.refRead(conversationArgs(args, api));
+        if (result.kind === 'image') {
+          const { data_base64, ...meta } = result;
+          if (data_base64 && supportsVision !== false) {
+            const body = { ok: true, ...meta };
+            return {
+              output: [
+                { type: 'text', text: JSON.stringify(body) },
+                { type: 'image', data: data_base64, mimeType: result.mimeType },
+              ],
+              details: body,
+            };
+          }
+          const body = {
+            ok: true,
+            ...meta,
+            ...(supportsVision === false ? { notice: 'model_no_vision' } : {}),
+          };
+          return { output: [{ type: 'text', text: JSON.stringify(body) }], details: body };
+        }
+        return okResult(result);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  });
+  return [refList, refRead];
+}
+
 export function createWorkspaceTools(host, { subagents = null, model = null } = {}) {
   const makeTool = (h, definition) => makeHostTool(h, definition, subagents);
   const getModel = typeof model === 'function' ? model : () => model;
@@ -473,6 +547,7 @@ export function createWorkspaceTools(host, { subagents = null, model = null } = 
       method: 'panelReload',
     }),
     createPanelCaptureTool(host),
+    ...createRefTools(host, getVisionSupport),
     makeTool(host, {
       name: 'git_status',
       label: 'Git Status',

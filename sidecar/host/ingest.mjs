@@ -59,7 +59,7 @@ function kindForMime(mime) {
   return null;
 }
 
-function kindForExt(ext) {
+export function kindForExt(ext) {
   if (ext === 'pdf') return 'pdf';
   if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp' || ext === 'gif') return 'image';
   if (Object.hasOwn(EXT_MIME, ext)) return 'text';
@@ -232,7 +232,7 @@ function locateAsset(root, assetId) {
 }
 
 let pdfjsPromise = null;
-function loadPdfjs() {
+export function loadPdfjs() {
   if (!pdfjsPromise) {
     pdfjsPromise = (async () => {
       const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -244,7 +244,7 @@ function loadPdfjs() {
   return pdfjsPromise;
 }
 
-function pageTextFromContent(content) {
+export function pageTextFromContent(content) {
   let text = '';
   for (const item of content?.items ?? []) {
     if (typeof item?.str !== 'string') continue;

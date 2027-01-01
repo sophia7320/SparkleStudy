@@ -443,7 +443,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       st.normalizer.info = { provider: setup.provider, modelId: setup.modelId, mode: setup.mode };
       host.setModelVision?.(Array.isArray(setup.model?.input) ? setup.model.input.includes('image') : false);
 
-      const instructions = host.buildSystemPrompt(st.subject);
+      const instructions = host.buildSystemPrompt(st.subject, st.id);
       await st.handle.configure(
         { model: { provider: setup.provider, modelId: setup.modelId }, instructions },
         BACKGROUND_CONTEXT,
@@ -623,6 +623,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       }
       states.delete(st.id);
     }
+    host.clearConversationRefs?.(found.record.conversation_id);
     found.bucket.conversations.splice(found.index, 1);
     if (found.bucket.active_conversation_id === found.record.conversation_id) {
       const last = found.bucket.conversations[found.bucket.conversations.length - 1];
@@ -659,6 +660,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       }
     }
     watches.clear();
+    host.clearAllRefs?.();
     await harness.close(BACKGROUND_CONTEXT);
   };
 

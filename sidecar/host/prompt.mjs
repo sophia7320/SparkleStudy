@@ -41,7 +41,7 @@ function listSubjectDirs(root) {
  * (AGENTS.md, SOUL.md, preferences.md) + optional <subject>/STRUCTURE.md.
  * Each injected file is capped at maxFileChars; longer files get a truncation marker.
  */
-export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PROMPT_MAX_FILE_CHARS } = {}) {
+export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PROMPT_MAX_FILE_CHARS, refs = [] } = {}) {
   const subject = resolveSubject(root, rawSubject);
   const lines = [
     '# SparkelStudy 学习助手',
@@ -53,6 +53,7 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '',
     '工具使用：',
     '- 文件读写：fs_read / fs_write / fs_edit / fs_grep / fs_list / fs_delete；所有路径相对工作区，写入立即提交并记录事件。',
+    '- 外部文件夹引用：ref_list / ref_read 只能读取当前会话由用户授权的只读外部文件夹；path 必须为相对授权根的路径。',
     '- 事件日志：event_append / event_query，读写对应科目或根目录的 .sparkel/events.jsonl。',
     '- 根文件 AGENTS.md、SOUL.md、preferences.md 由你维护，用户也可以直接编辑。',
     '- 其余工具（资源锁、面板、子代理、素材、git）按其说明使用。',
@@ -73,6 +74,13 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     const rel = `${subject}/STRUCTURE.md`;
     const structure = injectContent(path.join(root, subject, 'STRUCTURE.md'), rel, maxFileChars);
     if (structure !== null) lines.push('', `## ${rel}`, '', structure);
+  }
+  if (Array.isArray(refs) && refs.length > 0) {
+    lines.push(
+      '',
+      '当前会话授权的外部文件夹（只读：只能用 ref_list / ref_read 读取，不可修改、删除、新建或重命名其中的内容）：',
+      ...refs.map((ref) => `- ref_id=${ref.ref_id}；名称=${ref.name}；绝对路径=${ref.path}`),
+    );
   }
   return lines.join('\n');
 }
