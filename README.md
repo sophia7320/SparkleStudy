@@ -1,12 +1,13 @@
 # SparkelStudy
 
-SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、事件日志、资料摄入、子代理与 git 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
+-SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用：Tauri 2 桌面壳 + React 19/Vite 前端 + Node sidecar，由 pi（`@earendil-works/pi-ai`、`pi-agent-core`、`pi-durable`）驱动对话与工具调用。应用提供固定外壳（文件/事件浏览、聊天、设置、工作区切换）与可编程面板工作区；工作区内的 `AGENTS.md`、`SOUL.md`、`preferences.md` 以及各科目的 `STRUCTURE.md`、资料与掌握度文件由 AI 自组织维护，宿主提供文件、资源锁、面板、事件日志、资料摄入、子代理、git 与 bash 等能力。完整设计与约束见 [docs/design.md](docs/design.md)。
 
 ## 前置
 
-- Node.js ≥ 22.19、npm（自带 npm 脚本；无需全局安装 Tauri CLI，`@tauri-apps/cli` 在 devDependencies）。
-- Rust 1.95 及 cargo；**不要删除 `src-tauri/Cargo.lock`**。
-- Linux 桌面开发依赖：webkit2gtk 4.1、libsoup 3、GTK 3、Cairo 及 `pkg-config`、C 编译工具（Arch：`webkit2gtk-4.1`、`libsoup3`、`gtk3`、`cairo`、`pkgconf`、`base-devel`；Debian/Ubuntu 对应 `libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`libgtk-3-dev`、`libcairo2-dev` 等）。
+ - Node.js ≥ 22.19、npm（自带 npm 脚本；无需全局安装 Tauri CLI，`@tauri-apps/cli` 在 devDependencies）。
+ - Rust 1.95 及 cargo；**不要删除 `src-tauri/Cargo.lock`**。
+ - Linux 桌面开发依赖：webkit2gtk 4.1、libsoup 3、GTK 3、Cairo 及 `pkg-config`、C 编译工具（Arch：`webkit2gtk-4.1`、`libsoup3`、`gtk3`、`cairo`、`pkgconf`、`base-devel`；Debian/Ubuntu 对应 `libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`libgtk-3-dev`、`libcairo2-dev` 等）。
+ - 可选但推荐：`/bin/bash`（AI 的 `bash` 工具使用；缺失时命令启动返回 `E_BASH`）与 `uv` + Python 3（推荐安装 uv 管理的 Python 环境；系统提示词与工具描述推荐用 `uv run python ...` 做 PDF/表格/编码/大文件等复杂文件解析，临时依赖可用 `uv run --with <pkg> python ...`，需要时从网络取包）。缺失 uv/python 不影响文件、面板、git 等其余功能。
 
 ## 运行
 
@@ -40,10 +41,11 @@ npm run tauri dev
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）与 `node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。
+`npm test` 依次执行 `npm run build`（tsc + vite build）与 `node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/mvp1-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
+- `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载。
 
 ## 发布构建
 
@@ -59,9 +61,9 @@ npm run tauri build
 src/                      React 19 + Vite 前端（固定外壳、面板、聊天、文件/事件、设置、开发自检页）
 sidecar/
   server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、token 鉴权
-  host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git
+  host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git、bash
   pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
-  poc1-test.mjs … poc5-test.mjs, mvp1-test.mjs   测试脚本
+  poc1-test.mjs … poc5-test.mjs, bash-test.mjs, mvp1-test.mjs   测试脚本
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
 docs/design.md            设计与约束文档
@@ -73,5 +75,6 @@ docs/design.md            设计与约束文档
 - 平台原生截图未实现：当前为隐藏 WebView 尝试（Linux WebKitGTK 下不可用）+ iframe 内 rasterizer + `state` JSON 回落；回落 rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片。
 - `@earendil-works/pi-durable` 1.12.0 为精确锁版的 Experimental 依赖；升级需通过 `sidecar/pi-adapter/` 适配。
 - 面板草稿只存于 sidecar 内存，不自动保存（仅显式 `panel_save`/保存按钮落盘），sidecar 退出后草稿丢失。
-- 无 OCR：扫描版 PDF 不抽取文本；无代码沙箱执行 AI 代码（面板仅在无 same-origin、无网络权限的 iframe 中运行）。
+- 无 OCR：扫描版 PDF 不抽取文本。
+- 无代码沙箱：AI 的 `bash` 工具以当前用户身份非沙箱执行任意命令，继承宿主环境变量，可访问该用户可访问的一切路径（`cwd` 只约束工作目录）；面板仅在无 same-origin、无网络权限的 iframe 中运行。
 - 单用户、单机；git 仅本地仓库，不提供远端/推送同步；不包含多用户、家长/教师角色或系统级教学流程。

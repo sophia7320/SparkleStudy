@@ -118,6 +118,43 @@ function createPanelCaptureTool(host) {
   });
 }
 
+function createBashTool(host) {
+  return defineTool({
+    name: 'bash',
+    label: 'Bash',
+    description:
+      'Run a bash command via /bin/bash -c as the current user in its own process group (stdin is closed). NOT sandboxed: the command inherits the host environment and can access anything this user can, regardless of the workspace boundary; cwd only sets the working directory and must stay inside the workspace (default workspace root). Prefer `uv run python ...` for complex file parsing/reading (PDF, tables, encodings, large files; temporary packages via `uv run --with <pkg> python ...`). Returns {ok:true, exit_code, signal, stdout, stderr, timed_out, duration_ms, truncated, stdout_truncated, stderr_truncated}; each stream is truncated to ~200KB keeping head and tail with an omission marker. Non-zero exit codes are normal results (not errors); timeout_ms defaults to config bash_timeout_ms (60000), range 1000-600000; timeout/cancel kills the whole process group.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Bash command line executed with /bin/bash -c' },
+        cwd: {
+          type: 'string',
+          description: 'Optional working directory relative to workspace root; defaults to workspace root and must resolve inside the workspace',
+        },
+        timeout_ms: {
+          type: 'integer',
+          minimum: 1000,
+          maximum: 600000,
+          description: 'Timeout in milliseconds (1000-600000); defaults to config bash_timeout_ms (60000)',
+        },
+      },
+      required: ['command'],
+      additionalProperties: false,
+    },
+    // Our structured JSON can carry up to ~200KB per stream; keep the harness from cutting it.
+    outputLimits: { maxBytes: 1024 * 1024, maxLines: 100000, retain: 'tail' },
+    execute: async (args, api, context) => {
+      try {
+        const result = await host.bash(args ?? {}, { signal: context?.abortSignal });
+        return okResult(result);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  });
+}
+
 function createAssetReadTool(host, getVisionSupport) {
   return defineTool({
     name: 'asset_read',
@@ -473,6 +510,7 @@ export function createWorkspaceTools(host, { subagents = null, model = null } = 
       method: 'panelReload',
     }),
     createPanelCaptureTool(host),
+    createBashTool(host),
     makeTool(host, {
       name: 'git_status',
       label: 'Git Status',

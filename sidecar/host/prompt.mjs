@@ -55,11 +55,14 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 文件读写：fs_read / fs_write / fs_edit / fs_grep / fs_list / fs_delete；所有路径相对工作区，写入立即提交并记录事件。',
     '- 事件日志：event_append / event_query，读写对应科目或根目录的 .sparkel/events.jsonl。',
     '- 根文件 AGENTS.md、SOUL.md、preferences.md 由你维护，用户也可以直接编辑。',
+    '- bash：用 /bin/bash -c 执行命令，cwd 默认工作区根且必须位于工作区内，stdin 已关闭；非沙箱，以当前用户身份运行，可访问该用户可访问的一切路径；返回 exit_code、stdout、stderr、timed_out、duration_ms、truncated 等字段。',
     '- 其余工具（资源锁、面板、子代理、素材、git）按其说明使用。',
   ];
   const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);
   const subjectDirs = listSubjectDirs(root);
   lines.push(
+    '',
+    '本机工具（事实）：bash、uv、python3 可用。复杂文件解析、读取与理解（如 PDF、表格、编码、大文件）推荐用 `uv run python ...`；需要临时依赖时可用 `uv run --with <pkg> python ...`。',
     '',
     '工作区现状（宿主检测）：',
     `- 根文件：${missingRoot.length > 0 ? `缺少 ${missingRoot.join('、')}` : `${ROOT_FILES.join('、')} 均已存在`}`,

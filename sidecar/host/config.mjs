@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  DEFAULT_BASH_TIMEOUT_MS,
+  MAX_BASH_TIMEOUT_MS,
+  MIN_BASH_TIMEOUT_MS,
+} from './bash.mjs';
 import { fail } from './errors.mjs';
 import { DEFAULT_EVENTS_MAX_BYTES } from './events.mjs';
 import { DEFAULT_PROMPT_MAX_FILE_CHARS } from './prompt.mjs';
@@ -28,6 +33,15 @@ function validEventsMaxBytes(value) {
   );
 }
 
+function validBashTimeoutMs(value) {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_BASH_TIMEOUT_MS &&
+    value <= MAX_BASH_TIMEOUT_MS
+  );
+}
+
 export function appDataDir(env = process.env) {
   if (env.SPARKEL_APPDATA) return path.resolve(env.SPARKEL_APPDATA);
   return path.join(os.homedir(), '.local', 'share', 'com.sparkelstudy.app');
@@ -44,6 +58,7 @@ export function defaultConfig() {
     font_size: 16,
     prompt_max_file_chars: DEFAULT_PROMPT_MAX_FILE_CHARS,
     events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
+    bash_timeout_ms: DEFAULT_BASH_TIMEOUT_MS,
     limits: {
       max_subagents: 4,
       max_depth: 3,
@@ -114,6 +129,9 @@ export class ConfigStore {
     }
     if (!validEventsMaxBytes(this.data.events_max_bytes)) {
       this.data.events_max_bytes = base.events_max_bytes;
+    }
+    if (!validBashTimeoutMs(this.data.bash_timeout_ms)) {
+      this.data.bash_timeout_ms = base.bash_timeout_ms;
     }
     return this.data;
   }
@@ -191,6 +209,15 @@ export class ConfigStore {
         );
       }
       next.events_max_bytes = patch.events_max_bytes;
+    }
+    if (patch.bash_timeout_ms !== undefined) {
+      if (!validBashTimeoutMs(patch.bash_timeout_ms)) {
+        fail(
+          'E_INVALID_ARG',
+          `bash_timeout_ms must be an integer between ${MIN_BASH_TIMEOUT_MS} and ${MAX_BASH_TIMEOUT_MS}`,
+        );
+      }
+      next.bash_timeout_ms = patch.bash_timeout_ms;
     }
     if (patch.limits !== undefined) {
       if (typeof patch.limits !== 'object' || patch.limits === null || Array.isArray(patch.limits)) {
