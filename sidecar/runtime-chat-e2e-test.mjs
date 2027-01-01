@@ -365,6 +365,7 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'alpha.md'), 'ALPHA_CONTENT\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'beta.md'), 'BETA_CONTENT\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'md-tool.md'), '**TOOL_BOLD** and `TOOL_CODE`\n', 'utf8');
   fs.writeFileSync(
     path.join(ws, 'KNOWLEDGE.jsonl'),
     `${JSON.stringify({ id: 'k1', statement: '导数定义' })}\n${JSON.stringify({ id: 'k2', statement: '积分定义' })}\n`,
@@ -1121,6 +1122,30 @@ async function main() {
       'n5-background-loaded-thread-reconciled-after-reconnect',
       bgState.running === false && bgState.stopDisabled === true && bgState.reply === true,
       JSON.stringify(bgState),
+    );
+
+    // Tool block markdown rendering
+    await sendChat(page, 'TOOL_MD_CHECK');
+    await page.waitFor(
+      `Boolean(document.querySelector('.chat-tool .chat-tool-body .chat-md strong'))`,
+      'tool markdown rendered',
+      12000,
+    );
+    await waitIdle(page);
+    const toolMd = await page.eval(`(() => {
+      const tool = Array.from(document.querySelectorAll('.chat-tool')).filter((el) => el.querySelector('.chat-tool-name')?.textContent === 'fs_read').pop();
+      const body = tool?.querySelector('.chat-tool-body');
+      return {
+        found: Boolean(tool),
+        strong: body?.querySelector('.chat-md strong')?.textContent ?? '',
+        code: body?.querySelector('.chat-md code')?.textContent ?? '',
+        label: body?.querySelector('.chat-tool-line')?.textContent?.includes('参数：') ?? false,
+      };
+    })()`);
+    check(
+      'tool-block-markdown-rendered',
+      toolMd.found && toolMd.strong === 'TOOL_BOLD' && toolMd.code === 'TOOL_CODE' && toolMd.label,
+      JSON.stringify(toolMd),
     );
   } finally {
     if (chrome) await chrome.stop().catch(() => {});

@@ -181,7 +181,13 @@ function readBase64(file: File): Promise<string> {
   return promise;
 }
 
-function ToolBlock({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
+function ToolBlock({
+  item,
+  base,
+}: {
+  item: Extract<Item, { kind: 'tool' }>;
+  base: string | null;
+}) {
   const [open, setOpen] = useState(item.status === 'running' || item.status === 'error');
   return (
     <details
@@ -195,8 +201,18 @@ function ToolBlock({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
         <span className="chat-tool-args">{item.argsSummary}</span>
       </summary>
       <div className="chat-tool-body">
-        {item.argsSummary && <div className="chat-tool-line">参数：{item.argsSummary}</div>}
-        {item.resultSummary && <div className="chat-tool-line">结果：{item.resultSummary}</div>}
+        {item.argsSummary && (
+          <div className="chat-tool-line">
+            <span className="chat-tool-label">参数：</span>
+            <MarkdownText text={item.argsSummary} base={base} />
+          </div>
+        )}
+        {item.resultSummary && (
+          <div className="chat-tool-line">
+            <span className="chat-tool-label">结果：</span>
+            <MarkdownText text={item.resultSummary} base={base} />
+          </div>
+        )}
         {item.error && <div className="chat-tool-error">{item.error}</div>}
         {item.images?.map((img, i) => (
           <img
@@ -1532,7 +1548,7 @@ export function ChatPage({
             );
           }
           if (item.kind === 'tool') {
-            return <ToolBlock key={item.key} item={item} />;
+            return <ToolBlock key={item.key} item={item} base={base} />;
           }
           if (item.kind === 'subagent') {
             return (

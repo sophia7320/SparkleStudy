@@ -151,6 +151,13 @@ export function installChatFauxScript(faux) {
       return stop(`BASH_RESULT:${results[0]?.text ?? ''}`);
     }
 
+    if (userText.startsWith('TOOL_MD_CHECK')) {
+      if (results.length === 0) {
+        return toolUse(fauxToolCall('fs_read', { path: 'md-tool.md' }));
+      }
+      return stop(`TOOL_MD_RESULT:${results[0]?.text ?? ''}`);
+    }
+
     if (userText.startsWith('BASH_CANCEL_CHECK')) {
       if (results.length === 0) {
         return toolUse(fauxToolCall('bash', { command: 'sleep 31.737 & wait' }));
