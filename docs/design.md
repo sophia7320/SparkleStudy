@@ -210,6 +210,14 @@ logs/sidecar.log
 - **保存/版本**：保存按钮调 `panel_save`；成功后 tab 版本号刷新、脏标记清除；失败显示错误码与原因（`E_LOCK_TIMEOUT` 提示“面板正被 AI 写入”）。
 - **停止**：顶栏“停止”调 `POST /rpc/run.cancel {run_id}`；正在流的消息标注“已取消”，子代理级联取消，未保存草稿保留。
 - **聊天**：自写消息流；消息气泡、可折叠工具调用块（name/args 摘要/状态/结果摘要，图片结果内联缩略图）、附件卡片、错误行内展示可重试。
+- **聊天 Markdown 渲染**：助手消息经 `MarkdownText`（`src/shell/MarkdownText.tsx`）渲染，按消息 `React.memo`，历史消息不随流式增量重解析；不启用 rehype-raw，原始 HTML 标签按文本转义显示，不执行脚本或事件属性。
+  - 代码块：`rehype-highlight`（`highlight.js` common 语言集，关闭自动检测）语法高亮，Mocha/Latte 分别提供 Catppuccin 令牌颜色；代码块头部显示语言标签、「换行」切换与「复制」按钮（复制成功/失败反馈）；代码区横向滚动并限制最大高度；行内 code 使用独立背景/边框样式。流式未闭合围栏按尾部代码块稳定渲染。
+  - GFM：`remark-gfm` 提供表格（对齐、单元格换行、外层容器横向滚动）、任务列表（checkbox 禁用）、删除线、自动链接与脚注（引用/回链跳转只滚动 `.chat-stream` 并以 `history.replaceState` 更新片段，不移动外壳滚动位置）；标题 h1–h6 样式限定在 `.chat-md` 内，不劫持全局标题层级，并补齐嵌套列表、引用、分隔线、粗斜体样式。
+  - 数学：`remark-math` + `rehype-katex` 渲染 `$...$`、`$$...$$`；`normalizeMathDelimiters` 在解析前把 `\(...\)`、`\[...\]` 转为数学定界符，扫描时跳过 fenced code、inline code 与反斜杠转义，并整段跳过已闭合的 `$`/`$$` 数学内容；未闭合的 `\(`、`\[`、`$$` 保持字面文本（流式中 `$$` 不吞掉后续内容），闭合后再渲染；KaTeX 颜色继承消息文本。
+  - Mermaid：` ```mermaid ` 流式期间显示待渲染代码块（不调用 mermaid），消息完成后渲染；`mermaid` 通过动态 `import('mermaid')` 拆为懒加载 chunk，不进入主包；配置 `securityLevel: 'strict'`、`suppressErrorRendering: true`，不绑定 click 回调，仅注入 mermaid v13 内置 allow-list 生成的 SVG；主题颜色取自当前 CSS 变量并在 Mocha/Latte 切换时重渲染；渲染失败回退原代码并显示错误摘要。
+  - 链接与安全：仅 `http:`/`https:` 链接渲染为外链（`target="_blank" rel="noopener noreferrer"`），`#fragment` 为页内锚点/脚注；`javascript:`、`data:` 与其他协议显示为不可点击文本。Tauri 主窗口配置 `onNewWindow: allowDefault` 且 `urls` 仅允许 `http://*`、`https://*`，外链在独立新窗口打开，不导航主应用页；未引入 opener 插件。Tauri `security.csp` 仍为 `null`，Markdown 自身不发起远程资源加载。
+  - 图片：仅允许工作区相对路径，经 `user_read` 读取图片并转为 data URL（≤12 MB，按路径模块级缓存）；`http(s)`、协议相对、`data:` 与含 `..` 的越界路径一律不加载，显示 alt 与原因占位；显示限制 `max-width: 100%`、`max-height: min(60vh, 480px)`，加载失败显示占位。
+  - 字号与主题：Markdown 全部使用主题 CSS 变量与 rem/em，随 `--font-size-base`（12–22 px）与 `data-theme`（Mocha/Latte）变化；复制、换行、链接、脚注交互在两主题和字号范围内可用。
 - **字号**：设置弹窗提供「界面字号」（12–22 px，整数/数值输入，默认 16），保存经 `config.update` 写入 `font_size` 并持久化；前端以根字号 CSS 变量 `--font-size-base` 驱动 `html` 字号，其余界面文本统一使用 rem/em，保存后即时生效（不重启），刷新/切换标签后保持；覆盖顶栏、侧栏文件树、文件查看/编辑、事件页、聊天消息（含 Markdown）、工具块与输入框；面板 iframe 内 AI 编写的 HTML 不随调。Mocha/Latte 两主题共用该变量。
 - **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
 - **聊天会话**：顶栏科目下拉显示当前科目名；聊天页顶部显示当前科目 + 会话下拉（该科目会话列表，持久化上次选中项）+「新建会话」按钮。切换科目/会话只切换当前展示的会话：未加载过的会话向 `chat.history` 拉取，已访问过的会话在内存中按 conversation_id 分桶缓存并继续接收 SSE 更新，切回时保留历史与运行中状态；流式事件按 conversation_id + run_id 路由到对应会话桶，别的会话的 delta 不会画进当前聊天页；后台运行结束或切回时该会话状态正确。发送携带当前 conversation_id，`chat.run` 只在该会话运行；`chat.reset` 只重置当前会话。
@@ -239,6 +247,7 @@ POC 1–6 已跑通。
 
 - **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
 - **测试接口与自检页**：`/poc/run`、`/poc/events` 与 `POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS` 环境变量仅用于 poc1/poc3/poc4 测试（faux provider）；不存在 POC 演示 UI、`/poc/info` 与 `/poc/client-report` 路由。开发自检页 `VerifyApp`（`src/VerifyApp.tsx`、`src/verify.ts` 三项自检）仅在 `?verify=1` 或 `VITE_AUTOCLOSE=1` 时挂载。
+- **聊天 Markdown 验证**：headless Chromium + mock sidecar 检查代码高亮/复制/换行、表格对齐/换行/窄屏横向滚动、任务列表、脚注跳转、`$`/`$$`/`\(...\)`/`\[...\]` 数学与代码内排除、Mermaid 渲染/失败回退/注入拦截、外链属性与危险链接拦截、工作区图片与远程/缺失/越界图片占位、原始 HTML 不执行、流式半截 Markdown 与未闭合公式稳定、Mocha/Latte 截图与 12–22 px 字号；结果见 `verification/markdown-results.json` 与 `verification/markdown-*.png`。
 
 1. **pi 接入**（已通过）：三包精确锁版跑通带工具调用的对话；provider 切换（mock/faux 与至少一个真实 provider）成功；pi-durable 重启后恢复会话并跳过已完成工具；`openNodeJsonlStorage`（JSONL + fsync）与 `harness.resume()` 生效。
 2. **资源模型**（已通过）：两 writer 争同一路径 → 第二者排队超时 `E_LOCK_TIMEOUT`；租约心跳超 60s 自动释放；`fs_read(mode:"live")` 在写入中读到临时内容；崩溃后 orphan 处理；版本号递增正确。

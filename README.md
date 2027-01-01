@@ -34,6 +34,10 @@ npm run tauri dev
 
 模型与提供商目录来自 pi-ai 内置注册表（`providers.list`）。开发/测试还内置 `faux` 测试 provider（非真实模型）。
 
+### 聊天 Markdown 渲染
+
+聊天助手消息支持 GFM（表格、任务列表、删除线、自动链接、脚注）、KaTeX 数学（`$...$`、`$$...$$`、`\(...\)`、`\[...\]`）、`rehype-highlight` 代码高亮与代码块复制/换行（`highlight.js` common 语言集），以及按需加载的 Mermaid（`securityLevel: strict`，失败回退源码）。原始 HTML 不渲染为标签；外链在独立新窗口打开（Tauri `onNewWindow` 白名单仅允许 HTTP/HTTPS，不导航主页面）；Markdown 图片仅支持工作区相对路径（经 `user_read` 读取为 data URL），远程图片默认不加载。`mermaid` 通过动态 import 拆为独立懒加载 chunk，不进入主包。
+
 ## 测试
 
 ```bash
@@ -44,6 +48,7 @@ npm test
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
+- 聊天 Markdown 渲染的 headless Chromium（mock sidecar）检查结果与截图见 `verification/markdown-results.json` 与 `verification/markdown-*.png`。
 
 ## 发布构建
 

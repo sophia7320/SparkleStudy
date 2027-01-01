@@ -17,7 +17,11 @@
         "title": "SparkelStudy · Minimal Verification",
         "width": 1240,
         "height": 860,
-        "resizable": true
+        "resizable": true,
+        "onNewWindow": {
+          "action": "allowDefault",
+          "urls": ["https://*", "http://*"]
+        }
       }
     ],
     "security": {
