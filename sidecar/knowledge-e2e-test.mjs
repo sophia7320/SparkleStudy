@@ -303,6 +303,29 @@ async function clickSelector(page, selectorExpr) {
   if (!ok) throw new Error(`click target not found: ${selectorExpr}`);
 }
 
+async function pressKey(page, key) {
+  const info = {
+    Enter: { code: 'Enter', vk: 13, text: '\r' },
+    ' ': { code: 'Space', vk: 32, text: ' ' },
+  }[key];
+  if (!info) throw new Error(`unsupported key: ${key}`);
+  await page.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key,
+    code: info.code,
+    text: info.text,
+    windowsVirtualKeyCode: info.vk,
+    nativeVirtualKeyCode: info.vk,
+  });
+  await page.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key,
+    code: info.code,
+    windowsVirtualKeyCode: info.vk,
+    nativeVirtualKeyCode: info.vk,
+  });
+}
+
 async function setField(page, selectorExpr, value) {
   const ok = await page.eval(`(() => {
     const el = ${selectorExpr};
@@ -368,6 +391,7 @@ const MATH_LINES = [
     detail: 'math/notes/derivative.md',
     panel: 'math/derivative.html',
     tags: ['微积分'],
+    path: ['微积分', '导数'],
     links: [
       { to: 'k2', type: 'related' },
       { to: 'ghost', type: 'prereq' },
@@ -377,9 +401,10 @@ const MATH_LINES = [
     id: 'k2',
     statement: '极限描述趋近行为',
     tags: ['微积分'],
+    path: ['微积分'],
     links: [{ to: 'k1', type: 'contrast' }],
   }),
-  JSON.stringify({ id: 'k3', statement: '孤立知识点', tags: ['代数'] }),
+  JSON.stringify({ id: 'k3', statement: '孤立知识点', tags: ['代数'], path: ['代数'], parent: 'k2' }),
 ];
 
 async function main() {
@@ -476,6 +501,133 @@ async function main() {
       `statements=${statements.join('|')} group=${groupTitle}/${groupFile}`,
     );
 
+    // ---------- default tree view: categories + parent children ----------
+    const treeInfo = await page.eval(`(() => {
+      const daoCat = document.querySelector('.knowledge-cat[data-cat-path="微积分/导数"]');
+      return {
+        hasTree: Boolean(document.querySelector('[data-testid="knowledge-tree"]')),
+        viewSelected: [...document.querySelectorAll('.knowledge-view-switch button')]
+          .find((b) => b.getAttribute('aria-selected') === 'true')?.textContent.trim(),
+        cats: [...document.querySelectorAll('.knowledge-cat')].map((el) => ({
+          path: el.getAttribute('data-cat-path'),
+          expanded: el.getAttribute('aria-expanded'),
+        })),
+        k1UnderDao: Boolean(daoCat?.closest('.knowledge-tree-cat')?.querySelector('[data-knowledge-id="k1"]')),
+        k3UnderK2: Boolean(
+          document.querySelector('[data-knowledge-id="k2"]')?.closest('.knowledge-tree-node')
+            ?.querySelector('.knowledge-tree-children [data-knowledge-id="k3"]'),
+        ),
+        tk3: document.querySelectorAll('.knowledge-toggle[data-toggle-key="math::k3"]').length,
+      };
+    })()`);
+    check(
+      'e2e-tree-default',
+      treeInfo.hasTree &&
+        treeInfo.viewSelected === '树' &&
+        treeInfo.cats.map((c) => c.path).join('|') === '微积分|微积分/导数' &&
+        treeInfo.cats.every((c) => c.expanded === 'true') &&
+        treeInfo.k1UnderDao &&
+        treeInfo.k3UnderK2 &&
+        treeInfo.tk3 === 0,
+      JSON.stringify(treeInfo),
+    );
+
+    // expand / collapse via click
+    await clickSelector(page, `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')`);
+    await page.waitFor(
+      `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.getAttribute('aria-expanded') === 'false' &&
+       document.querySelectorAll('.knowledge-item').length === 0`,
+      'collapse root category hides all items',
+    );
+    await clickSelector(page, `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')`);
+    await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 3`, 'expand root category');
+    await clickSelector(page, `document.querySelector('.knowledge-toggle[data-toggle-key="math::k2"]')`);
+    await page.waitFor(
+      `document.querySelector('.knowledge-toggle[data-toggle-key="math::k2"]')?.getAttribute('aria-expanded') === 'false' &&
+       document.querySelectorAll('.knowledge-item').length === 2 &&
+       !document.querySelector('[data-knowledge-id="k3"]')`,
+      'collapse parent knowledge hides child',
+    );
+    await clickSelector(page, `document.querySelector('.knowledge-toggle[data-toggle-key="math::k2"]')`);
+    await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 3`, 'expand parent knowledge');
+
+    // keyboard Enter / Space toggles
+    await page.eval(`document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.focus()`);
+    await pressKey(page, 'Enter');
+    await page.waitFor(
+      `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.getAttribute('aria-expanded') === 'false'`,
+      'Enter collapses category',
+    );
+    await pressKey(page, ' ');
+    await page.waitFor(
+      `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.getAttribute('aria-expanded') === 'true' &&
+       document.querySelectorAll('.knowledge-item').length === 3`,
+      'Space expands category',
+    );
+    await page.eval(`document.querySelector('.knowledge-toggle[data-toggle-key="math::k2"]')?.focus()`);
+    await pressKey(page, ' ');
+    await page.waitFor(
+      `document.querySelector('.knowledge-toggle[data-toggle-key="math::k2"]')?.getAttribute('aria-expanded') === 'false' &&
+       !document.querySelector('[data-knowledge-id="k3"]')`,
+      'Space collapses knowledge children',
+    );
+    await pressKey(page, 'Enter');
+    await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 3`, 'Enter expands knowledge children');
+    check('e2e-tree-expand-collapse-keyboard', true, 'click + Enter/Space toggles category and parent child');
+
+    // filter on tree keeps ancestors, force-expands, restores collapse state
+    await clickSelector(page, `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')`);
+    await page.waitFor(
+      `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.getAttribute('aria-expanded') === 'false'`,
+      'collapse before filter',
+    );
+    await setField(page, `document.querySelector('.knowledge-search')`, '极限');
+    await page.waitFor(
+      `document.querySelectorAll('.knowledge-item').length === 1 &&
+       Boolean(document.querySelector('[data-knowledge-id="k2"]'))`,
+      'tree search keeps matched k2',
+    );
+    const treeSearch1 = await page.eval(`({
+      expanded: document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.getAttribute('aria-expanded'),
+      cats: [...document.querySelectorAll('.knowledge-cat')].map((el) => el.getAttribute('data-cat-path')),
+      ids: [...document.querySelectorAll('.knowledge-item')].map((el) => el.getAttribute('data-knowledge-id')),
+      count: document.querySelector('[data-testid="knowledge-count"]')?.textContent,
+    })`);
+    await setField(page, `document.querySelector('.knowledge-search')`, '代数');
+    await page.waitFor(
+      `document.querySelectorAll('.knowledge-item:not([data-ancestor="true"])').length === 1 &&
+       Boolean(document.querySelector('[data-knowledge-id="k3"]'))`,
+      'tree search keeps ancestor k2 for k3',
+    );
+    const treeSearch2 = await page.eval(`({
+      expanded: document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.getAttribute('aria-expanded'),
+      cats: [...document.querySelectorAll('.knowledge-cat')].map((el) => el.getAttribute('data-cat-path')),
+      matched: [...document.querySelectorAll('.knowledge-item:not([data-ancestor="true"])')].map((el) => el.getAttribute('data-knowledge-id')),
+      ancestors: [...document.querySelectorAll('.knowledge-item[data-ancestor="true"]')].map((el) => el.getAttribute('data-knowledge-id')),
+      count: document.querySelector('[data-testid="knowledge-count"]')?.textContent,
+    })`);
+    await setField(page, `document.querySelector('.knowledge-search')`, '');
+    await page.waitFor(
+      `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')?.getAttribute('aria-expanded') === 'false' &&
+       document.querySelectorAll('.knowledge-item').length === 0`,
+      'clearing search restores collapsed state',
+    );
+    await clickSelector(page, `document.querySelector('.knowledge-cat[data-cat-path="微积分"]')`);
+    await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 3`, 're-expand after filter');
+    check(
+      'e2e-tree-filter-ancestors',
+      treeSearch1.expanded === 'true' &&
+        treeSearch1.cats.join('|') === '微积分' &&
+        treeSearch1.ids.join('|') === 'k2' &&
+        (treeSearch1.count ?? '').includes('1 / 3') &&
+        treeSearch2.expanded === 'true' &&
+        treeSearch2.cats.join('|') === '微积分' &&
+        treeSearch2.matched.join('|') === 'k3' &&
+        treeSearch2.ancestors.join('|') === 'k2' &&
+        (treeSearch2.count ?? '').includes('1 / 3'),
+      `search1=${JSON.stringify(treeSearch1)} search2=${JSON.stringify(treeSearch2)}`,
+    );
+
     const actionState = await page.eval(`(() => {
       const row = (id) => document.querySelector('.knowledge-item[data-knowledge-id="' + id + '"]');
       const btn = (id, action) => row(id)?.querySelector('[data-action="' + action + '"]');
@@ -533,14 +685,22 @@ async function main() {
     await setField(page, `document.querySelector('.knowledge-search')`, '');
     await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 3`, 'search cleared');
     await setField(page, `document.querySelector('.knowledge-tag-filter')`, '代数');
-    await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 1`, 'tag filter 1');
-    const tagStatement = await page.eval(`document.querySelector('.knowledge-item .knowledge-statement')?.textContent`);
+    await page.waitFor(
+      `document.querySelectorAll('.knowledge-item:not([data-ancestor="true"])').length === 1`,
+      'tag filter 1',
+    );
+    const tagStatement = await page.eval(
+      `document.querySelector('.knowledge-item:not([data-ancestor="true"]) .knowledge-statement')?.textContent`,
+    );
+    const tagAncestor = await page.eval(
+      `document.querySelector('.knowledge-item[data-ancestor="true"]')?.getAttribute('data-knowledge-id')`,
+    );
     await setField(page, `document.querySelector('.knowledge-tag-filter')`, '');
     await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 3`, 'tag cleared');
     check(
       'e2e-list-filters',
-      searchStatement === '极限描述趋近行为' && tagStatement === '孤立知识点',
-      `search=${searchStatement} tag=${tagStatement}`,
+      searchStatement === '极限描述趋近行为' && tagStatement === '孤立知识点' && tagAncestor === 'k2',
+      `search=${searchStatement} tag=${tagStatement} ancestor=${tagAncestor}`,
     );
 
     // links click: outlink k2 -> select, backlink k1 -> select, unresolved stays
@@ -878,7 +1038,7 @@ async function main() {
     await page.waitFor(`document.querySelectorAll('.knowledge-item').length === 3`, 'list rows before refresh');
     fs.appendFileSync(
       path.join(ws, 'math', 'KNOWLEDGE.jsonl'),
-      `${JSON.stringify({ id: 'k4', statement: '运行结束后刷新的知识点' })}\n`,
+      `${JSON.stringify({ id: 'k4', statement: '运行结束后刷新的知识点', path: ['孤立分类'], parent: '不存在的父级' })}\n`,
       'utf8',
     );
     const holdRun = await rpc.ok('chat.run', {
@@ -894,10 +1054,17 @@ async function main() {
     const refreshStatements = await page.eval(
       `[...document.querySelectorAll('.knowledge-item .knowledge-statement')].map((el) => el.textContent)`,
     );
+    const hierarchyWarn = await page.eval(`({
+      code: document.querySelector('[data-knowledge-id="k4"] [data-hierarchy-warnings]')?.getAttribute('data-hierarchy-warnings'),
+      status: document.querySelector('.knowledge-status')?.textContent ?? '',
+    })`);
     check(
       'e2e-refresh-after-run-end',
-      refreshStatements.includes('运行结束后刷新的知识点') && Boolean(holdRun.run_id),
-      `rows=${refreshStatements.length}`,
+      refreshStatements.includes('运行结束后刷新的知识点') &&
+        Boolean(holdRun.run_id) &&
+        hierarchyWarn.code === 'parent_missing' &&
+        hierarchyWarn.status.includes('层级字段'),
+      `rows=${refreshStatements.length} warn=${JSON.stringify(hierarchyWarn)}`,
     );
 
     // all subjects toggle: grouped list + graph across subjects

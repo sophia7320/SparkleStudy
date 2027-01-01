@@ -69,7 +69,7 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
@@ -118,7 +118,7 @@ docs/design.md            设计与约束文档
 - 无 OCR：扫描版 PDF 不抽取文本。
 - 无代码沙箱：AI 的 `bash` 工具以当前用户身份非沙箱执行任意命令，继承宿主环境变量，可访问该用户可访问的一切路径（`cwd` 只约束工作目录）；面板仅在无 same-origin、无网络权限的 iframe 中运行。
 - 单用户、单机；git 仅本地仓库，不提供远端/推送同步；不包含多用户、家长/教师角色或系统级教学流程。
-- 知识点固定文件 `KNOWLEDGE.jsonl` 由 AI 通过 `fs_*` 维护，宿主只读解析且不提供写 RPC；`links` 仅支持同科目引用（跨科目不支持），悬空链接保留并标记为未解析；知识点视图无第三方图布局依赖（确定性力导向布局）。
+- 知识点固定文件 `KNOWLEDGE.jsonl` 由 AI 通过 `fs_*` 维护，宿主只读解析且不提供写 RPC；`links` 仅支持同科目引用（跨科目不支持），悬空链接保留并标记为未解析；可选 `path`（最多 8 段、每段 ≤64 字符）与 `parent`（同科目知识点 id）用于组织层级，非法字段忽略，`parent` 悬空/自引用/成环时降级为顶层并标记警告；知识点页默认树视图，另提供列表与无第三方依赖的确定性力导向图视图。
 - 知识点端到端测试需要本机可用的 headless Chromium（`/usr/bin/google-chrome-stable` 或 `CHROME_BIN`）。
 - 思考等级的实际效果取决于模型是否支持推理；无推理能力的模型或不支持 `xhigh`/`max` 的模型由 pi-ai 自动降级或忽略，界面上仍可保存任意允许值。
 - 外部文件夹引用授权为会话级临时内存授权，sidecar 重启后清空；不提供上传/复制外部文件夹、公开网络访问或 OCR。

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { rpc, SidecarRpcError } from '../sidecar-rpc';
 import { KnowledgeGraph, type GraphEdge, type GraphNode } from './KnowledgeGraph';
 
@@ -25,6 +26,9 @@ interface KnowledgeItem {
   tags: string[];
   links: KnowledgeLink[];
   backlinks: KnowledgeBacklink[];
+  path: string[];
+  parent: string | null;
+  hierarchy_warnings: string[];
   created_at: string | null;
   updated_at: string | null;
 }
@@ -37,6 +41,7 @@ interface KnowledgeGroup {
   skipped: number;
   invalid_paths: number;
   invalid_links: number;
+  invalid_hierarchy: number;
 }
 
 interface ListResponse {
@@ -48,6 +53,7 @@ interface ListResponse {
   skipped?: number;
   invalid_paths?: number;
   invalid_links?: number;
+  invalid_hierarchy?: number;
   groups?: KnowledgeGroup[];
 }
 
@@ -68,27 +74,167 @@ interface Props {
   onError?: (message: string) => void;
 }
 
+interface TreeItemNode {
+  type: 'item';
+  key: string;
+  row: Row;
+  children: TreeNode[];
+}
+
+interface TreeCatNode {
+  type: 'cat';
+  key: string;
+  label: string;
+  path: string[];
+  children: TreeNode[];
+}
+
+type TreeNode = TreeItemNode | TreeCatNode;
+
+interface TreeBuild {
+  roots: TreeNode[];
+  ancestors: Map<string, string[]>;
+}
+
+interface TreeEntry {
+  group: KnowledgeGroup;
+  full: TreeBuild;
+  roots: TreeNode[];
+  total: number;
+  matchedCount: number;
+}
+
+const HIERARCHY_WARNING_LABELS: Record<string, string> = {
+  path_invalid: 'path 无效已忽略',
+  parent_invalid: 'parent 无效已忽略',
+  parent_missing: 'parent 不存在，已降级顶层',
+  parent_self: 'parent 自引用，已降级顶层',
+  parent_cycle: 'parent 成环，已降级顶层',
+};
+
+function hierarchyWarningText(codes: string[]): string {
+  return codes.map((code) => HIERARCHY_WARNING_LABELS[code] ?? code).join('；');
+}
+
 function rowKey(subject: string | null, id: string): string {
   return `${subject ?? ''}::${id}`;
+}
+
+function categoryKey(subject: string | null, segments: string[]): string {
+  return `cat::${subject ?? ''}::${segments.join('\u001F')}`;
 }
 
 function subjectLabel(subject: string | null): string {
   return subject ?? '根（无科目）';
 }
 
+function normalizeItem(item: KnowledgeItem): KnowledgeItem {
+  return {
+    ...item,
+    path: Array.isArray(item.path) ? item.path : [],
+    parent: typeof item.parent === 'string' ? item.parent : null,
+    hierarchy_warnings: Array.isArray(item.hierarchy_warnings) ? item.hierarchy_warnings : [],
+  };
+}
+
 function normalizeGroups(res: ListResponse, currentSubject: string | null): KnowledgeGroup[] {
-  if (res.all === true) return res.groups ?? [];
+  if (res.all === true) {
+    return (res.groups ?? []).map((group) => ({
+      ...group,
+      items: (group.items ?? []).map(normalizeItem),
+      invalid_hierarchy: group.invalid_hierarchy ?? 0,
+    }));
+  }
   return [
     {
       subject: res.subject ?? currentSubject,
       file: res.file ?? 'KNOWLEDGE.jsonl',
       exists: res.exists === true,
-      items: res.items ?? [],
+      items: (res.items ?? []).map(normalizeItem),
       skipped: res.skipped ?? 0,
       invalid_paths: res.invalid_paths ?? 0,
       invalid_links: res.invalid_links ?? 0,
+      invalid_hierarchy: res.invalid_hierarchy ?? 0,
     },
   ];
+}
+
+function buildTree(rows: Row[], subject: string | null): TreeBuild {
+  const roots: TreeNode[] = [];
+  const itemNodes = new Map<string, TreeItemNode>();
+  const parentById = new Map<string, string | null>();
+  for (const row of rows) {
+    itemNodes.set(row.id, { type: 'item', key: row.key, row, children: [] });
+    parentById.set(row.id, row.parent);
+  }
+  const categoryNodes = new Map<string, TreeCatNode>();
+  const ancestors = new Map<string, string[]>();
+
+  const createsCycle = (id: string, parentId: string): boolean => {
+    let cursor: string | null | undefined = parentId;
+    const seen = new Set<string>();
+    while (cursor) {
+      if (cursor === id) return true;
+      if (seen.has(cursor)) return true;
+      seen.add(cursor);
+      cursor = parentById.get(cursor) ?? null;
+    }
+    return false;
+  };
+
+  const placeUnderCategories = (node: TreeItemNode, segments: string[]): void => {
+    let list = roots;
+    const prefix: string[] = [];
+    for (const segment of segments) {
+      prefix.push(segment);
+      const key = categoryKey(subject, prefix);
+      let category = categoryNodes.get(key);
+      if (!category) {
+        category = { type: 'cat', key, label: segment, path: [...prefix], children: [] };
+        categoryNodes.set(key, category);
+        list.push(category);
+      }
+      list = category.children;
+    }
+    list.push(node);
+  };
+
+  for (const row of rows) {
+    const node = itemNodes.get(row.id);
+    if (!node) continue;
+    const parentNode = row.parent && row.parent !== row.id ? itemNodes.get(row.parent) : undefined;
+    if (parentNode && !createsCycle(row.id, row.parent as string)) {
+      parentNode.children.push(node);
+      continue;
+    }
+    placeUnderCategories(node, row.path);
+  }
+
+  const walk = (nodes: TreeNode[], trail: string[]): void => {
+    for (const node of nodes) {
+      if (node.type === 'item') {
+        ancestors.set(node.key, trail);
+        walk(node.children, [...trail, node.key]);
+      } else {
+        walk(node.children, [...trail, node.key]);
+      }
+    }
+  };
+  walk(roots, []);
+  return { roots, ancestors };
+}
+
+function pruneTree(nodes: TreeNode[], matched: Set<string>): TreeNode[] {
+  const kept: TreeNode[] = [];
+  for (const node of nodes) {
+    const children = pruneTree(node.children, matched);
+    if (node.type === 'item') {
+      if (matched.has(node.key) || children.length > 0) kept.push({ ...node, children });
+    } else if (children.length > 0) {
+      kept.push({ ...node, children });
+    }
+  }
+  return kept;
 }
 
 export function KnowledgePage({
@@ -107,10 +253,11 @@ export function KnowledgePage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [allMode, setAllMode] = useState(false);
-  const [view, setView] = useState<'list' | 'graph'>('list');
+  const [view, setView] = useState<'tree' | 'list' | 'graph'>('tree');
   const [query, setQuery] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [refreshSeq, setRefreshSeq] = useState(0);
 
   useEffect(() => {
@@ -158,6 +305,7 @@ export function KnowledgePage({
   }, [rows]);
 
   const effectiveTag = allTags.includes(tagFilter) ? tagFilter : '';
+  const hasFilter = query.trim().length > 0 || effectiveTag.length > 0;
 
   const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -172,6 +320,8 @@ export function KnowledgePage({
     });
   }, [rows, query, effectiveTag]);
 
+  const matchedKeys = useMemo(() => new Set(visibleRows.map((row) => row.key)), [visibleRows]);
+
   const visibleGroups = useMemo(
     () =>
       groups
@@ -181,6 +331,24 @@ export function KnowledgePage({
         }))
         .filter((group) => group.rows.length > 0),
     [groups, visibleRows],
+  );
+
+  const treeEntries = useMemo<TreeEntry[]>(
+    () =>
+      groups
+        .map((group) => {
+          const groupRows = rows.filter((row) => row.subject === group.subject);
+          const full = buildTree(groupRows, group.subject);
+          return {
+            group,
+            full,
+            roots: hasFilter ? pruneTree(full.roots, matchedKeys) : full.roots,
+            total: groupRows.length,
+            matchedCount: groupRows.filter((row) => matchedKeys.has(row.key)).length,
+          };
+        })
+        .filter((entry) => entry.roots.length > 0),
+    [groups, rows, hasFilter, matchedKeys],
   );
 
   const selectedRow = selectedKey ? (rows.find((row) => row.key === selectedKey) ?? null) : null;
@@ -223,10 +391,29 @@ export function KnowledgePage({
   const skippedTotal = groups.reduce((n, g) => n + g.skipped, 0);
   const invalidPathsTotal = groups.reduce((n, g) => n + g.invalid_paths, 0);
   const invalidLinksTotal = groups.reduce((n, g) => n + g.invalid_links, 0);
+  const invalidHierarchyTotal = groups.reduce((n, g) => n + g.invalid_hierarchy, 0);
   const fileLabel = groups.length === 1 ? groups[0].file : 'KNOWLEDGE.jsonl';
 
-  const selectAndScroll = (key: string) => {
+  const toggleCollapsed = (key: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const selectAndScroll = (key: string, fromSubject: string | null) => {
     setSelectedKey(key);
+    const ancestors = treeEntries.find((entry) => entry.group.subject === fromSubject)?.full.ancestors.get(key);
+    if (ancestors && ancestors.length > 0) {
+      setCollapsed((prev) => {
+        if (!ancestors.some((a) => prev.has(a))) return prev;
+        const next = new Set(prev);
+        for (const a of ancestors) next.delete(a);
+        return next;
+      });
+    }
     if (typeof requestAnimationFrame !== 'function') return;
     requestAnimationFrame(() => {
       const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(key) : key.replace(/"/g, '\\"');
@@ -238,7 +425,7 @@ export function KnowledgePage({
   const jumpTo = (fromSubject: string | null, id: string, unresolved?: boolean) => {
     if (unresolved) return;
     const target = rows.find((row) => row.subject === fromSubject && row.id === id);
-    if (target) selectAndScroll(target.key);
+    if (target) selectAndScroll(target.key, fromSubject);
   };
 
   const renderActions = (row: Row, scope: 'row' | 'detail') => (
@@ -284,6 +471,206 @@ export function KnowledgePage({
     </div>
   );
 
+  const renderTreeNodes = (nodes: TreeNode[], filtering: boolean): ReactNode[] =>
+    nodes.map((node) => {
+      if (node.type === 'cat') {
+        const expanded = filtering || !collapsed.has(node.key);
+        return (
+          <div key={node.key} className="knowledge-tree-node knowledge-tree-cat" data-cat-key={node.key}>
+            <button
+              type="button"
+              className="knowledge-cat"
+              data-cat-path={node.path.join('/')}
+              aria-expanded={expanded}
+              aria-label={`${node.label} 分类`}
+              disabled={filtering}
+              onClick={() => toggleCollapsed(node.key)}
+            >
+              <span className="knowledge-chevron" aria-hidden="true">
+                {expanded ? '▾' : '▸'}
+              </span>
+              <span className="knowledge-cat-label">{node.label}</span>
+            </button>
+            {expanded && (
+              <div className="knowledge-tree-children">{renderTreeNodes(node.children, filtering)}</div>
+            )}
+          </div>
+        );
+      }
+      const hasChildren = node.children.length > 0;
+      const expanded = filtering || !collapsed.has(node.key);
+      const ancestor = filtering && !matchedKeys.has(node.key);
+      return (
+        <div key={node.key} className="knowledge-tree-node" data-tree-key={node.key}>
+          {renderKnowledgeItem(node.row, {
+            hasChildren,
+            expanded,
+            filtering,
+            ancestor,
+            onToggle: () => toggleCollapsed(node.key),
+          })}
+          {hasChildren && expanded && (
+            <div className="knowledge-tree-children">{renderTreeNodes(node.children, filtering)}</div>
+          )}
+        </div>
+      );
+    });
+
+  const renderKnowledgeItem = (
+    row: Row,
+    tree?: { hasChildren: boolean; expanded: boolean; filtering: boolean; ancestor: boolean; onToggle: () => void },
+  ) => {
+    const body = (
+      <div className="knowledge-item-body">
+        <p className="knowledge-statement">{row.statement}</p>
+        <div className="knowledge-meta">
+          <span className="knowledge-id">id: {row.id}</span>
+          {row.tags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className="knowledge-tag"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setTagFilter(tag);
+              }}
+            >
+              {tag}
+            </button>
+          ))}
+          {row.hierarchy_warnings.length > 0 && (
+            <span
+              className="knowledge-warn knowledge-hierarchy-warn"
+              data-hierarchy-warnings={row.hierarchy_warnings.join(',')}
+              title={hierarchyWarningText(row.hierarchy_warnings)}
+            >
+              {hierarchyWarningText(row.hierarchy_warnings)}
+            </span>
+          )}
+          {row.detail && (
+            <span className={`knowledge-file-note${row.detail_exists ? '' : ' missing'}`}>
+              解释：{row.detail}
+              {row.detail_exists ? '' : '（文件不存在）'}
+            </span>
+          )}
+          {row.panel && (
+            <span className={`knowledge-file-note${row.panel_exists ? '' : ' missing'}`}>
+              面板：{row.panel}
+              {row.panel_exists ? '' : '（文件不存在）'}
+            </span>
+          )}
+        </div>
+        {(row.links.length > 0 || row.backlinks.length > 0) && (
+          <div className="knowledge-links">
+            {row.links.length > 0 && (
+              <div className="knowledge-link-row">
+                <span className="knowledge-link-label">出链：</span>
+                {row.links.map((link, i) => (
+                  <button
+                    key={`${link.to}-${i}`}
+                    type="button"
+                    className={`knowledge-link${link.unresolved ? ' unresolved' : ''}`}
+                    data-link-to={link.to}
+                    data-unresolved={link.unresolved ? 'true' : undefined}
+                    title={link.unresolved ? `目标不存在：${link.to}` : `跳转到 ${link.to}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      jumpTo(row.subject, link.to, link.unresolved);
+                    }}
+                  >
+                    {link.to}
+                    {link.type ? ` · ${link.type}` : ''}
+                    {link.label ? `（${link.label}）` : ''}
+                    {link.unresolved ? ' · 未解析' : ''}
+                  </button>
+                ))}
+              </div>
+            )}
+            {row.backlinks.length > 0 && (
+              <div className="knowledge-link-row">
+                <span className="knowledge-link-label">入链：</span>
+                {row.backlinks.map((back, i) => (
+                  <button
+                    key={`${back.from}-${i}`}
+                    type="button"
+                    className="knowledge-link"
+                    data-backlink-from={back.from}
+                    title={`被 ${back.from} 引用`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      jumpTo(row.subject, back.from, false);
+                    }}
+                  >
+                    {back.from}
+                    {back.type ? ` · ${back.type}` : ''}
+                    {back.label ? `（${back.label}）` : ''}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+    return (
+      <article
+        key={row.key}
+        className={`knowledge-item${selectedKey === row.key ? ' selected' : ''}${tree?.ancestor ? ' knowledge-ancestor' : ''}`}
+        data-row-key={row.key}
+        data-knowledge-id={row.id}
+        data-subject={row.subject ?? ''}
+        data-ancestor={tree?.ancestor ? 'true' : undefined}
+        onClick={() => setSelectedKey(row.key)}
+      >
+        <div className="knowledge-item-main">
+          <div className="knowledge-item-head">
+            {tree && (
+              <>
+                {tree.hasChildren ? (
+                  <button
+                    type="button"
+                    className="knowledge-toggle"
+                    data-toggle-key={row.key}
+                    aria-expanded={tree.expanded}
+                    aria-label={tree.expanded ? '折叠子知识点' : '展开子知识点'}
+                    title={tree.expanded ? '折叠子知识点' : '展开子知识点'}
+                    disabled={tree.filtering}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      tree.onToggle();
+                    }}
+                  >
+                    <span className="knowledge-chevron" aria-hidden="true">
+                      {tree.expanded ? '▾' : '▸'}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="knowledge-toggle-spacer" aria-hidden="true" />
+                )}
+              </>
+            )}
+            {body}
+          </div>
+        </div>
+        {renderActions(row, 'row')}
+      </article>
+    );
+  };
+
+  const renderGroupHead = (group: KnowledgeGroup, countLabel: string) => (
+    <header className="knowledge-group-head">
+      <span className="knowledge-group-title">{subjectLabel(group.subject)}</span>
+      <span className="knowledge-group-file" title={group.file}>
+        {group.file}
+      </span>
+      <span className="knowledge-group-count">{countLabel}</span>
+      {group.skipped > 0 && <span className="knowledge-warn">跳过 {group.skipped} 行</span>}
+      {group.invalid_hierarchy > 0 && (
+        <span className="knowledge-warn">层级字段 {group.invalid_hierarchy} 处</span>
+      )}
+    </header>
+  );
+
   return (
     <section className="knowledge-page" aria-label="知识点">
       <header className="knowledge-head">
@@ -291,24 +678,24 @@ export function KnowledgePage({
           {allMode ? '全部科目' : subjectLabel(subject)}
         </span>
         <div className="knowledge-view-switch" role="tablist" aria-label="知识点视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'list'}
-            className={`shell-small-btn${view === 'list' ? '' : ' ws-secondary'}`}
-            onClick={() => setView('list')}
-          >
-            列表
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'graph'}
-            className={`shell-small-btn${view === 'graph' ? '' : ' ws-secondary'}`}
-            onClick={() => setView('graph')}
-          >
-            图
-          </button>
+          {(
+            [
+              ['tree', '树'],
+              ['list', '列表'],
+              ['graph', '图'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={view === id}
+              className={`shell-small-btn${view === id ? '' : ' ws-secondary'}`}
+              onClick={() => setView(id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <input
           className="knowledge-search"
@@ -354,6 +741,9 @@ export function KnowledgePage({
           <span className="knowledge-warn">已忽略 {invalidPathsTotal} 个无效路径字段</span>
         )}
         {invalidLinksTotal > 0 && <span className="knowledge-warn">已忽略 {invalidLinksTotal} 个无效链接</span>}
+        {invalidHierarchyTotal > 0 && (
+          <span className="knowledge-warn">已忽略/降级 {invalidHierarchyTotal} 个层级字段</span>
+        )}
         {loading && <span className="knowledge-loading">加载中…</span>}
       </div>
 
@@ -412,111 +802,25 @@ export function KnowledgePage({
           selectedKey={selectedKey}
           onSelect={(key) => setSelectedKey(key)}
         />
+      ) : view === 'tree' ? (
+        <div className="knowledge-tree" data-testid="knowledge-tree" aria-label="知识点层级树">
+          {treeEntries.map(({ group, roots, total, matchedCount }) => (
+            <section
+              key={group.subject ?? '__root__'}
+              className="knowledge-group knowledge-tree-group"
+              data-subject={group.subject ?? ''}
+            >
+              {renderGroupHead(group, hasFilter ? `${matchedCount} / ${total} 条` : `${total} 条`)}
+              <div className="knowledge-tree-children root">{renderTreeNodes(roots, hasFilter)}</div>
+            </section>
+          ))}
+        </div>
       ) : (
         <div className="knowledge-list">
           {visibleGroups.map((group) => (
             <section key={group.subject ?? '__root__'} className="knowledge-group" data-subject={group.subject ?? ''}>
-              <header className="knowledge-group-head">
-                <span className="knowledge-group-title">{subjectLabel(group.subject)}</span>
-                <span className="knowledge-group-file" title={group.file}>
-                  {group.file}
-                </span>
-                <span className="knowledge-group-count">{group.rows.length} 条</span>
-                {group.skipped > 0 && <span className="knowledge-warn">跳过 {group.skipped} 行</span>}
-              </header>
-              {group.rows.map((row) => (
-                <article
-                  key={row.key}
-                  className={`knowledge-item${selectedKey === row.key ? ' selected' : ''}`}
-                  data-row-key={row.key}
-                  data-knowledge-id={row.id}
-                  data-subject={row.subject ?? ''}
-                  onClick={() => setSelectedKey(row.key)}
-                >
-                  <div className="knowledge-item-main">
-                    <p className="knowledge-statement">{row.statement}</p>
-                    <div className="knowledge-meta">
-                      <span className="knowledge-id">id: {row.id}</span>
-                      {row.tags.map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          className="knowledge-tag"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            setTagFilter(tag);
-                          }}
-                        >
-                          {tag}
-                        </button>
-                      ))}
-                      {row.detail && (
-                        <span className={`knowledge-file-note${row.detail_exists ? '' : ' missing'}`}>
-                          解释：{row.detail}
-                          {row.detail_exists ? '' : '（文件不存在）'}
-                        </span>
-                      )}
-                      {row.panel && (
-                        <span className={`knowledge-file-note${row.panel_exists ? '' : ' missing'}`}>
-                          面板：{row.panel}
-                          {row.panel_exists ? '' : '（文件不存在）'}
-                        </span>
-                      )}
-                    </div>
-                    {(row.links.length > 0 || row.backlinks.length > 0) && (
-                      <div className="knowledge-links">
-                        {row.links.length > 0 && (
-                          <div className="knowledge-link-row">
-                            <span className="knowledge-link-label">出链：</span>
-                            {row.links.map((link, i) => (
-                              <button
-                                key={`${link.to}-${i}`}
-                                type="button"
-                                className={`knowledge-link${link.unresolved ? ' unresolved' : ''}`}
-                                data-link-to={link.to}
-                                data-unresolved={link.unresolved ? 'true' : undefined}
-                                title={link.unresolved ? `目标不存在：${link.to}` : `跳转到 ${link.to}`}
-                                onClick={(ev) => {
-                                  ev.stopPropagation();
-                                  jumpTo(row.subject, link.to, link.unresolved);
-                                }}
-                              >
-                                {link.to}
-                                {link.type ? ` · ${link.type}` : ''}
-                                {link.label ? `（${link.label}）` : ''}
-                                {link.unresolved ? ' · 未解析' : ''}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {row.backlinks.length > 0 && (
-                          <div className="knowledge-link-row">
-                            <span className="knowledge-link-label">入链：</span>
-                            {row.backlinks.map((back, i) => (
-                              <button
-                                key={`${back.from}-${i}`}
-                                type="button"
-                                className="knowledge-link"
-                                data-backlink-from={back.from}
-                                title={`被 ${back.from} 引用`}
-                                onClick={(ev) => {
-                                  ev.stopPropagation();
-                                  jumpTo(row.subject, back.from, false);
-                                }}
-                              >
-                                {back.from}
-                                {back.type ? ` · ${back.type}` : ''}
-                                {back.label ? `（${back.label}）` : ''}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  {renderActions(row, 'row')}
-                </article>
-              ))}
+              {renderGroupHead(group, `${group.rows.length} 条`)}
+              {group.rows.map((row) => renderKnowledgeItem(row))}
             </section>
           ))}
         </div>
@@ -525,7 +829,7 @@ export function KnowledgePage({
       <footer className="knowledge-foot">
         <span>
           {fileLabel}
-          {skippedTotal > 0 || invalidPathsTotal > 0 || invalidLinksTotal > 0
+          {skippedTotal > 0 || invalidPathsTotal > 0 || invalidLinksTotal > 0 || invalidHierarchyTotal > 0
             ? ' · 容错解析（无效行/字段已跳过）'
             : ' · 宿主只读解析'}
         </span>

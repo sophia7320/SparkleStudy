@@ -2763,6 +2763,126 @@ iframe {
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+  flex: 1;
+}
+
+.knowledge-item-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.knowledge-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.knowledge-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.knowledge-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px dashed var(--surface1);
+}
+
+.knowledge-tree-children.root {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: none;
+}
+
+.knowledge-tree-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.knowledge-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 3px 8px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface0);
+  border: 1px solid var(--surface1);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  text-align: left;
+}
+
+.knowledge-cat:hover {
+  border-color: var(--blue);
+}
+
+.knowledge-cat:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.knowledge-cat:focus-visible,
+.knowledge-toggle:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.knowledge-chevron {
+  display: inline-block;
+  width: 1em;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1;
+}
+
+.knowledge-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.knowledge-toggle:hover {
+  color: var(--text);
+}
+
+.knowledge-toggle:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.knowledge-toggle-spacer {
+  width: 20px;
+  flex-shrink: 0;
+}
+
+.knowledge-ancestor {
+  border-style: dashed;
+  opacity: 0.78;
+}
+
+.knowledge-hierarchy-warn {
+  font-size: var(--fs-2xs);
 }
 
 .knowledge-statement {

@@ -70,8 +70,9 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '',
     '知识点记录：',
     '- 知识点保存在固定文件 KNOWLEDGE.jsonl（根为 <工作区>/KNOWLEDGE.jsonl，科目为 <科目>/KNOWLEDGE.jsonl），由你用 fs_read / fs_write / fs_edit 维护；宿主只读解析该文件，不提供写接口。',
-    '- 每行一个 JSON 对象：必填 id（同科目内唯一的字符串）与 statement（高信息密度的语句）；可选 detail（工作区相对路径的详细解释文件）、panel（工作区相对路径的 .html 展示页）、tags（字符串数组）、links（同科目知识点引用数组，元素 {to, type?, label?}，to 为同科目知识点 id）、created_at、updated_at。',
-    '- 无效行、缺必填字段的行与重复 id 的行会被宿主跳过；指向不存在 id 的 links 保留并标记为 unresolved；越出工作区或无效的路径字段会被忽略。',
+    '- 每行一个 JSON 对象：必填 id（同科目内唯一的字符串）与 statement（高信息密度的语句）；可选 detail（工作区相对路径的详细解释文件）、panel（工作区相对路径的 .html 展示页）、tags（字符串数组）、links（同科目知识点引用数组，元素 {to, type?, label?}，to 为同科目知识点 id）、path（字符串数组，分类路径，如 ["函数","二次函数"]；最多 8 段、每段 trim 后非空且不超过 64 字符）、parent（同科目父知识点 id）、created_at、updated_at。',
+    '- 可用可选的 path 与 parent 组织知识点的层级：path 把知识点归入分类路径，parent 把知识点挂到同科目另一个知识点下；两者可同时使用或省略（省略即顶层）。',
+    '- 无效行、缺必填字段的行与重复 id 的行会被宿主跳过；指向不存在 id 的 links 保留并标记为 unresolved；越出工作区或无效的路径字段会被忽略；非法 path/parent 字段被忽略，parent 悬空、自引用或成环时知识点保留并降级为顶层（界面标注警告）。',
     '- 可在合适的时机把高信息密度知识点写入对应科目的 KNOWLEDGE.jsonl；是否记录与何时记录由你判断。',
   ];
   const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);

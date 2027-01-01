@@ -190,6 +190,30 @@ const MATH_LINES = [
   }),
 ];
 
+const HIER_LINES = [
+  JSON.stringify({ id: 'h1', statement: '函数总述', path: ['函数'] }),
+  JSON.stringify({ id: 'h2', statement: '二次函数顶点', path: ['函数', '二次函数'] }),
+  JSON.stringify({ id: 'h3', statement: '配方法', parent: 'h2' }),
+  JSON.stringify({ id: 'h4', statement: '跨路径子知识点', path: ['代数', '技巧'], parent: 'h2' }),
+  JSON.stringify({ id: 'h5', statement: '悬空父级', parent: 'nope' }),
+  JSON.stringify({ id: 'h6', statement: '自引用', parent: 'h6' }),
+  JSON.stringify({ id: 'c1', statement: '环一', parent: 'c2' }),
+  JSON.stringify({ id: 'c2', statement: '环二', parent: 'c1' }),
+  JSON.stringify({ id: 'c3', statement: '指向环', parent: 'c1' }),
+  JSON.stringify({ id: 'p1', statement: 'path 类型错', path: '函数' }),
+  JSON.stringify({ id: 'p2', statement: 'path 空段', path: ['函数', '  '] }),
+  JSON.stringify({ id: 'p3', statement: 'path 段超长', path: ['x'.repeat(65)] }),
+  JSON.stringify({ id: 'p4', statement: 'path 段数超限', path: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'] }),
+  JSON.stringify({ id: 'p5', statement: 'path 非字符串段', path: ['a', 3] }),
+  JSON.stringify({ id: 'p6', statement: 'path 段边界合法', path: [`  ${'b'.repeat(64)}  `, ' y '] }),
+  JSON.stringify({ id: 'p7', statement: 'parent 类型错', parent: 5 }),
+  JSON.stringify({ id: 'p8', statement: 'parent 空串', parent: '   ' }),
+  JSON.stringify({ id: 'p9', statement: '旧数据无层级' }),
+  JSON.stringify({ id: 'p10', statement: '空 path 数组', path: [] }),
+  JSON.stringify({ id: 'p11', statement: 'parent 首尾空白', parent: ' h2 ' }),
+  JSON.stringify({ id: 'p12', statement: 'path 八段合法', path: ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8'] }),
+];
+
 async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sparkelstudy-knowledge-test-'));
   const appdata = path.join(rootDir, 'appdata');
@@ -197,7 +221,7 @@ async function main() {
   const tracePath = path.join(rootDir, 'trace.jsonl');
   const env = { SPARKEL_APPDATA: appdata, MVP1_TRACE: tracePath };
 
-  for (const d of ['math/notes', 'bio', 'chem']) fs.mkdirSync(path.join(ws, d), { recursive: true });
+  for (const d of ['math/notes', 'bio', 'chem', 'hier']) fs.mkdirSync(path.join(ws, d), { recursive: true });
   fs.writeFileSync(path.join(ws, 'math', 'KNOWLEDGE.jsonl'), `${MATH_LINES.join('\n')}\n`, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'notes', 'derivative.md'), '# 导数\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'derivative.html'), '<!doctype html><html><body>derivative</body></html>', 'utf8');
@@ -211,6 +235,7 @@ async function main() {
     })}\n`,
     'utf8',
   );
+  fs.writeFileSync(path.join(ws, 'hier', 'KNOWLEDGE.jsonl'), `${HIER_LINES.join('\n')}\n`, 'utf8');
   fs.writeFileSync(
     path.join(ws, 'bio', 'KNOWLEDGE.jsonl'),
     `${JSON.stringify({ id: 'b1', statement: '生物知识点', links: [{ to: 'b2', type: 'part_of' }] })}\n{bad line\n`,
@@ -244,7 +269,13 @@ async function main() {
         math.items.map((i) => i.id).join(',') === 'k1,k2,k3,k5,k6,k7,k8' &&
         math.skipped === 6 &&
         math.invalid_paths === 4 &&
-        math.invalid_links === 3,
+        math.invalid_links === 3 &&
+        math.invalid_hierarchy === 0 &&
+        k1.path.length === 0 &&
+        k1.parent === null &&
+        k1.hierarchy_warnings.length === 0 &&
+        k3.path.length === 0 &&
+        k3.parent === null,
       `items=${math.items.map((i) => i.id).join(',')} skipped=${math.skipped} invalidPaths=${math.invalid_paths} invalidLinks=${math.invalid_links}`,
     );
 
@@ -303,6 +334,71 @@ async function main() {
       `k1links=${k1.links.length} k1backs=${k1.backlinks.length} k2backs=${k2.backlinks.length}`,
     );
 
+    // ---------- hierarchy fields: path / parent ----------
+    const hier = await A.ok('knowledge.list', { subject: 'hier' });
+    const hById = Object.fromEntries(hier.items.map((item) => [item.id, item]));
+    const low = (id) => (hById[id]?.hierarchy_warnings ?? []).join(',');
+    check(
+      'knowledge-hierarchy-valid',
+      hier.items.length === 21 &&
+        hier.skipped === 0 &&
+        hier.invalid_paths === 0 &&
+        hier.invalid_links === 0 &&
+        hier.invalid_hierarchy === 11 &&
+        hById.h1.path.join('|') === '函数' &&
+        hById.h1.parent === null &&
+        hById.h2.path.join('|') === '函数|二次函数' &&
+        hById.h3.path.length === 0 &&
+        hById.h3.parent === 'h2' &&
+        low('h3') === '' &&
+        hById.h4.path.join('|') === '代数|技巧' &&
+        hById.h4.parent === 'h2' &&
+        hById.p6.path[0] === 'b'.repeat(64) &&
+        hById.p6.path[1] === 'y' &&
+        low('p6') === '' &&
+        hById.p11.parent === 'h2' &&
+        hById.p12.path.length === 8 &&
+        low('p12') === '',
+      `items=${hier.items.length} invalidHierarchy=${hier.invalid_hierarchy} h4=${JSON.stringify([hById.h4.path, hById.h4.parent])}`,
+    );
+    check(
+      'knowledge-hierarchy-downgrade',
+      hById.h5.parent === null &&
+        low('h5') === 'parent_missing' &&
+        hById.h6.parent === null &&
+        low('h6') === 'parent_self' &&
+        hById.c1.parent === null &&
+        low('c1') === 'parent_cycle' &&
+        hById.c2.parent === null &&
+        low('c2') === 'parent_cycle' &&
+        hById.c3.parent === 'c1' &&
+        low('c3') === '',
+      `h5=${low('h5')} h6=${low('h6')} c1=${low('c1')} c2=${low('c2')} c3=${hById.c3.parent}/${low('c3')}`,
+    );
+    check(
+      'knowledge-hierarchy-invalid-fields',
+      hById.p1.path.length === 0 &&
+        low('p1') === 'path_invalid' &&
+        hById.p2.path.length === 0 &&
+        low('p2') === 'path_invalid' &&
+        hById.p3.path.length === 0 &&
+        low('p3') === 'path_invalid' &&
+        hById.p4.path.length === 0 &&
+        low('p4') === 'path_invalid' &&
+        hById.p5.path.length === 0 &&
+        low('p5') === 'path_invalid' &&
+        hById.p7.parent === null &&
+        low('p7') === 'parent_invalid' &&
+        hById.p8.parent === null &&
+        low('p8') === 'parent_invalid' &&
+        hById.p9.path.length === 0 &&
+        hById.p9.parent === null &&
+        low('p9') === '' &&
+        hById.p10.path.length === 0 &&
+        low('p10') === '',
+      `p1=${low('p1')} p7=${low('p7')} p10=${low('p10')} parent=${hById.p10.parent}`,
+    );
+
     // ---------- root subject + unknown/invalid subject ----------
     const rootList = await A.ok('knowledge.list', {});
     check(
@@ -348,19 +444,23 @@ async function main() {
     check(
       'knowledge-all-groups',
       all.all === true &&
-        all.groups.length === 3 &&
-        all.groups.map((g) => g.subject === null ? 'root' : g.subject).join(',') === 'root,bio,math' &&
+        all.groups.length === 4 &&
+        all.groups.map((g) => g.subject === null ? 'root' : g.subject).join(',') === 'root,bio,hier,math' &&
         all.groups[0].items[0].id === 'root1' &&
         all.groups[1].items[0].id === 'b1' &&
         all.groups[1].items[0].links[0].unresolved === true &&
         all.groups[1].skipped === 1 &&
-        all.groups[2].items.length === 7 &&
-        all.total === 9 &&
+        all.groups[2].items.length === 21 &&
+        all.groups[2].invalid_hierarchy === 11 &&
+        all.groups[2].items.find((i) => i.id === 'h3').parent === 'h2' &&
+        all.groups[3].items.length === 7 &&
+        all.total === 30 &&
         all.skipped === 7 &&
         all.invalid_paths === 4 &&
         all.invalid_links === 3 &&
+        all.invalid_hierarchy === 11 &&
         !all.groups.some((g) => g.subject === 'chem'),
-      `groups=${all.groups.map((g) => g.subject ?? 'root').join(',')} total=${all.total} skipped=${all.skipped}`,
+      `groups=${all.groups.map((g) => g.subject ?? 'root').join(',')} total=${all.total} skipped=${all.skipped} invalidHierarchy=${all.invalid_hierarchy}`,
     );
 
     // ---------- system prompt convention ----------
@@ -374,6 +474,9 @@ async function main() {
         promptMath.includes('links') &&
         promptMath.includes('statement') &&
         promptMath.includes('unresolved') &&
+        promptMath.includes('path') &&
+        promptMath.includes('parent') &&
+        promptMath.includes('层级') &&
         promptRoot.includes('当前知识点文件：KNOWLEDGE.jsonl（已存在）'),
       `len=${promptMath.length}`,
     );
