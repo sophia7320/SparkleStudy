@@ -137,6 +137,13 @@ function startStaticServer() {
     if (url.pathname === '/navigated.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(`<!doctype html><html><body data-nav="1"><script>
+window.__gotFetchReply = null;
+window.__gotCapture = null;
+window.addEventListener('message', function (ev) {
+  var d = ev.data || {};
+  if (d.type === 'fetch.reply') window.__gotFetchReply = d;
+  if (d.type === 'capture') window.__gotCapture = d;
+});
 parent.postMessage({ v: 1, ns: 'ss', nonce: 'forged-after-nav', type: 'event', payload: { kind: 'after_nav_forged', nonce: 'forged-after-nav' } }, '*');
 setTimeout(function () { parent.postMessage({ v: 1, ns: 'ss', type: 'event', payload: { kind: 'after_nav_nonce' } }, '*'); }, 120);
 </script></body></html>`);
@@ -564,6 +571,26 @@ try {
 </script>
 </body></html>`;
 
+const BRIDGE_PANEL = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;padding:16px;background:#ffffff;color:#111111;font-family:sans-serif;}
+</style></head>
+<body><div id="bridge">BRIDGE_PANEL</div>
+<script>
+window.__replies = [];
+window.__captures = [];
+window.addEventListener('message', function (ev) {
+  var d = ev.data || {};
+  if (d.type === 'fetch.reply') window.__replies.push(d);
+  if (d.type === 'capture') window.__captures.push(d);
+});
+window.__origReady = window.ss.ready;
+window.ss.ready = function () {};
+window.ss.post('event', { kind: 'pre_ready_event', data: {} });
+window.ss.post('fetch', { url: 'http://127.0.0.1:9/pre-ready' }, 'pre-ready-fetch');
+window.__sendReady = function () { window.__origReady.call(window.ss); };
+</script></body></html>`;
+
 async function main() {
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     throw new Error('dist/index.html missing: run npm run build first');
@@ -578,6 +605,7 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'math', 'canvas.html'), CANVAS_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'simple.html'), SIMPLE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'probe.html'), PROBE_PANEL, 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'zbridge.html'), BRIDGE_PANEL, 'utf8');
 
   const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
   const rpc = rpcClient(sidecar.port, sidecar.token);
@@ -1138,6 +1166,162 @@ async function main() {
       return btn ? btn.disabled === false : false;
     })()`);
     check('save-button-enabled-when-dirty', saveEnabled === true, `enabled=${saveEnabled}`);
+
+    // ---------- 9) bridge: messages before ready ignored, ready/Nav locks, capture errors ----------
+    await page.eval(`(() => {
+      window.__origFetchForBridge = window.fetch;
+      window.__externalFetchUrls = [];
+      window.__fetchGate = null;
+      window.__releaseExternalFetch = null;
+      window.fetch = async (...args) => {
+        const url = typeof args[0] === 'string' ? args[0] : args[0]?.url ?? '';
+        if (url.includes('/rpc/external.fetch')) {
+          let target = '';
+          try {
+            target = JSON.parse(String(args[1]?.body ?? '{}')).url ?? '';
+          } catch {
+            target = '';
+          }
+          window.__externalFetchUrls.push(target);
+          const gate = window.__fetchGate;
+          if (gate && target.includes(gate.match)) await gate.promise;
+        }
+        return window.__origFetchForBridge(...args);
+      };
+      return true;
+    })()`);
+    await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/zbridge.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('BRIDGE_PANEL') === true`,
+      'bridge panel srcdoc',
+    );
+    await page.waitForIframe(`typeof window.__sendReady === 'function'`, 'bridge panel script loaded');
+    await sleep(250);
+    const preReadyState = await page.iframeEval(`({ replies: window.__replies.length, captures: window.__captures.length })`);
+    const preReadyEvents = await rpc.ok('panel_events');
+    const preReadyFetchUrls = await page.eval(`window.__externalFetchUrls.slice()`);
+    check(
+      'bridge-pre-ready-messages-ignored',
+      preReadyState.replies === 0 &&
+        preReadyState.captures === 0 &&
+        !preReadyEvents.events.some((e) => e.type === 'event' && e.payload?.kind === 'pre_ready_event') &&
+        !preReadyFetchUrls.some((u) => String(u).includes('pre-ready')),
+      `state=${JSON.stringify(preReadyState)} urls=${JSON.stringify(preReadyFetchUrls)}`,
+    );
+
+    await page.iframeEval(`window.__sendReady()`);
+    await page.waitFor(
+      `document.querySelector('.panel-bridge')?.textContent.includes('ready') === true`,
+      'bridge ready logged',
+    );
+    await page.iframeEval(`window.ss.event('post_ready_event', { ok: true })`);
+    await waitFor(async () => {
+      const log = await rpc.ok('panel_events');
+      return log.events.some((e) => e.type === 'event' && e.payload?.kind === 'post_ready_event');
+    }, 5000, 'post-ready bridge event');
+
+    await page.eval(`(() => {
+      let release;
+      const promise = new Promise((resolve) => { release = resolve; });
+      window.__fetchGate = { match: 'after-ready', promise };
+      window.__releaseExternalFetch = release;
+      return true;
+    })()`);
+    await page.iframeEval(`window.ss.post('fetch', { url: 'http://127.0.0.1:9/after-ready' }, 'nav-fetch')`);
+    await page.waitFor(
+      `window.__externalFetchUrls.some((u) => String(u).includes('after-ready')) === true`,
+      'delayed external.fetch started',
+    );
+    await page
+      .iframeEval(`window.location.href = 'http://127.0.0.1:${staticInfo.port}/navigated.html'`)
+      .catch(() => undefined);
+    await waitFor(async () => {
+      try {
+        return await page.iframeEval(`document.body?.dataset?.nav === '1'`);
+      } catch {
+        return false;
+      }
+    }, 6000, 'bridge iframe navigation');
+    const bridgeNavErr = await waitFor(
+      () => page.eval(`(() => { const el = document.querySelector('.panel-error'); return el && el.textContent.includes('桥接已停用') ? el.textContent : null; })()`),
+      5000,
+      'bridge navigation banner',
+    );
+    await page.eval(`window.__releaseExternalFetch && window.__releaseExternalFetch(); true`);
+    await sleep(350);
+    const navBridgeState = await page.iframeEval(`({ fetchReply: window.__gotFetchReply, capture: window.__gotCapture })`);
+    const capAfterNav = await rpc.ok('panel_capture', { panel_path: 'math/zbridge.html', timeout_ms: 1500 });
+    await sleep(150);
+    const navCaptureState = await page.iframeEval(`window.__gotCapture`);
+    check(
+      'bridge-navigation-blocks-fetch-reply-and-capture',
+      Boolean(bridgeNavErr) &&
+        navBridgeState.fetchReply === null &&
+        navBridgeState.capture === null &&
+        capAfterNav.image_unavailable === true &&
+        capAfterNav.attempts?.some((a) => a.error === 'panel_navigated') &&
+        navCaptureState === null,
+      `err=${bridgeNavErr} state=${JSON.stringify(navBridgeState)} cap=${JSON.stringify(capAfterNav)} capture=${JSON.stringify(navCaptureState)}`,
+    );
+
+    await page.eval(`(() => {
+      const btn = [...document.querySelectorAll('.panel-actions button')].find((el) => el.textContent.includes('重载'));
+      if (btn) btn.click();
+      return Boolean(btn);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('BRIDGE_PANEL') === true`,
+      'bridge panel reloaded',
+    );
+    await page.waitForIframe(`typeof window.__sendReady === 'function'`, 'reloaded bridge script loaded');
+    const capNotReady = await rpc.ok('panel_capture', { panel_path: 'math/zbridge.html', timeout_ms: 1500 });
+    const notReadyCapture = await page.iframeEval(`window.__captures.length`);
+    check(
+      'bridge-capture-not-ready-replies-error',
+      capNotReady.image_unavailable === true &&
+        capNotReady.attempts?.some((a) => a.error === 'panel_not_ready') &&
+        notReadyCapture === 0,
+      `cap=${JSON.stringify(capNotReady)} captures=${notReadyCapture}`,
+    );
+
+    await page.iframeEval(`window.__sendReady()`);
+    await waitFor(
+      () => page.eval(`document.querySelector('.panel-bridge')?.textContent.includes('ready') === true`),
+      5000,
+      'reloaded bridge ready',
+    );
+    await page.eval(`(() => {
+      window.__cwDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+        configurable: true,
+        get() { return null; },
+      });
+      return true;
+    })()`);
+    const pendingReloadCap = rpc.ok('panel_capture', { panel_path: 'math/zbridge.html', timeout_ms: 2000 });
+    await waitFor(
+      () => page.eval(`document.querySelector('.panel-bridge')?.textContent.includes('capture.rasterizer request') === true`),
+      5000,
+      'capture pending',
+    );
+    await rpc.ok('panel_reload', { panel_path: 'math/zbridge.html', discard_draft: true });
+    const capReloaded = await pendingReloadCap;
+    await page.eval(`(() => {
+      if (window.__cwDesc) Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', window.__cwDesc);
+      window.__fetchGate = null;
+      return true;
+    })()`);
+    check(
+      'bridge-reset-replies-pending-capture',
+      capReloaded.image_unavailable === true &&
+        capReloaded.attempts?.some((a) => a.error === 'panel_reloaded'),
+      JSON.stringify(capReloaded),
+    );
+    await page.eval(`window.fetch = window.__origFetchForBridge; true`);
   } catch (e) {
     failures.push(`unexpected: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     console.log(`FAIL unexpected — ${e instanceof Error ? e.message : String(e)}`);

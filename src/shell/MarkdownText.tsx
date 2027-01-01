@@ -8,6 +8,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentPropsWithoutRef,
   type ReactElement,
   type ReactNode,
@@ -531,9 +532,24 @@ const IMAGE_CACHE_MAX_ENTRIES = 32;
 type ImageLoad = { ok: true; src: string } | { ok: false; reason: string };
 type ImageState = { status: 'loading' } | ({ status: 'done' } & ImageLoad);
 const imageCache = new Map<string, { at: number; promise: Promise<ImageLoad> }>();
+let imageCacheGeneration = 0;
+const imageCacheListeners = new Set<() => void>();
 
 export function clearWorkspaceImageCache() {
   imageCache.clear();
+  imageCacheGeneration += 1;
+  for (const listener of imageCacheListeners) listener();
+}
+
+function subscribeImageCache(listener: () => void) {
+  imageCacheListeners.add(listener);
+  return () => {
+    imageCacheListeners.delete(listener);
+  };
+}
+
+function getImageCacheGeneration() {
+  return imageCacheGeneration;
 }
 
 function loadWorkspaceImage(base: string, path: string): Promise<ImageLoad> {
@@ -595,6 +611,11 @@ function MarkdownImage({
   const protocolRelative = safe.startsWith('//');
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(safe);
   const relative = Boolean(safe) && !remote && !protocolRelative && !hasScheme;
+  const cacheGeneration = useSyncExternalStore(
+    subscribeImageCache,
+    getImageCacheGeneration,
+    getImageCacheGeneration,
+  );
   const [state, setState] = useState<ImageState>({ status: 'loading' });
 
   useEffect(() => {
@@ -637,7 +658,7 @@ function MarkdownImage({
     return () => {
       cancelled = true;
     };
-  }, [base, protocolRelative, relative, remote, safe]);
+  }, [base, protocolRelative, relative, remote, safe, cacheGeneration]);
 
   const altText = typeof alt === 'string' ? alt : '';
   const titleText = typeof title === 'string' ? title : undefined;

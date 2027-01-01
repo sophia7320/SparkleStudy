@@ -68,6 +68,7 @@ export function PanelWorkspace({
   const initSentRef = useRef(false);
   const bridgeNonceRef = useRef<string | null>(null);
   const bridgeReadyRef = useRef(false);
+  const bridgeGenRef = useRef(0);
   const navigatedRef = useRef(false);
   const loadedOnceRef = useRef(false);
   const pendingRasterRef = useRef<Set<string>>(new Set());
@@ -78,14 +79,35 @@ export function PanelWorkspace({
     setBridgeLines((prev) => [...prev.slice(-5), stamped]);
   }, []);
 
-  const resetBridge = useCallback(() => {
-    bridgeNonceRef.current = null;
-    bridgeReadyRef.current = false;
-    navigatedRef.current = false;
-    loadedOnceRef.current = false;
-    initSentRef.current = false;
-    pendingRasterRef.current.clear();
+  const postCaptureReply = useCallback(async (params: Record<string, unknown>) => {
+    const b = baseRef.current;
+    if (!b) return;
+    await rpc(b, 'panel_capture_reply', params).catch(() => undefined);
   }, []);
+
+  const replyPendingRaster = useCallback(
+    (error: string) => {
+      const pending = [...pendingRasterRef.current];
+      pendingRasterRef.current.clear();
+      for (const id of pending) {
+        void postCaptureReply({ request_id: id, ok: false, error });
+      }
+    },
+    [postCaptureReply],
+  );
+
+  const resetBridge = useCallback(
+    (pendingError = 'panel_reloaded') => {
+      bridgeGenRef.current += 1;
+      replyPendingRaster(pendingError);
+      bridgeNonceRef.current = null;
+      bridgeReadyRef.current = false;
+      navigatedRef.current = false;
+      loadedOnceRef.current = false;
+      initSentRef.current = false;
+    },
+    [replyPendingRaster],
+  );
 
   const sendToPanel = useCallback((msg: Record<string, unknown>) => {
     if (navigatedRef.current || !bridgeNonceRef.current) return;
@@ -223,12 +245,6 @@ export function PanelWorkspace({
     else setError(`面板不存在：${openRequest.path}`);
   }, [openRequest, base, workspaceDir, listLoaded, panels, selectPanel]);
 
-  const postCaptureReply = useCallback(async (params: Record<string, unknown>) => {
-    const b = baseRef.current;
-    if (!b) return;
-    await rpc(b, 'panel_capture_reply', params).catch(() => undefined);
-  }, []);
-
   const handleCaptureRequest = useCallback(
     async (ev: Record<string, unknown>) => {
       const requestId = typeof ev.request_id === 'string' ? ev.request_id : '';
@@ -238,13 +254,20 @@ export function PanelWorkspace({
         return;
       }
       const iframe = iframeRef.current;
-      if (
-        !iframe ||
-        navigatedRef.current ||
-        !bridgeNonceRef.current ||
-        activePathRef.current !== ev.panel_path
-      ) {
+      if (!iframe || activePathRef.current !== ev.panel_path) {
         await postCaptureReply({ request_id: requestId, ok: false, error: 'panel_not_open' });
+        return;
+      }
+      if (navigatedRef.current) {
+        await postCaptureReply({ request_id: requestId, ok: false, error: 'panel_navigated' });
+        return;
+      }
+      if (!bridgeNonceRef.current) {
+        await postCaptureReply({ request_id: requestId, ok: false, error: 'panel_not_open' });
+        return;
+      }
+      if (!bridgeReadyRef.current) {
+        await postCaptureReply({ request_id: requestId, ok: false, error: 'panel_not_ready' });
         return;
       }
       pendingRasterRef.current.add(requestId);
@@ -261,13 +284,22 @@ export function PanelWorkspace({
       const b = baseRef.current;
       const path = activePathRef.current;
       const type = data.type;
+      if (!bridgeReadyRef.current && type !== 'ready') return;
 
       if (type === 'fetch') {
         const id = typeof data.id === 'string' ? data.id : '';
         if (!id) return;
         const url = typeof payload.url === 'string' ? payload.url : '';
+        const gen = bridgeGenRef.current;
         const reply = (body: Record<string, unknown>) => {
-          if (activePathRef.current !== path) return;
+          if (
+            bridgeGenRef.current !== gen ||
+            navigatedRef.current ||
+            !bridgeReadyRef.current ||
+            activePathRef.current !== path
+          ) {
+            return;
+          }
           sendToPanel({ v: 1, ns: 'ss', type: 'fetch.reply', id, payload: { id, ...body } });
         };
         if (!b || !path) {
@@ -414,16 +446,13 @@ export function PanelWorkspace({
 
   const iframeLoaded = () => {
     if (navigatedRef.current) return;
-    if (loadedOnceRef.current && bridgeReadyRef.current) {
+    if (loadedOnceRef.current) {
       navigatedRef.current = true;
+      bridgeGenRef.current += 1;
       bridgeNonceRef.current = null;
       bridgeReadyRef.current = false;
       initSentRef.current = false;
-      const pending = [...pendingRasterRef.current];
-      pendingRasterRef.current.clear();
-      for (const id of pending) {
-        void postCaptureReply({ request_id: id, ok: false, error: 'panel_navigated' });
-      }
+      replyPendingRaster('panel_navigated');
       logBridge('iframe navigated; bridge disabled');
       setError('面板已导航到其他页面或意外重载，桥接已停用；请点击「重载」恢复面板。');
       return;
