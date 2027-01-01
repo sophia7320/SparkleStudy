@@ -131,7 +131,8 @@ export class Host {
     if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
       fail('E_INVALID_ARG', 'payload must be an object');
     }
-    const entry = appendEvent(root, subject, args.kind, payload, { actor: 'ai', source: 'ai' });
+    const maxBytes = this.config.load().events_max_bytes;
+    const entry = appendEvent(root, subject, args.kind, payload, { actor: 'ai', source: 'ai', maxBytes });
     return { id: entry.id, ts: entry.ts };
   }
 
@@ -142,12 +143,14 @@ export class Host {
 
   appendHostEvent(subject, kind, payload, options) {
     const { root } = this.requireRoot();
-    return appendEvent(root, subject, kind, payload, options);
+    const maxBytes = this.config.load().events_max_bytes;
+    return appendEvent(root, subject, kind, payload, { ...options, maxBytes });
   }
 
   buildSystemPrompt(rawSubject) {
     const { root } = this.requireRoot();
-    return buildSystemPrompt(root, rawSubject);
+    const { prompt_max_file_chars: maxFileChars } = this.config.load();
+    return buildSystemPrompt(root, rawSubject, { maxFileChars });
   }
 
   // ---------- workspace ----------
@@ -241,7 +244,8 @@ export class Host {
     const payload = { path: rel, version: result.version, actor };
     if (writer) payload.writer = writer;
     if (applied !== undefined) payload.applied = applied;
-    appendEvent(root, subject, kind, payload, { actor, source: 'host' });
+    const maxBytes = this.config.load().events_max_bytes;
+    appendEvent(root, subject, kind, payload, { actor, source: 'host', maxBytes });
   }
   fsGrep(args) {
     return fsGrep(this, args);
@@ -264,7 +268,8 @@ export class Host {
     const subject = rel.includes('/') ? rel.split('/')[0] : null;
     const payload = { path: rel, version: result.version, actor, deleted: true };
     if (writer) payload.writer = writer;
-    appendEvent(root, subject, 'system.save', payload, { actor, source: 'host' });
+    const maxBytes = this.config.load().events_max_bytes;
+    appendEvent(root, subject, 'system.save', payload, { actor, source: 'host', maxBytes });
     return result;
   }
 

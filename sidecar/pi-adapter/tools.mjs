@@ -327,7 +327,7 @@ export function createWorkspaceTools(host, { subagents = null, model = null } = 
       name: 'event_query',
       label: 'Event Query',
       description:
-        'Query events from the subject event log (.sparkel/events.jsonl; workspace root when subject is omitted), optionally filtered by kind, since_id, from_ts, to_ts and limit (default 100).',
+        'Query events from the subject event log (.sparkel/events.jsonl plus archives in .sparkel/events/; workspace root when subject is omitted), newest first, optionally filtered by kind, since_id, from_ts, to_ts; paginate with limit (default 100) and offset.',
       parameters: {
         type: 'object',
         properties: {
@@ -337,6 +337,7 @@ export function createWorkspaceTools(host, { subagents = null, model = null } = 
           from_ts: { anyOf: [{ type: 'string' }, { type: 'number' }] },
           to_ts: { anyOf: [{ type: 'string' }, { type: 'number' }] },
           limit: { type: 'integer' },
+          offset: { type: 'integer' },
         },
         additionalProperties: false,
       },

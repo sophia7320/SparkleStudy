@@ -340,13 +340,19 @@ export async function assetUpload(host, args = {}) {
     result.extract_status = 'none';
   }
 
-  appendEvent(root, subject, 'system.upload', {
-    asset_id: assetId,
-    name,
-    mime,
-    size: buffer.length,
-    subject: subject ?? null,
-  });
+  appendEvent(
+    root,
+    subject,
+    'system.upload',
+    {
+      asset_id: assetId,
+      name,
+      mime,
+      size: buffer.length,
+      subject: subject ?? null,
+    },
+    { maxBytes: host.config?.load?.().events_max_bytes },
+  );
   return result;
 }
 

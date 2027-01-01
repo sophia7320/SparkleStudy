@@ -5,8 +5,11 @@ import { AppError, fail } from './errors.mjs';
 import { resolveWorkspacePath } from './paths.mjs';
 
 // `**/` is required: a slash in `.sparkel/meta/` anchors it to the root and misses subject dirs.
+// Gitignore has no brace alternation, so the set is spelled out.
 export const DEFAULT_GITIGNORE = [
   '**/.sparkel/events.jsonl',
+  '**/.sparkel/events*.jsonl',
+  '**/.sparkel/events/',
   '**/.sparkel/meta/',
   '**/.sparkel/extracts/',
   '',
