@@ -16,6 +16,7 @@ export function defaultConfig() {
     providers: {},
     workspace_dir: null,
     theme: 'mocha',
+    font_size: 16,
     limits: {
       max_subagents: 4,
       max_depth: 3,
@@ -75,6 +76,12 @@ export class ConfigStore {
     if (!this.data.providers || typeof this.data.providers !== 'object' || Array.isArray(this.data.providers)) {
       this.data.providers = {};
     }
+    const fontOk =
+      typeof this.data.font_size === 'number' &&
+      Number.isFinite(this.data.font_size) &&
+      this.data.font_size >= 12 &&
+      this.data.font_size <= 22;
+    if (!fontOk) this.data.font_size = base.font_size;
     return this.data;
   }
 
@@ -126,6 +133,13 @@ export class ConfigStore {
         fail('E_INVALID_ARG', 'theme must be "mocha" or "latte"');
       }
       next.theme = patch.theme;
+    }
+    if (patch.font_size !== undefined) {
+      const size = patch.font_size;
+      if (typeof size !== 'number' || !Number.isFinite(size) || size < 12 || size > 22) {
+        fail('E_INVALID_ARG', 'font_size must be a number between 12 and 22');
+      }
+      next.font_size = size;
     }
     if (patch.limits !== undefined) {
       if (typeof patch.limits !== 'object' || patch.limits === null || Array.isArray(patch.limits)) {

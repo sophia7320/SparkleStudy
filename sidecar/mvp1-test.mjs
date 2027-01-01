@@ -317,6 +317,7 @@ async function main() {
         cfg0.model === null &&
         cfg0.workspace_dir === wsUsed.workspace_dir &&
         cfg0.theme === 'mocha' &&
+        cfg0.font_size === 16 &&
         cfg0.limits?.upload_max_mb === 50 &&
         cfg0.providers &&
         typeof cfg0.providers === 'object',
@@ -335,6 +336,17 @@ async function main() {
     });
     const cfg3 = await A.ok('config.update', { theme: 'latte' });
     const cfg4 = await A.ok('config.update', { theme: 'mocha', providers: { dummy: null } });
+    const cfgFont = await A.ok('config.update', { font_size: 18 });
+    const fontOutOfRange = await rpcErrorCode(A.ok('config.update', { font_size: 30 }));
+    const fontNotNumber = await rpcErrorCode(A.ok('config.update', { font_size: '18' }));
+    check(
+      'config-font-size',
+      cfgFont.font_size === 18 &&
+        cfgFont.workspace_dir === wsUsed.workspace_dir &&
+        fontOutOfRange === 'E_INVALID_ARG' &&
+        fontNotNumber === 'E_INVALID_ARG',
+      `font_size=${cfgFont.font_size} outOfRange=${fontOutOfRange} notNumber=${fontNotNumber}`,
+    );
     check(
       'config-update-merge',
       cfg1.provider === 'deepseek' &&
@@ -358,6 +370,7 @@ async function main() {
         cfgDisk.provider === 'deepseek' &&
         cfgDisk.providers?.deepseek?.api_key_env === 'MVP1_TEST_KEY' &&
         cfgDisk.theme === 'mocha' &&
+        cfgDisk.font_size === 18 &&
         cfgDisk.limits?.upload_max_mb === 50,
       'config.json includes merged provider fields and preserves workspace/theme/limits',
     );

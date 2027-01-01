@@ -14,6 +14,7 @@
   --blue: #89b4fa;
   --red: #f38ba8;
   --green: #a6e3a1;
+  --font-size-base: 16px;
 }
 
 :root[data-theme='latte'] {
@@ -35,6 +36,10 @@
 
 * {
   box-sizing: border-box;
+}
+
+html {
+  font-size: var(--font-size-base);
 }
 
 html,
@@ -65,14 +70,14 @@ main {
 }
 
 .topbar h1 {
-  font-size: 20px;
+  font-size: 1.25rem;
   margin: 0;
 }
 
 .topbar p {
   margin: 4px 0 0;
   color: var(--subtext0);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .topbar-actions {
@@ -87,7 +92,7 @@ button {
   border: 1px solid var(--blue);
   border-radius: 8px;
   padding: 8px 14px;
-  font-size: 14px;
+  font-size: 0.875rem;
   cursor: pointer;
 }
 
@@ -119,7 +124,7 @@ button:disabled {
 }
 
 .panel-label {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--subtext0);
   margin-bottom: 8px;
   font-family: ui-monospace, monospace;
@@ -136,7 +141,7 @@ iframe {
 
 .logs {
   margin: 0;
-  font: 12px/1.5 ui-monospace, monospace;
+  font: 0.75rem/1.5 ui-monospace, monospace;
   color: var(--subtext1);
   white-space: pre-wrap;
   min-height: 140px;
@@ -147,7 +152,7 @@ iframe {
   padding: 8px 10px;
   border-radius: 8px;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .summary.ok {
@@ -168,7 +173,7 @@ iframe {
   background: var(--crust);
   border: 1px solid var(--surface0);
   border-radius: 8px;
-  font: 11px/1.45 ui-monospace, monospace;
+  font: 0.6875rem/1.45 ui-monospace, monospace;
   color: var(--subtext1);
   max-height: 460px;
   overflow: auto;
@@ -199,13 +204,13 @@ iframe {
 }
 
 .poc-meta {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--subtext0);
   font-family: ui-monospace, monospace;
 }
 
 .poc-status {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 700;
   color: var(--mauve);
   background: var(--base);
@@ -230,12 +235,12 @@ iframe {
 
 .poc-empty {
   color: var(--subtext0);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .poc-text {
   white-space: pre-wrap;
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.5;
   color: var(--text);
 }
@@ -246,7 +251,7 @@ iframe {
   border-radius: 6px;
   padding: 6px 8px;
   background: var(--base);
-  font: 12px/1.45 ui-monospace, monospace;
+  font: 0.75rem/1.45 ui-monospace, monospace;
 }
 
 .poc-tool.ok {
@@ -303,7 +308,7 @@ iframe {
   border: 1px solid var(--surface1);
   border-radius: 8px;
   padding: 8px 10px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 .poc-form input:focus {
@@ -314,14 +319,14 @@ iframe {
 .poc-error {
   margin-top: 8px;
   color: var(--red);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-family: ui-monospace, monospace;
 }
 
 .poc-foot {
   margin-top: 6px;
   color: var(--subtext0);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-family: ui-monospace, monospace;
 }
 
@@ -341,7 +346,7 @@ iframe {
   border: 1px solid var(--blue);
   border-radius: 8px;
   padding: 8px 14px;
-  font-size: 14px;
+  font-size: 0.875rem;
   cursor: pointer;
 }
 
@@ -373,7 +378,7 @@ iframe {
 }
 
 .asset-name {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text);
   font-weight: 600;
   overflow: hidden;
@@ -382,7 +387,7 @@ iframe {
 }
 
 .asset-kind {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--mauve);
   border: 1px solid var(--surface1);
   border-radius: 999px;
@@ -390,7 +395,7 @@ iframe {
 }
 
 .asset-status {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--subtext0);
   border: 1px solid var(--surface1);
   border-radius: 999px;
@@ -411,7 +416,7 @@ iframe {
 .asset-item-meta {
   margin-top: 4px;
   color: var(--subtext0);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-family: ui-monospace, monospace;
   word-break: break-all;
 }
@@ -433,7 +438,7 @@ iframe {
   border-radius: 6px;
   padding: 4px 8px;
   background: var(--base);
-  font: 12px/1.4 ui-monospace, monospace;
+  font: 0.75rem/1.4 ui-monospace, monospace;
 }
 
 .poc-subagent.completed {
@@ -469,7 +474,7 @@ iframe {
   border-radius: 8px;
   background: var(--surface0);
   color: var(--subtext1);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-family: ui-monospace, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -498,14 +503,14 @@ iframe {
 
 .ws-card h2 {
   margin: 0 0 8px;
-  font-size: 18px;
+  font-size: 1.125rem;
 }
 
 .ws-hint,
 .ws-current {
   margin: 0 0 12px;
   color: var(--subtext0);
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.5;
 }
 
@@ -519,7 +524,7 @@ iframe {
   display: block;
   margin-bottom: 6px;
   color: var(--subtext0);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .ws-row {
@@ -535,7 +540,7 @@ iframe {
   border: 1px solid var(--surface1);
   border-radius: 8px;
   padding: 9px 10px;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-family: ui-monospace, monospace;
 }
 
@@ -564,7 +569,7 @@ iframe {
   border-left: 3px solid var(--mauve);
   border-radius: 8px;
   background: var(--base);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .ws-confirm p {
@@ -578,7 +583,7 @@ iframe {
   border: 1px solid var(--green);
   border-radius: 8px;
   color: var(--green);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .ws-error {
@@ -587,7 +592,7 @@ iframe {
   border: 1px solid var(--red);
   border-radius: 8px;
   color: var(--red);
-  font-size: 13px;
+  font-size: 0.8125rem;
   word-break: break-word;
 }
 
@@ -634,7 +639,7 @@ iframe {
   border: 1px solid var(--surface1);
   border-radius: 8px;
   padding: 5px 10px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .panel-tab-active {
@@ -645,7 +650,7 @@ iframe {
 
 .panel-tab-version {
   color: var(--subtext0);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-family: ui-monospace, monospace;
 }
 
@@ -655,7 +660,7 @@ iframe {
 
 .panel-empty-tab {
   color: var(--subtext0);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .panel-actions {
@@ -667,11 +672,11 @@ iframe {
 
 .panel-actions button {
   padding: 5px 10px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .panel-status {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--subtext0);
   font-family: ui-monospace, monospace;
 }
@@ -681,7 +686,7 @@ iframe {
   border: 1px solid var(--red);
   border-radius: 8px;
   color: var(--red);
-  font-size: 13px;
+  font-size: 0.8125rem;
   word-break: break-word;
 }
 
@@ -707,13 +712,13 @@ iframe {
   border: 1px dashed var(--surface1);
   border-radius: 8px;
   color: var(--subtext0);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .panel-bridge {
   min-height: 16px;
   color: var(--subtext0);
-  font: 11px/1.4 ui-monospace, monospace;
+  font: 0.6875rem/1.4 ui-monospace, monospace;
   word-break: break-word;
 }
 
@@ -749,13 +754,13 @@ iframe {
 
 .shell-small-btn {
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
   border-radius: 7px;
 }
 
 .shell-icon-btn {
   padding: 4px 9px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .shell-select {
@@ -764,12 +769,12 @@ iframe {
   border: 1px solid var(--surface1);
   border-radius: 8px;
   padding: 5px 8px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   max-width: 180px;
 }
 
 .shell-model {
-  font: 12px/1.4 ui-monospace, monospace;
+  font: 0.75rem/1.4 ui-monospace, monospace;
   color: var(--subtext0);
   max-width: 240px;
   overflow: hidden;
@@ -792,7 +797,7 @@ iframe {
 }
 
 .shell-run-label {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--subtext0);
 }
 
@@ -811,7 +816,7 @@ iframe {
   background: var(--mantle);
   border-bottom: 1px solid var(--red);
   color: var(--red);
-  font-size: 13px;
+  font-size: 0.8125rem;
   word-break: break-word;
   flex-shrink: 0;
 }
@@ -848,7 +853,7 @@ iframe {
 }
 
 .sidebar-title {
-  font-size: 11px;
+  font-size: 0.6875rem;
   letter-spacing: 0.04em;
   color: var(--subtext0);
   padding: 0 4px 3px;
@@ -861,7 +866,7 @@ iframe {
   border: 1px solid transparent;
   border-radius: 6px;
   padding: 4px 8px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -879,12 +884,12 @@ iframe {
 }
 
 .sidebar-file {
-  font: 12px/1.4 ui-monospace, monospace;
+  font: 0.75rem/1.4 ui-monospace, monospace;
 }
 
 .sidebar-structure {
   color: var(--mauve);
-  font: 12px/1.4 ui-monospace, monospace;
+  font: 0.75rem/1.4 ui-monospace, monospace;
 }
 
 .sidebar-refresh {
@@ -892,12 +897,12 @@ iframe {
   border: none;
   color: var(--subtext0);
   padding: 0 5px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .sidebar-empty {
   color: var(--subtext0);
-  font-size: 12px;
+  font-size: 0.75rem;
   padding: 4px 8px;
 }
 
@@ -927,7 +932,7 @@ iframe {
   border-bottom: none;
   border-radius: 8px 8px 0 0;
   padding: 6px 14px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .shell-page-tab:hover {
@@ -1012,13 +1017,13 @@ iframe {
 }
 
 .file-path {
-  font: 12px/1.4 ui-monospace, monospace;
+  font: 0.75rem/1.4 ui-monospace, monospace;
   color: var(--text);
   word-break: break-all;
 }
 
 .file-tag {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--mauve);
   border: 1px solid var(--surface1);
   border-radius: 999px;
@@ -1026,12 +1031,12 @@ iframe {
 }
 
 .file-version {
-  font: 11px/1.4 ui-monospace, monospace;
+  font: 0.6875rem/1.4 ui-monospace, monospace;
   color: var(--subtext0);
 }
 
 .file-dirty {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--yellow, #f9e2af);
 }
 
@@ -1047,7 +1052,7 @@ iframe {
   border-radius: 6px;
   background: var(--mantle);
   color: var(--subtext1);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .file-editor {
@@ -1059,7 +1064,7 @@ iframe {
   color: var(--text);
   border: 1px solid var(--surface1);
   border-radius: 8px;
-  font: 13px/1.5 ui-monospace, monospace;
+  font: 0.8125rem/1.5 ui-monospace, monospace;
   resize: vertical;
 }
 
@@ -1078,7 +1083,7 @@ iframe {
   border-radius: 8px;
   overflow: auto;
   color: var(--subtext1);
-  font: 12px/1.5 ui-monospace, monospace;
+  font: 0.75rem/1.5 ui-monospace, monospace;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1105,12 +1110,12 @@ iframe {
 }
 
 .chat-title {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
 }
 
 .chat-subject {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--mauve);
   border: 1px solid var(--surface1);
   border-radius: 999px;
@@ -1142,7 +1147,7 @@ iframe {
 
 .chat-empty {
   color: var(--subtext0);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -1160,7 +1165,7 @@ iframe {
 .chat-bubble {
   padding: 7px 10px;
   border-radius: 10px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1313,7 +1318,7 @@ iframe {
 }
 
 .chat-cancelled {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--red);
 }
 
@@ -1325,7 +1330,7 @@ iframe {
 }
 
 .chat-asset-chip {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--subtext1);
   background: var(--surface0);
   border: 1px solid var(--surface1);
@@ -1342,7 +1347,7 @@ iframe {
   border-left: 3px solid var(--blue);
   border-radius: 6px;
   background: var(--mantle);
-  font: 11px/1.45 ui-monospace, monospace;
+  font: 0.6875rem/1.45 ui-monospace, monospace;
 }
 
 .chat-tool.ok {
@@ -1375,7 +1380,7 @@ iframe {
 }
 
 .chat-tool-status {
-  font-size: 10px;
+  font-size: 0.625rem;
   border: 1px solid currentColor;
   border-radius: 999px;
   padding: 0 6px;
@@ -1427,7 +1432,7 @@ iframe {
   border-radius: 6px;
   padding: 3px 7px;
   background: var(--mantle);
-  font: 11px/1.4 ui-monospace, monospace;
+  font: 0.6875rem/1.4 ui-monospace, monospace;
 }
 
 .chat-subagent.completed {
@@ -1463,7 +1468,7 @@ iframe {
   border-radius: 6px;
   background: var(--base);
   color: var(--red);
-  font-size: 12px;
+  font-size: 0.75rem;
   word-break: break-word;
 }
 
@@ -1477,7 +1482,7 @@ iframe {
 }
 
 .chat-assets-head {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--subtext0);
   margin-bottom: 3px;
 }
@@ -1494,7 +1499,7 @@ iframe {
 }
 
 .chat-assets-empty {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--subtext0);
 }
 
@@ -1508,7 +1513,7 @@ iframe {
   display: flex;
   gap: 6px;
   justify-content: space-between;
-  font: 11px/1.4 ui-monospace, monospace;
+  font: 0.6875rem/1.4 ui-monospace, monospace;
   color: var(--subtext1);
 }
 
@@ -1543,7 +1548,7 @@ iframe {
   color: var(--text);
   border: 1px solid var(--surface1);
   border-radius: 8px;
-  font: 13px/1.45 system-ui, sans-serif;
+  font: 0.8125rem/1.45 system-ui, sans-serif;
 }
 
 .chat-input:focus {
@@ -1559,14 +1564,14 @@ iframe {
 
 .chat-composer-actions button {
   padding: 5px 12px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .chat-upload {
   flex: 1;
   text-align: center;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
   border-radius: 7px;
   cursor: pointer;
 }
@@ -1590,7 +1595,7 @@ iframe {
   color: var(--text);
   border: 1px solid var(--surface1);
   border-radius: 8px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .settings-input:focus {

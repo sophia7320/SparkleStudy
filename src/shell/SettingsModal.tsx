@@ -7,6 +7,7 @@ export interface AppConfig {
   providers: Record<string, { base_url?: string; api_key_env?: string }>;
   workspace_dir: string | null;
   theme?: 'mocha' | 'latte';
+  font_size?: number;
 }
 
 interface ProviderInfo {
@@ -35,6 +36,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
   const [baseUrl, setBaseUrl] = useState(
     config?.provider ? (config.providers?.[config.provider]?.base_url ?? '') : '',
   );
+  const [fontSize, setFontSize] = useState(String(config?.font_size ?? 16));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +93,11 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
       setError('请先选择 provider 与 model');
       return;
     }
+    const size = Number(fontSize);
+    if (!Number.isFinite(size) || size < 12 || size > 22) {
+      setError('字号需在 12–22 px 之间');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -101,6 +108,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
         provider,
         model,
         providers: { [provider]: { base_url: baseUrl.trim() || null } },
+        font_size: size,
       });
       setApiKey('');
       onSaved(updated);
@@ -116,7 +124,7 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
   return (
     <div className="ws-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div className="ws-card">
-        <h2 id="settings-title">设置 · Provider / 模型 / 密钥</h2>
+        <h2 id="settings-title">设置 · Provider / 模型 / 密钥 / 字号</h2>
         {unconfigured && (
           <p className="ws-hint">
             尚未配置 provider/model。请选择 provider 与模型，并填写 API key（环境变量已提供时可留空，例如
@@ -185,6 +193,21 @@ export function SettingsModal({ base, config, onSaved, onClose }: Props) {
               value={baseUrl}
               placeholder="默认官方端点；自定义网关时填写"
               onChange={(ev) => setBaseUrl(ev.target.value)}
+              disabled={saving}
+            />
+
+            <label className="ws-label" htmlFor="settings-font-size">
+              界面字号（12–22 px）
+            </label>
+            <input
+              id="settings-font-size"
+              className="settings-input"
+              type="number"
+              min={12}
+              max={22}
+              step={1}
+              value={fontSize}
+              onChange={(ev) => setFontSize(ev.target.value)}
               disabled={saving}
             />
 

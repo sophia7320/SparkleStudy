@@ -40,6 +40,13 @@ export function Shell() {
   }, [theme]);
 
   useEffect(() => {
+    const size = config?.font_size;
+    if (typeof size === 'number' && Number.isFinite(size)) {
+      document.documentElement.style.setProperty('--font-size-base', `${size}px`);
+    }
+  }, [config?.font_size]);
+
+  useEffect(() => {
     let alive = true;
     void (async () => {
       try {
