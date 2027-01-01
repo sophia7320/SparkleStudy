@@ -45,10 +45,12 @@ export function PanelWorkspace({
   theme,
   workspaceDir,
   subject,
+  refreshToken = 0,
 }: {
   theme: Theme;
   workspaceDir: string | null;
   subject: string | null;
+  refreshToken?: number;
 }) {
   const [base, setBase] = useState<string | null>(null);
   const [panels, setPanels] = useState<PanelSummary[]>([]);
@@ -171,6 +173,12 @@ export function PanelWorkspace({
       workspaceEpochRef.current += 1;
     };
   }, [base, workspaceDir, refreshList]);
+
+  // Re-scan the workspace panel list when the AI finishes writing files.
+  useEffect(() => {
+    if (refreshToken === 0) return;
+    void refreshList();
+  }, [refreshToken, refreshList]);
 
   // Keep the active panel scoped to the current subject and remember selection per subject.
   useEffect(() => {

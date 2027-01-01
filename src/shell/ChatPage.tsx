@@ -95,12 +95,23 @@ interface Thread {
   lastUserText: string | null;
 }
 
+const MUTATING_TOOLS: Record<string, true> = {
+  fs_write: true,
+  fs_edit: true,
+  fs_delete: true,
+  panel_save: true,
+  git_commit: true,
+};
+
 interface Props {
   base: string | null;
   workspaceDir: string | null;
   subject: string | null;
   control: { current: { stop?: () => void } };
   onRunningChange: (running: boolean) => void;
+  onWorkspaceChanged?: () => void;
+  queuedPrompt?: string | null;
+  onQueuedPromptConsumed?: () => void;
 }
 
 function emptyThread(): Thread {
@@ -242,7 +253,16 @@ function historyToItems(messages: HistoryMessage[] | undefined): Item[] {
   return items;
 }
 
-export function ChatPage({ base, workspaceDir, subject, control, onRunningChange }: Props) {
+export function ChatPage({
+  base,
+  workspaceDir,
+  subject,
+  control,
+  onRunningChange,
+  onWorkspaceChanged,
+  queuedPrompt,
+  onQueuedPromptConsumed,
+}: Props) {
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -507,6 +527,12 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
   };
 
   const routeEvent = (ev: ChatEvent) => {
+    if (
+      ev.type === 'run.ended' ||
+      (ev.type === 'tool.ended' && ev.status === 'ok' && MUTATING_TOOLS[ev.name ?? ''] === true)
+    ) {
+      onWorkspaceChanged?.();
+    }
     const rawConvId = ev.conversation_id ?? conversationIdRef.current;
     const convId = rawConvId === null || rawConvId === undefined ? '' : String(rawConvId);
     if (!convId) return;
@@ -712,6 +738,15 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
       }));
     }
   };
+
+  useEffect(() => {
+    if (!queuedPrompt || !base || !workspaceDir || !conversationId) return;
+    const thread = threadsRef.current[conversationId];
+    if (!thread?.loaded || thread.running || thread.pending) return;
+    onQueuedPromptConsumed?.();
+    void send(queuedPrompt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queuedPrompt, base, workspaceDir, conversationId, threads, onQueuedPromptConsumed]);
 
   const stop = () => {
     const cid = conversationIdRef.current;
