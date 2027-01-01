@@ -166,6 +166,7 @@ export class PanelHost {
           panels.push({
             path: rel,
             name: entry.name.replace(/\.html$/i, ''),
+            subject: rel.includes('/') ? rel.split('/')[0] : null,
             version: store.getMeta(rel).version,
             dirty: draft ? draft.dirty === true : false,
           });

@@ -9,6 +9,7 @@ interface PanelSummary {
   name: string;
   version: number;
   dirty: boolean;
+  subject: string | null;
 }
 
 interface PanelRenderResult {
@@ -40,9 +41,18 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspaceDir: string | null }) {
+export function PanelWorkspace({
+  theme,
+  workspaceDir,
+  subject,
+}: {
+  theme: Theme;
+  workspaceDir: string | null;
+  subject: string | null;
+}) {
   const [base, setBase] = useState<string | null>(null);
   const [panels, setPanels] = useState<PanelSummary[]>([]);
+  const [listLoaded, setListLoaded] = useState(false);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [active, setActive] = useState<PanelRenderResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +62,10 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
 
   const baseRef = useRef<string | null>(null);
   const activePathRef = useRef<string | null>(null);
+  const subjectRef = useRef<string | null>(subject);
+  const selectedBySubjectRef = useRef<Record<string, string>>({});
+  const workspaceEpochRef = useRef(0);
+  subjectRef.current = subject;
   const themeRef = useRef<Theme>(theme);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const initSentRef = useRef(false);
@@ -69,11 +83,17 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
   const refreshList = useCallback(async () => {
     const b = baseRef.current;
     if (!b) return;
+    const epoch = workspaceEpochRef.current;
     try {
       const res = await rpc<{ panels: PanelSummary[] }>(b, 'panel_list');
+      if (workspaceEpochRef.current !== epoch) return;
       setPanels(res.panels);
+      setListLoaded(true);
     } catch (e) {
-      setError(errorText(e));
+      if (workspaceEpochRef.current === epoch) {
+        setListLoaded(true);
+        setError(errorText(e));
+      }
     }
   }, []);
 
@@ -81,22 +101,25 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
     const b = baseRef.current;
     const p = activePathRef.current;
     if (!b || !p) return;
+    const epoch = workspaceEpochRef.current;
     try {
       const res = await rpc<PanelRenderResult>(b, 'panel_render', { panel_path: p });
-      if (activePathRef.current !== p) return;
+      if (workspaceEpochRef.current !== epoch || activePathRef.current !== p) return;
       initSentRef.current = false;
       setActive(res);
       setError(null);
     } catch (e) {
-      setError(errorText(e));
+      if (workspaceEpochRef.current === epoch && activePathRef.current === p) setError(errorText(e));
     }
   }, []);
 
   const selectPanel = useCallback(
     (path: string) => {
+      selectedBySubjectRef.current[subjectRef.current ?? ''] = path;
       activePathRef.current = path;
       setActivePath(path);
       setActive(null);
+      setError(null);
       initSentRef.current = false;
       void refreshActive();
     },
@@ -133,37 +156,39 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
   // Load panel list when workspace/base is available.
   useEffect(() => {
     if (!base || !workspaceDir) return;
-    let cancelled = false;
+    workspaceEpochRef.current += 1;
     activePathRef.current = null;
+    selectedBySubjectRef.current = {};
     setActivePath(null);
     setActive(null);
     setPanels([]);
+    setListLoaded(false);
     setError(null);
+    setBridgeLines([]);
     initSentRef.current = false;
-    void (async () => {
-      try {
-        const res = await rpc<{ panels: PanelSummary[] }>(base, 'panel_list');
-        if (cancelled) return;
-        setPanels(res.panels);
-        if (res.panels.length > 0) {
-          activePathRef.current = res.panels[0].path;
-          setActivePath(res.panels[0].path);
-          const rendered = await rpc<PanelRenderResult>(base, 'panel_render', {
-            panel_path: res.panels[0].path,
-          });
-          if (!cancelled && activePathRef.current === res.panels[0].path) {
-            initSentRef.current = false;
-            setActive(rendered);
-          }
-        }
-      } catch (e) {
-        if (!cancelled) setError(errorText(e));
-      }
-    })();
+    void refreshList();
     return () => {
-      cancelled = true;
+      workspaceEpochRef.current += 1;
     };
-  }, [base, workspaceDir]);
+  }, [base, workspaceDir, refreshList]);
+
+  // Keep the active panel scoped to the current subject and remember selection per subject.
+  useEffect(() => {
+    if (!base || !workspaceDir || !listLoaded) return;
+    const key = subject ?? '';
+    const mine = panels.filter((p) => (p.subject ?? null) === subject);
+    const remembered = selectedBySubjectRef.current[key];
+    const target = mine.find((p) => p.path === remembered)?.path ?? mine[0]?.path ?? null;
+    if (target) selectedBySubjectRef.current[key] = target;
+    if (activePathRef.current === target) return;
+    activePathRef.current = target;
+    setActivePath(target);
+    setActive(null);
+    setError(null);
+    setBridgeLines([]);
+    initSentRef.current = false;
+    if (target) void refreshActive();
+  }, [base, workspaceDir, subject, panels, listLoaded, refreshActive]);
 
   const postCaptureReply = useCallback(async (params: Record<string, unknown>) => {
     const b = baseRef.current;
@@ -288,7 +313,7 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current;
-      if (iframe && event.source !== iframe.contentWindow) return;
+      if (!iframe || event.source !== iframe.contentWindow) return;
       const data = event.data as BridgeMessage | null;
       if (!data || typeof data !== 'object') return;
       handleBridgeMessage(data);
@@ -346,14 +371,16 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
     const b = baseRef.current;
     const path = activePathRef.current;
     if (!b || !path || busy) return;
+    const epoch = workspaceEpochRef.current;
     setBusy(true);
     setError(null);
     try {
       await rpc(b, 'panel_save', { panel_path: path, writer: 'user' });
+      if (workspaceEpochRef.current !== epoch) return;
       await refreshList();
-      await refreshActive();
+      if (activePathRef.current === path) await refreshActive();
     } catch (e) {
-      setError(errorText(e));
+      if (workspaceEpochRef.current === epoch && activePathRef.current === path) setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -363,31 +390,40 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
     const b = baseRef.current;
     const path = activePathRef.current;
     if (!b || !path || busy) return;
+    const epoch = workspaceEpochRef.current;
     setBusy(true);
     setError(null);
     try {
       await rpc(b, 'panel_reload', { panel_path: path, discard_draft: true });
+      if (workspaceEpochRef.current !== epoch) return;
       await refreshList();
-      await refreshActive();
+      if (activePathRef.current === path) await refreshActive();
     } catch (e) {
-      setError(errorText(e));
+      if (workspaceEpochRef.current === epoch && activePathRef.current === path) setError(errorText(e));
     } finally {
       setBusy(false);
     }
   };
 
-  const activeMeta = panels.find((p) => p.path === activePath);
-  const version = active ? active.committed_version : (activeMeta?.version ?? 0);
-  const dirty = active ? active.dirty : (activeMeta?.dirty ?? false);
+  const subjectPanels = panels.filter((p) => (p.subject ?? null) === subject);
+  const currentActivePath =
+    activePath && subjectPanels.some((p) => p.path === activePath) ? activePath : null;
+  const currentActive = active && active.panel_path === currentActivePath ? active : null;
+  const activeMeta = subjectPanels.find((p) => p.path === currentActivePath);
+  const version = currentActive ? currentActive.committed_version : (activeMeta?.version ?? 0);
+  const dirty = currentActive ? currentActive.dirty : (activeMeta?.dirty ?? false);
 
   return (
     <section className={`panel-workspace${fullscreen ? ' panel-fullscreen' : ''}`}>
       <div className="panel-head">
+        <span className="panel-subject-label" title="当前科目">
+          {subject ?? '根（无科目）'}
+        </span>
         <div className="panel-tabs" role="tablist" aria-label="Panels">
-          {panels.map((p) => {
-            const isActive = p.path === activePath;
-            const tabVersion = isActive && active ? active.committed_version : p.version;
-            const tabDirty = isActive && active ? active.dirty : p.dirty;
+          {subjectPanels.map((p) => {
+            const isActive = p.path === currentActivePath;
+            const tabVersion = isActive && currentActive ? currentActive.committed_version : p.version;
+            const tabDirty = isActive && currentActive ? currentActive.dirty : p.dirty;
             return (
               <button
                 key={p.path}
@@ -403,23 +439,23 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
               </button>
             );
           })}
-          {panels.length === 0 && <span className="panel-empty-tab">无 *.html 面板</span>}
+          {subjectPanels.length === 0 && <span className="panel-empty-tab">无 *.html 面板</span>}
         </div>
         <div className="panel-actions">
           <span className="panel-status">
-            {activePath ? `v${version}${dirty ? ' · 未保存' : ''}` : '—'}
+            {currentActivePath ? `v${version}${dirty ? ' · 未保存' : ''}` : '—'}
           </span>
-          <button type="button" onClick={() => void save()} disabled={!activePath || busy}>
+          <button type="button" onClick={() => void save()} disabled={!currentActivePath || busy}>
             保存
           </button>
-          <button type="button" className="ws-secondary" onClick={() => void reload()} disabled={!activePath || busy}>
+          <button type="button" className="ws-secondary" onClick={() => void reload()} disabled={!currentActivePath || busy}>
             重载
           </button>
           <button
             type="button"
             className="ws-secondary"
             onClick={() => setFullscreen((v) => !v)}
-            disabled={!activePath}
+            disabled={!currentActivePath}
           >
             {fullscreen ? '退出全屏' : '全屏'}
           </button>
@@ -432,23 +468,27 @@ export function PanelWorkspace({ theme, workspaceDir }: { theme: Theme; workspac
         </div>
       )}
 
-      {active ? (
+      {currentActive ? (
         <iframe
           ref={iframeRef}
-          key={active.panel_path}
+          key={currentActive.panel_path}
           className="panel-frame"
-          title={`Panel ${active.panel_path}`}
+          title={`Panel ${currentActive.panel_path}`}
           sandbox="allow-scripts"
-          srcDoc={active.srcdoc}
+          srcDoc={currentActive.srcdoc}
           onLoad={iframeLoaded}
         />
       ) : (
         <div className="panel-placeholder">
           {workspaceDir
             ? base
-              ? panels.length === 0
-                ? '欢迎使用 SparkelStudy。当前工作区还没有 *.html 面板——可以让 AI 为你创建第一个学习面板。'
-                : '选择或加载面板…'
+              ? !listLoaded
+                ? '加载面板…'
+                : subjectPanels.length === 0
+                  ? subject
+                    ? `当前科目「${subject}」还没有 *.html 面板——可以让 AI 在 ${subject}/ 目录下创建学习面板（*.html）。`
+                    : '根目录（无科目）还没有 *.html 面板——可以让 AI 在工作区根目录创建学习面板（*.html）。'
+                  : '选择或加载面板…'
               : '连接 sidecar…'
             : '未设置工作区'}
         </div>

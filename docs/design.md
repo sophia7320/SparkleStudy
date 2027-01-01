@@ -143,7 +143,7 @@ logs/sidecar.log
 
 ## 6. 可编程面板
 
-- **存放与清单**：面板为单文件 HTML（内联 CSS/JS），存放在工作区内 AI 选定路径，STRUCTURE.md 说明布局；宿主递归扫描工作区全部 `*.html` 生成面板清单（排除 `.sparkel/`、`.git/`，按相对路径排序，经 RPC `panel_list` 提供 tabs）。
+- **存放与清单**：面板为单文件 HTML（内联 CSS/JS），存放在工作区内 AI 选定路径，STRUCTURE.md 说明布局；宿主递归扫描工作区全部 `*.html` 生成面板清单（排除 `.sparkel/`、`.git/`，按相对路径排序，经 RPC `panel_list` 返回，每项含 `subject` 字段：路径首段为所属科目，根级 `.html` 归根/无科目 `subject:null`，与事件/文件工具的首段归属一致）。前端按当前科目组织面板 tabs：只显示当前科目的面板，根级面板在「根（无科目）」下显示；每科目记住当前选中的面板与草稿/dirty 状态；切科目后旧科目的在途渲染、桥消息与流式更新不串入当前科目；当前科目无面板时显示欢迎提示（提示 AI 可在该科目目录创建 `*.html` 面板）。
 - **运行**：`<iframe sandbox="allow-scripts" srcdoc="...">`（无 `allow-same-origin`、无 `allow-top-navigation`），`srcdoc` 头部注入 `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'">`（已实测阻断外网）。外部资源仅经宿主白名单代理（后置；预留 bridge 消息 `proxy.fetch`，v1 不实现并返回 `proxy_disabled`）。
 - **桥消息**（postMessage，统一 `{ "v":1, "ns":"ss", "type":"...", "id?":"...", "payload":{...} }`，iframe↔前端；前端再经 WS 转发给 sidecar）：
   - iframe→宿主：`ready`、`state`（`{state:{...}}` 任意 JSON，宿主落事件）、`event`（`{kind,data}` 用户操作，落 `panel.event`）、`error`（`{message,stack?}`）、`capture.reply`（`{id,mime,png_base64?}` 或 `{error}`）。
@@ -201,7 +201,7 @@ logs/sidecar.log
 
 ## 10. 前端外壳与关键交互
 
-- **布局**：顶栏（当前科目选择下拉、provider/模型显示与切换、agent 运行状态点 + “停止”按钮、主题切换）；左侧可折叠窄栏（宽 240px，可收起；根文件入口 + 事件入口 + 科目列表 + 文件树）；主区顶部为页面标签（「面板」/「聊天」，默认停在「面板」）。「面板」页包含面板 tabs（每 tab 面板名 + 版本号 + 脏标记；工具栏：保存、重载、全屏；无面板时显示欢迎/选择提示）；「聊天」页占据整个主区：消息区可滚动，底部固定输入区（文本输入 + 上传附件按钮 + 发送/停止）。两页保持挂载，切页不丢失聊天/流式状态与面板 iframe 交互状态。
+- **布局**：顶栏（当前科目选择下拉、provider/模型显示与切换、agent 运行状态点 + “停止”按钮、主题切换）；左侧可折叠窄栏（宽 240px，可收起；根文件入口 + 事件入口 + 科目列表 + 文件树）；主区顶部为页面标签（「面板」/「聊天」，默认停在「面板」）。「面板」页按当前科目显示面板 tabs（顶部标注当前科目名；每 tab 面板名 + 版本号 + 脏标记；只列当前科目面板，根级面板在「根（无科目）」下；每科目记住当前选中面板与草稿/dirty 状态；工具栏：保存、重载、全屏；当前科目无面板时显示欢迎提示，提示 AI 可在该科目目录创建 `*.html` 面板）；「聊天」页占据整个主区：消息区可滚动，底部固定输入区（文本输入 + 上传附件按钮 + 发送/停止）。两页保持挂载，切页不丢失聊天/流式状态与面板 iframe 交互状态。
 - **根文件**：AGENTS.md / SOUL.md / preferences.md 可查看可编辑（编辑区 + 保存按钮 → `fs_write` 提交并记 `system.preference_edit` / `system.root_file_edit`）；STRUCTURE.md 只读展示。
 - **工作区选择**：启动时 `workspace_dir` 未设置 → 整页选择界面：选择已有文件夹 / 新建文件夹（输入路径）；非空目录确认；已有 git 仓库复用（宿主初始化见 §3）；顶栏提供“切换工作区”入口（最小实现）。
 - **保存/版本**：保存按钮调 `panel_save`；成功后 tab 版本号刷新、脏标记清除；失败显示错误码与原因（`E_LOCK_TIMEOUT` 提示“面板正被 AI 写入”）。
@@ -210,7 +210,7 @@ logs/sidecar.log
 - **字号**：设置弹窗提供「界面字号」（12–22 px，整数/数值输入，默认 16），保存经 `config.update` 写入 `font_size` 并持久化；前端以根字号 CSS 变量 `--font-size-base` 驱动 `html` 字号，其余界面文本统一使用 rem/em，保存后即时生效（不重启），刷新/切换标签后保持；覆盖顶栏、侧栏文件树、文件查看/编辑、事件页、聊天消息（含 Markdown）、工具块与输入框；面板 iframe 内 AI 编写的 HTML 不随调。Mocha/Latte 两主题共用该变量。
 - **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
 - **聊天会话**：顶栏科目下拉显示当前科目名；聊天页顶部显示当前科目 + 会话下拉（该科目会话列表，持久化上次选中项）+「新建会话」按钮。切换科目/会话只切换当前展示的会话：未加载过的会话向 `chat.history` 拉取，已访问过的会话在内存中按 conversation_id 分桶缓存并继续接收 SSE 更新，切回时保留历史与运行中状态；流式事件按 conversation_id + run_id 路由到对应会话桶，别的会话的 delta 不会画进当前聊天页；后台运行结束或切回时该会话状态正确。发送携带当前 conversation_id，`chat.run` 只在该会话运行；`chat.reset` 只重置当前会话。
-- **当前实现现状**：聊天已按科目 + 会话隔离（见上条）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；侧栏文件树按 `user_list` 返回的路径以 `/` 构造嵌套树（同层目录在前、名称升序；层级缩进；目录节点带箭头与 `aria-expanded`，点击或键盘可展开/收起，展开状态在重渲染与打开文件时保持；根文件单列入口且不在树中重复出现；含根与各科目 `.sparkel/` 及 `meta`/`uploads`/`extracts` 子树），列出工作区全部文件，`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
+- **当前实现现状**：面板页已按当前科目隔离面板清单、选中面板与渲染内容（根级面板归「根（无科目）」）；聊天已按科目 + 会话隔离（见上条）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；侧栏文件树按 `user_list` 返回的路径以 `/` 构造嵌套树（同层目录在前、名称升序；层级缩进；目录节点带箭头与 `aria-expanded`，点击或键盘可展开/收起，展开状态在重渲染与打开文件时保持；根文件单列入口且不在树中重复出现；含根与各科目 `.sparkel/` 及 `meta`/`uploads`/`extracts` 子树），列出工作区全部文件，`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
 
 ## 11. 配置与密钥
 
