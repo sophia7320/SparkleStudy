@@ -3,10 +3,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './errors.mjs';
-import { resolveWorkspacePath } from './paths.mjs';
+import { confinedRealPath, resolveWorkspacePath } from './paths.mjs';
 
 const READ_LIMIT_BYTES = 256 * 1024;
 const MAX_RANGE_BYTES = 8 * 1024 * 1024;
+const USER_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const GREP_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const TMP_SUFFIX = '.sparkel-tmp';
 const HIDDEN_NAMES = new Set(['.sparkel', '.git']);
 const IMAGE_EXT_MIME = new Map([
   ['.png', 'image/png'],
@@ -52,6 +55,66 @@ function resolvePathArg(host, rawPath, opts) {
   return resolveWorkspacePath(root, rawPath, opts);
 }
 
+/** Open a regular file for reading without following a symlink at the final component. */
+function openReadNoFollow(abs, rel) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(abs, flags);
+  } catch (e) {
+    if (e.code === 'ELOOP') fail('E_PATH_OUTSIDE', 'reads do not follow symbolic links', { path: rel });
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') fail('E_NOT_FOUND', 'file not found', { path: rel });
+    if (e.code === 'EISDIR') fail('E_INVALID_ARG', 'not a regular file', { path: rel });
+    throw e;
+  }
+  let st;
+  try {
+    st = fs.fstatSync(fd);
+    if (!st.isFile()) fail('E_INVALID_ARG', 'not a regular file', { path: rel });
+  } catch (e) {
+    fs.closeSync(fd);
+    throw e;
+  }
+  return { fd, st };
+}
+
+function readExact(fd, start, length) {
+  const buf = Buffer.allocUnsafe(length);
+  let off = 0;
+  while (off < length) {
+    const n = fs.readSync(fd, buf, off, length - off, start + off);
+    if (n <= 0) break;
+    off += n;
+  }
+  return buf.subarray(0, off);
+}
+
+/** Find the newest regular (non-symlink) in-flight temp file for `abs`. */
+function findLiveTemp(abs) {
+  const dir = path.dirname(abs);
+  const prefix = `${path.basename(abs)}.`;
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  let best = null;
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith(TMP_SUFFIX)) continue;
+    const candidate = path.join(dir, name);
+    let st;
+    try {
+      st = fs.lstatSync(candidate);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) continue;
+    if (!best || st.mtimeMs > best.mtimeMs) best = { path: candidate, mtimeMs: st.mtimeMs };
+  }
+  return best ? best.path : null;
+}
+
 export async function fsRead(host, args = {}) {
   const { store } = host.requireRoot();
   const { abs, rel } = resolvePathArg(host, args.path);
@@ -59,43 +122,47 @@ export async function fsRead(host, args = {}) {
   if (mode !== 'committed' && mode !== 'live') {
     fail('E_INVALID_ARG', 'mode must be "committed" or "live"');
   }
+  let range = null;
+  if (args.range !== undefined && args.range !== null) {
+    range = args.range;
+    if (typeof range !== 'object' || Array.isArray(range)) fail('E_INVALID_ARG', 'range must be an object');
+    const start = range.start ?? 0;
+    if (!Number.isInteger(start) || start < 0) {
+      fail('E_INVALID_ARG', 'range.start/end must be non-negative integers with start <= end');
+    }
+    if (range.end !== undefined && range.end !== null && !Number.isInteger(range.end)) {
+      fail('E_INVALID_ARG', 'range.start/end must be non-negative integers with start <= end');
+    }
+  }
   let source = abs;
   const writing = formatWriting(store, rel);
   if (mode === 'live' && writing) {
-    const tmp = `${abs}.tmp`;
-    try {
-      if (fs.statSync(tmp).isFile()) source = tmp;
-    } catch {
-      // no live temp content yet
-    }
+    const tmp = findLiveTemp(abs);
+    if (tmp) source = tmp;
   }
-  let stat;
-  try {
-    stat = fs.statSync(source);
-  } catch (e) {
-    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') {
-      fail('E_NOT_FOUND', 'file not found', { path: rel });
-    }
-    throw e;
-  }
-  if (!stat.isFile()) fail('E_INVALID_ARG', 'not a regular file', { path: rel });
-  const buf = fs.readFileSync(source);
+  const { fd, st } = openReadNoFollow(source, rel);
   let out;
   let truncated = false;
-  if (args.range !== undefined && args.range !== null) {
-    const range = args.range;
-    if (typeof range !== 'object' || Array.isArray(range)) fail('E_INVALID_ARG', 'range must be an object');
-    const start = range.start ?? 0;
-    const end = range.end ?? buf.length;
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) {
-      fail('E_INVALID_ARG', 'range.start/end must be non-negative integers with start <= end');
+  try {
+    const size = st.size;
+    if (range) {
+      const start = range.start ?? 0;
+      const end = range.end ?? size;
+      if (!Number.isInteger(end) || end < start) {
+        fail('E_INVALID_ARG', 'range.start/end must be non-negative integers with start <= end');
+      }
+      if (end - start > MAX_RANGE_BYTES) fail('E_LIMIT', 'requested range exceeds 8MB', { max: MAX_RANGE_BYTES });
+      truncated = end > size;
+      const limit = Math.min(end, size);
+      const len = start < limit ? limit - start : 0;
+      out = len > 0 ? readExact(fd, start, len) : Buffer.alloc(0);
+    } else {
+      const len = Math.min(size, READ_LIMIT_BYTES);
+      out = len > 0 ? readExact(fd, 0, len) : Buffer.alloc(0);
+      truncated = size > READ_LIMIT_BYTES;
     }
-    if (end - start > MAX_RANGE_BYTES) fail('E_LIMIT', 'requested range exceeds 8MB', { max: MAX_RANGE_BYTES });
-    truncated = end > buf.length;
-    out = buf.subarray(start, Math.min(end, buf.length));
-  } else {
-    out = buf.subarray(0, READ_LIMIT_BYTES);
-    truncated = buf.length > READ_LIMIT_BYTES;
+  } finally {
+    fs.closeSync(fd);
   }
   return {
     content: out.toString('utf8'),
@@ -107,10 +174,15 @@ export async function fsRead(host, args = {}) {
 
 export async function writeWithLease(store, rel, abs, content, leaseId) {
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.tmp`;
-  const fd = fs.openSync(tmp, 'w');
+  const tmp = `${abs}.${crypto.randomBytes(8).toString('hex')}${TMP_SUFFIX}`;
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(tmp, flags, 0o644);
   try {
-    fs.writeSync(fd, Buffer.from(content, 'utf8'));
+    fs.writeFileSync(fd, Buffer.from(content, 'utf8'));
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
@@ -144,8 +216,8 @@ export async function writeWithLease(store, rel, abs, content, leaseId) {
 async function withLease(host, rel, args, fn) {
   const { store } = host.requireRoot();
   const writer = typeof args.writer === 'string' && args.writer ? args.writer : 'ai';
+  const held = store.activeLease(rel);
   if (args.caller?.kind === 'subagent') {
-    const held = store.activeLease(rel);
     if (!held || held.writer !== writer) {
       fail('E_CONFLICT', 'subagent has no lease for this path; pass it in grants or call res_lock first', {
         path: rel,
@@ -154,6 +226,8 @@ async function withLease(host, rel, args, fn) {
     }
     return fn(held, store);
   }
+  // Reuse a lease this writer already holds (e.g. res_lock followed by fs_write) instead of self-deadlocking.
+  if (held && held.writer === writer) return fn(held, store);
   const lease = await store.acquire(rel, { writer, waitMs: args.wait_ms });
   try {
     return await fn(lease, store);
@@ -328,6 +402,7 @@ export async function fsGrep(host, args = {}) {
   }
 
   const matches = [];
+  let skippedLarge = 0;
   const basePrefix = path.relative(root, baseAbs).split(path.sep).join('/');
   const scanFile = (abs, relPosix) => {
     if (globRe) {
@@ -338,6 +413,10 @@ export async function fsGrep(host, args = {}) {
     }
     let text;
     try {
+      if (fs.statSync(abs).size > GREP_MAX_FILE_BYTES) {
+        skippedLarge += 1;
+        return;
+      }
       text = fs.readFileSync(abs, 'utf8');
     } catch {
       return;
@@ -373,8 +452,11 @@ export async function fsGrep(host, args = {}) {
         } else if (entry.isFile()) {
           scanFile(abs, relOf(abs));
         } else if (entry.isSymbolicLink()) {
+          // Only follow in-workspace symlinks that do not alias hidden (.git/.sparkel) paths.
+          const real = confinedRealPath(root, abs);
+          if (!real) continue;
           try {
-            if (fs.statSync(abs).isFile()) scanFile(abs, relOf(abs));
+            if (fs.statSync(real).isFile()) scanFile(abs, relOf(abs));
           } catch {
             // broken symlink
           }
@@ -383,7 +465,7 @@ export async function fsGrep(host, args = {}) {
       }
     }
   }
-  return { matches };
+  return { matches, ...(skippedLarge > 0 ? { skipped_large: skippedLarge } : {}) };
 }
 
 function isTextBuffer(buf, truncated) {
@@ -432,8 +514,10 @@ async function listFiles(host, args, { allowSparkel }) {
           size = 0;
         }
       } else if (entry.isSymbolicLink()) {
+        const real = confinedRealPath(root, childAbs, { allowSparkel });
+        if (!real) continue;
         try {
-          const target = fs.statSync(childAbs);
+          const target = fs.statSync(real);
           isDir = target.isDirectory();
           size = target.isFile() ? target.size : 0;
         } catch {
@@ -475,6 +559,12 @@ export async function userRead(host, args = {}) {
   const version = store.getMeta(rel).version;
   const imageMime = IMAGE_EXT_MIME.get(path.extname(abs).toLowerCase());
   if (imageMime) {
+    if (stat.size > USER_IMAGE_MAX_BYTES) {
+      fail('E_LIMIT', `image exceeds ${USER_IMAGE_MAX_BYTES / (1024 * 1024)}MB limit`, {
+        size: stat.size,
+        max_bytes: USER_IMAGE_MAX_BYTES,
+      });
+    }
     return {
       kind: 'image',
       mime: imageMime,

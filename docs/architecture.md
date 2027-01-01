@@ -87,24 +87,24 @@ flowchart LR
 | `src/styles.css` | Catppuccin Mocha/Latte CSS 变量（`data-theme`）、`--font-size-base`、全部外壳/聊天/Markdown/面板/知识点样式 |
 | `sidecar/server.mjs` | HTTP 服务与 `RPC_METHODS` 映射；token 鉴权（`Authorization: Bearer`、`x-sparkel-token`、query `token`，SHA-256 + `timingSafeEqual`）；CORS 头 `Access-Control-Allow-Origin:*`；`/events` SSE（`retry: 60000`，连接首条 `hello`）；`/capture/:id`；`/poc/events`、`/poc/run` 开发测试路由；`readBody` 默认 60MB、`asset.upload` 72MB；`broadcastEvent` 广播至全部 SSE 连接；`onChatEvent` 在 `run.ended` 时 `releaseByOwner(run_id)`，取消时级联取消子代理；`shutdown` 顺序关闭 chat/poc 会话与 Host |
 | `sidecar/host/workspace.mjs` | `Host`：组合 ConfigStore/SecretStore/ResourceStore/PanelHost/GitService/BashRunner/RefStore；`init` 读取已存工作区并 `initCleanup`；RPC 方法委托（`workspace.*`、`fs*`、`user*`、`res*`、`panel*`、`asset*`、`ref*`、`git*`、`events`、`knowledge`、`external.fetch`、`bash`）；`recordFsChange` 写 `system.save`/`system.preference_edit`/`system.root_file_edit`；`workspaceUse` 执行 `git init`+默认 `.gitignore`、重置 ResourceStore/PanelHost/BashRunner |
-| `sidecar/host/config.mjs` | `appDataDir()`（`SPARKEL_APPDATA` 或 `~/.local/share/com.sparkelstudy.app`）、`defaultConfig()`、`ConfigStore`（原子 tmp+rename，读取时校验/回落）、`SecretStore`（`secrets.json` 0600 原子写）、`THINKING_LEVELS`、`DEFAULT_THINKING_LEVEL='medium'` |
-| `sidecar/host/paths.mjs` | `resolveWorkspacePath(root, raw, {allowRoot, allowSparkel})`：拒绝绝对路径/NUL/`..` 逃出/任何 `.git` 段/默认 `.sparkel` 段；对目标或最近存在祖先做 realpath 必须在工作区内；`toPosixRel` |
+| `sidecar/host/config.mjs` | `appDataDir()`（`SPARKEL_APPDATA` 或 `~/.local/share/com.sparkelstudy.app`）、`defaultConfig()`、`ConfigStore`（原子 `.sparkel-tmp`+rename，读取时校验/回落）、`SecretStore`（`secrets.json` 0600、目录 0700，加载时若存在则 chmod 收紧，原子写）、`THINKING_LEVELS`、`DEFAULT_THINKING_LEVEL='medium'`、`LIMIT_SPECS`/`DEFAULT_LIMITS`/`normalizeLimits`（`limits` 子键类型与范围校验，导出供资源层读取） |
+| `sidecar/host/paths.mjs` | `resolveWorkspacePath(root, raw, {allowRoot, allowSparkel})`：拒绝绝对路径/NUL/`..` 逃出/任何 `.git` 段/默认 `.sparkel` 段；realpath 后重查真实路径段（防工作区内 symlink 别名 `.git`/`.sparkel`）；`isAllowedRealPath`/`confinedRealPath` 供 symlink containment 复用；`toPosixRel` |
 | `sidecar/host/resources.mjs` | `ResourceStore`：按路径互斥租约、FIFO 等待队列、心跳（默认 10s，`ttl/3` 上限）、60s TTL、`acquire/renew/release/transferGrant/releaseSubagent/releaseByOwner/status/listLeases/initCleanup/shutdown`；meta 路径 `<顶层>/.sparkel/meta/<sha256(rel)>.json`（根文件落根 `.sparkel/meta/`） |
-| `sidecar/host/events.mjs` | `ulid()`、`resolveSubject()`、`appendEvent()`（超 `events_max_bytes` 先轮转为 `.sparkel/events/archive-<ts>-<seq>.jsonl`）、`queryEvents()`（归档+当前聚合，最新在前，过滤 `kind/since_id/from_ts/to_ts`，`limit` 1–1000 默认 100，`offset`） |
-| `sidecar/host/files.mjs` | `fsRead`（committed/live、range、默认 256KB 截断）、`fsWrite`（lease→tmp→fsync→rename→version+1，`mode upsert/create/replace`）、`fsEdit`（`old/new` 唯一替换或 `hashline` 行哈希）、`fsGrep`、`fsList`、`userList`、`userRead`（text/image/binary，≤256KB）、`fsDelete`（仅普通文件，lstat 拒符号链接）；`writeWithLease`、`withLease`（子代理必须已持租约否则 `E_CONFLICT`） |
+| `sidecar/host/events.mjs` | `ulid()`（同毫秒单调递增，固定前缀 + 递增随机段）、`resolveSubject()`、`appendEvent()`（超 `events_max_bytes` 先轮转为 `.sparkel/events/archive-<ts>-<seq>.jsonl`）、`queryEvents()`（归档+当前聚合，最新在前，`since_id` 按追加顺序定位，过滤 `kind/since_id/from_ts/to_ts`，`limit` 1–1000 默认 100，`offset`） |
+| `sidecar/host/files.mjs` | `fsRead`（committed/live、`O_NOFOLLOW` 不跟随 symlink、range 按 fd 只读请求区间、默认 256KB 截断、range ≤8MB）、`fsWrite`（lease→`<abs>.<随机>.sparkel-tmp`（O_CREAT\|O_EXCL\|O_NOFOLLOW）→fsync→rename→version+1，`mode upsert/create/replace`）、`fsEdit`（`old/new` 唯一替换或 `hashline` 行哈希）、`fsGrep`（单文件 >2MB 跳过并计 `skipped_large`，symlink 校验 realpath/隐藏目录）、`fsList`/`userList`（symlink 条目校验 realpath/隐藏目录）、`userRead`（text/image/binary，≤256KB，图片 >10MB 返回 `E_LIMIT`）、`fsDelete`（仅普通文件，lstat 拒符号链接）；`writeWithLease`、`withLease`（子代理必须已持租约否则 `E_CONFLICT`；同 writer 已持租约则复用且不释放） |
 | `sidecar/host/panels.mjs`、`panel-template.mjs` | `PanelHost`：`list/get/edit/save/reload/render/setTheme/bridge/events/capture/captureReply/captureDocument`；内存草稿 `drafts`、最近状态 `states`、`pendingCaptures`、`captureDocs`、`bridgeLog`（保留 200 条）；`buildPanelDocument` 生成 srcdoc（CSP、主题、`ACTION` 桥脚本、无限画布包装） |
-| `sidecar/host/ingest.mjs` | `assetUpload/assetList/assetRead`、`loadPdfjs`、`pageTextFromContent`、`kindForExt`；上传存 `<subject?>/.sparkel/uploads/<asset_id>.<ext>`；PDF 抽取到 `.sparkel/extracts/<asset_id>/`（`meta.json` + `pNNN.txt`，状态 `ok|partial|no_text`）；引用标记 `[asset:<id>#pNNN]` |
-| `sidecar/host/refs.mjs` | `RefStore`：会话内存授权 `grant/listGrants/revoke/clearConversation/promptGrants/read/listDir`；realpath 边界校验、目录列表（≤500，目录优先）、文本 200KB 分页续读（NUL 视为二进制）、图片 ≤10MB、PDF 按页抽取缓存到 `appdata/ref-extracts/<sha256(realpath)>/` |
-| `sidecar/host/knowledge.mjs` | `readKnowledgeSubject` / `listKnowledge`：只读解析 `KNOWLEDGE.jsonl`，容错计数 `skipped/invalid_paths/invalid_links/invalid_hierarchy`，归一化 `path`/`parent` 并降级悬空/自引用/成环父链（`hierarchy_warnings`），派生 `backlinks` 与 `unresolved` |
+| `sidecar/host/ingest.mjs` | `assetUpload/assetList/assetRead`、`loadPdfjs`、`pageTextFromContent`、`kindForExt`、`pdfLimits()`/`assetReadLimits()`（大小/页数/文本/超时上限，环境变量可覆盖）；上传存 `<subject?>/.sparkel/uploads/<asset_id>.<ext>`；PDF 抽取到 `.sparkel/extracts/<asset_id>/`（`meta.json` + `pNNN.txt`，状态 `ok|partial|no_text`，超限 `E_LIMIT` 并删上传文件）；`assetList`/`assetRead` 经 `queryEvents` 跨归档读取 `system.upload` 事件保留原始 `name`/`mime`；`assetRead` 文本 ≤1MB、图片 ≤10MB、PDF `page_range` 跨度 ≤10 页且单次文本 ≤1MB（超限 `E_LIMIT`）；引用标记 `[asset:<id>#pNNN]` |
+| `sidecar/host/refs.mjs` | `RefStore`：会话内存授权 `grant/listGrants/revoke/clearConversation/promptGrants/read/listDir`；grant 记录 realpath + `dev`/`ino`，每次访问校验身份（变更/被替换返回 `E_REF_CHANGED`）、realpath 边界校验、目录列表（≤500，目录优先）、文本 200KB 分页按 UTF-8 字符边界续读（NUL 视为二进制）、图片 ≤10MB、PDF 按页抽取（大小/页数/文本/超时上限，超限 `E_REF_TOO_LARGE`）缓存到 `appdata/ref-extracts/<sha256(realpath)>/` |
+| `sidecar/host/knowledge.mjs` | `readKnowledgeSubject` / `listKnowledge`：只读解析 `KNOWLEDGE.jsonl`（读取前 symlink containment 校验，失败按缺失），容错计数 `skipped/invalid_paths/invalid_links/invalid_hierarchy`，归一化 `path`/`parent` 并降级悬空/自引用/成环父链（`hierarchy_warnings`），派生 `backlinks` 与 `unresolved` |
 | `sidecar/host/bash.mjs` | `BashRunner.run`：`/bin/bash -c`、`detached` 进程组、stdin ignore、环境继承、工作区 cwd 校验、超时/取消 SIGTERM→500ms→SIGKILL、输出头尾各保留约 100KB（总 200KB/流）；常量 `DEFAULT/MIN/MAX_BASH_TIMEOUT_MS` |
 | `sidecar/host/git.mjs` | `GitService`（单队列 `enqueue` 串行）：`initRepo`（默认 `.gitignore` 不覆盖已有）、`status/diff/log/commit`；无 identity 兜底 `SparkelStudy <sparkel@localhost>`；diff 截断 64KB；`DEFAULT_GITIGNORE` |
 | `sidecar/host/skills.mjs` | `listSkills`/`readSkill`：解析 `sidecar/skills/<name>/SKILL.md` frontmatter（`name` 匹配 `[a-z0-9][a-z0-9-]*` 等于目录名、`description` 非空）；只读，无写入口 |
-| `sidecar/host/prompt.mjs` | `buildSystemPrompt(root, subject, {maxFileChars, refs})`：基础身份/工具约定/知识点约定/本机工具/技能摘要/工作区现状 + 注入根文件与 `<subject>/STRUCTURE.md`（超限截断并提示 `fs_read`），含当前会话 `ref_id` 授权行 |
+| `sidecar/host/prompt.mjs` | `buildSystemPrompt(root, subject, {maxFileChars, refs})`：基础身份/工具约定/知识点约定/本机工具/技能摘要/工作区现状 + 注入根文件与 `<subject>/STRUCTURE.md`（读取前 symlink containment 校验，失败按缺失；超限截断并提示 `fs_read`），含当前会话 `ref_id` 授权行 |
 | `sidecar/external.mjs` | `fetchExternal`、`normalizeAllowlist`、`sanitizeAllowlist`、`hostAllowed`、`isPrivateIp`、`isPrivateHostname`：仅 http/https GET、白名单、私网拒绝、DNS 钉住、逐跳重定向（≤5）、总超时 10s、响应 ≤5MB、返回 `{status,mime,base64,final_url}` |
 | `sidecar/pi-adapter/` | 唯一导入 `@earendil-works/*` 的位置：`provider.mjs`（POC provider 解析/faux）、`providers.mjs`（`listProviders` 内置目录）、`chat-provider.mjs`（`resolveChatSetup`）、`chat-session.mjs`（`openChatSession`：Harness/root/watch/run/history/reset/sessions/approvals/subagents）、`tools.mjs`（`createWorkspaceTools`）、`subagents.mjs`（`createSubagentManager`/`createSubagentTools`/`SubagentAnchorTask`）、`approvals.mjs`（`createApprovalGate`）、`poc-session.mjs`（`EventNormalizer`、`openPocSession`、`replayEventsFromEntries`）、`chat-faux-script.mjs`/`poc4-script.mjs`（faux 脚本）、`index.mjs` |
 | `sidecar/skills/sparkelstudy/SKILL.md` | 内置软件介绍技能（渐进披露：提示词仅列名称+简介，正文经 `skill_read` 读取） |
 | `scripts/stage-sidecar.mjs` | release 运行时 staging（见 §2） |
-| `sidecar/*-test.mjs` | 测试脚本：`poc1..5`、`mvp1`、`external`、`risk-confirm`、`knowledge`(+`knowledge-e2e`)、`ref-read`、`bash`、`skill`、`thinking`(+`thinking-e2e`)、`panel-canvas-e2e`、`session-names`(+`session-names-e2e`) |
+| `sidecar/*-test.mjs` | 测试脚本：`poc1..5`、`mvp1`、`external`、`risk-confirm`、`knowledge`(+`knowledge-e2e`)、`ref-read`、`bash`、`host-hardening`（ULID 单调、租约复用、symlink 边界/临时文件、大文件预检、ref 分块/PDF/身份、config limits、secrets 权限）、`skill`、`thinking`(+`thinking-e2e`)、`panel-canvas-e2e`、`session-names`(+`session-names-e2e`) |
 
 **RPC 方法（`POST /rpc/<method>`）**：`config.get/update`、`secrets.set`、`providers.list`；`workspace.get/inspect/use`；`chat.run/reset/history`、`chat.sessions.list/create/select/rename/delete`、`approval.respond`、`run.cancel`；`fs_read/write/edit/grep/list/delete`、`user_list/user_read`、`res_lock/renew/release/status`；`git_status/diff/log/commit`；`panel_list/get/edit/save/reload/render/theme/bridge/events/capture/capture_reply`；`events.query`；`asset.upload/asset_list/asset_read`；`ref.grant/list/revoke`；`knowledge.list`；`external.fetch`。错误信封 `{ok:false,error:{code,message,data?}}`（`AppError` 映射；未知方法 HTTP 404，非法 JSON HTTP 400，其余业务错误 HTTP 200）。
 
@@ -158,23 +158,25 @@ sequenceDiagram
 flowchart TD
   A["fs_write / fs_edit / fs_delete / panel_save"] --> B{"caller.kind=subagent?"}
   B -- 是 --> C["必须已持有 writer==subagent_id 的活跃租约<br/>否则 E_CONFLICT"]
-  B -- 否 --> D["ResourceStore.acquire(rel, {writer, wait_ms})<br/>空闲→授予; 占用→FIFO 排队; 超时 E_LOCK_TIMEOUT"]
-  D --> E["lease 写入内存 + meta.writing{writer,expires_at}"]
-  C --> F["writeWithLease: 写 <abs>.tmp → fsync"]
+  B -- 否 --> D{"同 writer 已持该路径活跃租约?<br/>是→复用且结束不释放"}
+  D -- 否(新获取) --> D2["ResourceStore.acquire(rel, {writer, wait_ms})<br/>空闲→授予; 占用→FIFO 排队; 超时 E_LOCK_TIMEOUT"]
+  D2 --> E["lease 写入内存 + meta.writing{writer,expires_at}"]
+  D -- 是 --> F
+  C --> F["writeWithLease: 写 <abs>.<随机>.sparkel-tmp（O_CREAT|O_EXCL|O_NOFOLLOW）→ fsync"]
   E --> F
   F --> G{"提交前检查 lease 仍活跃?"}
   G -- 否 --> H["E_LEASE_LOST, 删除 tmp"]
   G -- 是 --> I["rename(tmp, abs) → fsync(dir)"]
   I --> J["meta.version+1, updated_at, writing=null"]
-  J --> K["主 run/用户路径 finally 释放租约 (启动 FIFO 下一位)"]
+  J --> K["本次新获取的租约 finally 释放 (启动 FIFO 下一位); 复用租约不释放"]
   K --> L["Host 记录事件 system.save / system.root_file_edit / system.preference_edit"]
-  M["fs_read mode=committed|live"] --> N["读 abs 或 abs.tmp（writing 时）<br/>默认截断 256KB / range 最大 8MB"]
-  O["启动 initCleanup"] --> P["清 meta.writing；遗留 *.tmp 重命名 .orphan-<ts>"]
+  M["fs_read mode=committed|live"] --> N["fd 只读 abs 或非 symlink 的 .sparkel-tmp（writing 时）<br/>默认截断 256KB / range 最大 8MB / 不跟随 symlink"]
+  O["启动 initCleanup"] --> P["清 meta.writing；遗留 .sparkel-tmp 重命名 .orphan-<ts>（用户 .tmp 不动）"]
 ```
 
-- 路径边界：所有工作区路径经 `resolveWorkspacePath`；`fs_*` 禁止 `.sparkel` 与 `.git`；`user_list/user_read` 允许 `.sparkel` 始终拒绝 `.git`；`git`、`bash.cwd` 同样经边界校验。
+- 路径边界：所有工作区路径经 `resolveWorkspacePath`（realpath 后重查真实路径段，symlink 别名 `.git`/`.sparkel` 拒绝；导出 `isAllowedRealPath`/`confinedRealPath` 供 prompt/knowledge/文件遍历复用）；`fs_*` 禁止 `.sparkel` 与 `.git`；`user_list/user_read` 允许 `.sparkel` 始终拒绝 `.git`；`git`、`bash.cwd` 同样经边界校验；`fs_grep`/`fs_list` 的 symlink 条目先校验 realpath 仍在工作区且非隐藏目录，否则跳过；`fs_read` 以 `O_NOFOLLOW` 打开、不跟随 symlink；`fs_grep` 单文件 >2MB 跳过并计入 `skipped_large`。
 - 租约：默认 TTL 60s；心跳每 `min(10000, max(20, ttl/3))` ms 续期所有活跃租约；`sweep` 每 `max(10,min(ttl,250))` ms 清理过期；`wait_ms` 默认 30000（`acquire` 硬编码默认；`res_lock` 未传则 30000）；`res_renew` 按 `lease_id`；`res_release` 仅在 `res_release` RPC 的 `caller.kind==='subagent'` 时校验 `writer`；`transferGrant` 把 writer 压栈转给子代理，`release`/`releaseSubagent` 弹栈归还父；`releaseByOwner(owner)` 按 writer 释放并拒绝该 writer 的等待者（`E_CANCELLED`）。
-- 提交语义：只有 `writeWithLease` 落盘（`fs_write`/`fs_edit`/`panel_save`）；`fs_delete` 直接 unlink 并 version+1、meta `deleted:true`；读不持锁，`writing` 字段告知正在写入；meta 位于 `<顶层>/.sparkel/meta/<sha256(rel)>.json`，version 从 0 起。
+- 提交语义：只有 `writeWithLease` 落盘（`fs_write`/`fs_edit`/`panel_save`）；临时文件命名 `<abs>.<随机>.sparkel-tmp`，以 `O_CREAT|O_EXCL|O_NOFOLLOW` 打开（防 `.tmp` symlink 劫持），rename 覆盖目标不跟随 symlink；`fs_delete` 直接 unlink 并 version+1、meta `deleted:true`；读不持锁，`writing` 字段告知正在写入；meta 位于 `<顶层>/.sparkel/meta/<sha256(rel)>.json`，version 从 0 起。
 - `fs_edit` 支持 `{old,new}`（`old` 唯一匹配否则 `E_CONFLICT`）与 `{hashline:"LINE-HH",lines:[...]}`（`sha256(行).slice(0,2)` 校验）；`fs_write` `mode` 默认 `upsert`，`create` 已存在→`E_CONFLICT`、`replace` 不存在→`E_NOT_FOUND`。
 - 事件：`recordFsChange` 按路径决定科目与事件类型（`preferences.md`→`system.preference_edit`，`AGENTS.md`/`SOUL.md`→`system.root_file_edit`，其余→`system.save`，含 `applied`）；`fs_delete` 写 `system.save {deleted:true}`；`panel_save` 写 `system.panel_saved`；actor 由是否带 `writer` 决定（无 writer 为 `user`）。
 
@@ -273,11 +275,11 @@ sequenceDiagram
 
 ### 4.6 其余数据通道
 
-- **外部只读引用（`ref.*` RPC + `ref_list/ref_read` 工具）**：`ref.grant {conversation_id, path}` 校验绝对路径存在、是目录、可读并 realpath，授予 `{ref_id:'ref_<ulid>', name, path}`（同会话同 realpath 去重），写根事件 `system.ref_grant`；`ref.list` 列出该会话授权；`ref.revoke` 删除并写 `system.ref_revoke`。授权仅 `RefStore` 内存按 conversation 隔离，不持久化；`chat.sessions.delete`/`close` 清理；`ref_list` 目录最多 500 条，过滤 symlink 逃逸条目；`ref_read` 拒绝绝对路径/`..`/symlink 逃逸，每次 realpath 校验在授权根内；文本 200KB/次、`offset` 续读（含 NUL 视为二进制拒 `E_REF_UNSUPPORTED`）；图片 ≤10MB，模型不支持视觉返回 `notice:'model_no_vision'`；PDF 抽取缓存 `appdata/ref-extracts/<sha256(realpath)>/`，不写授权目录；不支持类型 `E_REF_UNSUPPORTED`。
+- **外部只读引用（`ref.*` RPC + `ref_list/ref_read` 工具）**：`ref.grant {conversation_id, path}` 校验绝对路径存在、是目录、可读并 realpath，记录 realpath + `dev`/`ino`，授予 `{ref_id:'ref_<ulid>', name, path}`（同会话同 realpath 且目录身份相同才去重；身份变化旧授权失效），写根事件 `system.ref_grant`；`ref.list` 列出该会话授权；`ref.revoke` 删除并写 `system.ref_revoke`。授权仅 `RefStore` 内存按 conversation 隔离，不持久化；`chat.sessions.delete`/`close` 清理；每次访问校验授权根 realpath 与 `dev`/`ino` 未变（被替换为 symlink/其他目录返回 `E_REF_CHANGED`，需重新授权）；`ref_list` 目录最多 500 条，过滤 symlink 逃逸条目；`ref_read` 拒绝绝对路径/`..`/symlink 逃逸，每次 realpath 校验在授权根内；文本 200KB/次、截断落在 UTF-8 字符边界、`offset` 续读（含 NUL 视为二进制拒 `E_REF_UNSUPPORTED`）；图片 ≤10MB，模型不支持视觉返回 `notice:'model_no_vision'`；PDF 抽取上限默认大小 50MB/页数 500/总文本 10MB/超时 30s（环境变量 `SPARKEL_PDF_*` 可覆盖，超限 `E_REF_TOO_LARGE`），缓存 `appdata/ref-extracts/<sha256(realpath)>/`，不写授权目录；不支持类型 `E_REF_UNSUPPORTED`。
 - **bash / uv**：`bash` 工具 → `Host.bash` → `BashRunner.run`，`/bin/bash -c`，独立进程组，stdin 关闭，继承 sidecar 进程环境；`cwd` 经工作区路径校验；`timeout_ms` 1000–600000（默认 `bash_timeout_ms`，非法回落 60000）；超时/取消/会话关闭杀进程组（SIGTERM→500ms→SIGKILL）；stdout/stderr 各 200KB 头尾保留并插省略标记；非零退出码为正常结果；启动失败 `E_BASH`。系统提示词与工具描述推荐 `uv run python ...`（不探测本机是否安装 uv/python3）。
-- **资料摄入**：`asset.upload {subject?, name, mime, data_base64}`（RPC 体上限 72MB；`limits.upload_max_mb` 默认 50MB）→ `asset_id=ast_<ulid>` 存 `<subject?>/.sparkel/uploads/<id>.<ext>`；`name` 拒绝路径分隔符/控制字符，MIME 经白名单映射（文本/图片/pdf），未知 MIME 拒绝；文本返回前 400 字符预览，图片 `extract_status:'none'`，PDF 用 `pdfjs-dist/legacy` 逐页抽取到 `.sparkel/extracts/<id>/meta.json`+`pNNN.txt`（`ok|partial|no_text`，首 400 字符预览；抽取失败删上传文件并报 `E_INVALID_ARG`）；写 `system.upload` 事件。`asset_list`/`asset_read` 见 §3；PDF 缺省返回前 3 页并提示，`no_text` 附 OCR 不支持说明；图片在模型视觉不可用时返回 `notice:'model_no_vision'`。
+- **资料摄入**：`asset.upload {subject?, name, mime, data_base64}`（RPC 体上限 72MB；`limits.upload_max_mb` 默认 50MB）→ `asset_id=ast_<ulid>` 存 `<subject?>/.sparkel/uploads/<id>.<ext>`；`name` 拒绝路径分隔符/控制字符，MIME 经白名单映射（文本/图片/pdf），未知 MIME 拒绝；文本返回前 400 字符预览，图片 `extract_status:'none'`，PDF 用 `pdfjs-dist/legacy` 逐页抽取到 `.sparkel/extracts/<id>/meta.json`+`pNNN.txt`（`ok|partial|no_text`，首 400 字符预览；解析失败删上传文件并报 `E_INVALID_ARG`，大小/页数/总文本/超时超限返回 `E_LIMIT` 并删上传文件，上限与 refs 共用 `pdfLimits()`）；写 `system.upload` 事件。`asset_list`/`asset_read` 经 `queryEvents` 跨当前日志与归档读取上传事件，轮转后仍保留原始 `name`/`mime`；`asset_read` 文本 ≤1MB、图片 ≤10MB、PDF `page_range` 跨度 ≤10 页、单次 PDF 文本 ≤1MB（`assetReadLimits()`，环境变量可覆盖，超限 `E_LIMIT`）；`asset_list`/`asset_read` 见 §3；PDF 缺省返回前 3 页并提示，`no_text` 附 OCR 不支持说明；图片在模型视觉不可用时返回 `notice:'model_no_vision'`。
 - **外部资源代理**：`external.fetch {url}`（RPC 与面板 `fetch` 桥共用）→ `fetchExternal`：仅 http/https GET、拒绝 URL 内凭据；主机必须在 `external_allowlist`（精确或 `*.example.com` 通配，通配不匹配根域，默认空即全拒）；`localhost`/`*.localhost`/回环/私网/链路本地/CGNAT/组播及 IPv4-mapped IPv6 一律拒绝（即使写入白名单）；DNS 解析全部地址校验且以解析结果钉住连接；每一跳重定向重新解析校验；最多 5 跳；总超时 10s；响应 ≤5MB；返回 `{status,mime,base64,final_url}`；错误 `E_BAD_URL/E_NOT_ALLOWED/E_TOO_LARGE/E_TIMEOUT/E_FETCH`。
-- **配置与密钥**：`config.json`（`ConfigStore`，原子 tmp+rename；键见 §9）；`secrets.json`（`SecretStore`，mode 0600 原子写，键为 provider id → API Key）；`config.update` 支持 `providers.<id>.api_key` 内联字段并转入 `secrets.set`（不写入 config），`secrets.set {provider, api_key}` 保存非空 key。Provider 解析顺序（`resolveChatSetup`）：`config.providers.<id>.api_key_env` 指定的环境变量 → pi-ai 该 provider 默认认证（读取 `process.env` 的 provider 默认环境变量）→ `secrets.json`；都无则 `E_NO_CREDENTIAL`。`providers.list` 返回 pi-ai 内置 provider/model 目录（过滤空模型列表）。
+- **配置与密钥**：`config.json`（`ConfigStore`，原子 `.sparkel-tmp`+rename；键见 §9；`limits` 子键按 `LIMIT_SPECS` 校验整数范围，非法 `config.update` 返回 `E_INVALID_ARG`，读取时按子键回落默认）；`secrets.json`（`SecretStore`，mode 0600、目录 0700 原子写，加载时若文件/目录存在则 chmod 收紧，键为 provider id → API Key）；`config.update` 支持 `providers.<id>.api_key` 内联字段并转入 `secrets.set`（不写入 config），`secrets.set {provider, api_key}` 保存非空 key。Provider 解析顺序（`resolveChatSetup`）：`config.providers.<id>.api_key_env` 指定的环境变量 → pi-ai 该 provider 默认认证（读取 `process.env` 的 provider 默认环境变量）→ `secrets.json`；都无则 `E_NO_CREDENTIAL`。`providers.list` 返回 pi-ai 内置 provider/model 目录（过滤空模型列表）。
 - **内置技能**：`skill_list {}` / `skill_read {name}` 读 `sidecar/skills/<name>/SKILL.md`（发布时位于 `<resource_dir>/sidecar/skills`）；名称非法 `E_INVALID_ARG`，未知 `E_SKILL_NOT_FOUND`；提示词每轮重新 `listSkills()` 并只列名称+简介（120 字符）。当前内置 `sparkelstudy`；无创建/修改技能入口。
 
 ## 5. 存储布局
@@ -303,7 +305,7 @@ sequenceDiagram
 - 默认 `.gitignore`（`DEFAULT_GITIGNORE`）逐条：`**/.sparkel/events.jsonl`、`**/.sparkel/events*.jsonl`、`**/.sparkel/events/`、`**/.sparkel/meta/`、`**/.sparkel/extracts/`；其余内容文件与 `.sparkel/uploads/` 被跟踪。git 仅本地，无自动提交、无远端/推送。
 - 资源元数据归属：relpath 含 `/` 时归首段科目 `root/<first>/.sparkel/meta/`，否则根 `.sparkel/meta/`；文件名 `sha256(relpath).json`，内容 `{path, version, updated_at, writing, deleted?}`。
 - 事件日志行：`{id:"evt_<ulid>", ts, subject: 科目名|'.', kind, actor:'system'|'user'|'ai', source:'host'|'ai'|'chat'|'panel', payload}`。当前写入的 kind：`system.save`、`system.root_file_edit`、`system.preference_edit`、`system.panel_saved`、`system.upload`、`system.ref_grant`、`system.ref_revoke`、`chat.message`、`panel.state`、`panel.event`、`panel.error`，以及 AI 经 `event_append` 写入的任意 kind（actor/source 固定 `ai`）。
-- 轮转：`appendEvent` 追加前若当前 `events.jsonl` 大小 > `events_max_bytes`（默认 2,000,000）则把当前文件重命名为 `.sparkel/events/archive-<ISO 安全时间戳>-<seq>.jsonl`，随后新建当前日志；`queryEvents` 读全部归档（按 ts/seq 排序）+ 当前日志，过滤后倒序（最新在前）分页。`panels.bridge` 的 panel 事件为直接追加、不走轮转。
+- 轮转：`appendEvent` 追加前若当前 `events.jsonl` 大小 > `events_max_bytes`（默认 2,000,000）则把当前文件重命名为 `.sparkel/events/archive-<ISO 安全时间戳>-<seq>.jsonl`，随后新建当前日志；`queryEvents` 读全部归档（按 ts/seq 排序）+ 当前日志，事件 ID 为同毫秒单调 ULID（同一毫秒递增加数字典序），`since_id` 按追加顺序定位，过滤后倒序（最新在前）分页。`panels.bridge` 的 panel 事件为直接追加、不走轮转。
 
 **appdata（`SPARKEL_APPDATA` 或 `~/.local/share/com.sparkelstudy.app`）**
 ```
@@ -320,7 +322,7 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 - 单 sidecar 进程是唯一写入者（单 sidecar 可服务一个窗口/一个 Tauri 实例）；所有持久状态变更在 Node 主线程同步/异步串行；`ConfigStore`/meta/事件 append 使用同步文件 API。
 - 会话运行：每个 conversation 独立状态（`states` Map：`busy`、`currentRunId`、watch、normalizer、pending 缓冲）；同一 conversation 并发 `chat.run` 返回 `E_CONFLICT`，不同 conversation 可并行；每个 conversation 有独立 watch 与归一化 `seq`。`run.cancel` 按 `run_id` 定位；取消触发审批拒绝、run abort、子代理级联取消、结束事件后 `releaseByOwner(run_id)`。
 - 锁与队列：路径租约互斥 + FIFO 等待队列（同一路径按申请顺序唤醒）；git 操作经 `GitService.queue` 全局串行；子代理并发上限 4（排队）+ 嵌套深度 3；bash 进程组独立并可被 abort/关闭杀死；`approvals` 挂起表在内存中，超时 120s。
-- 内存态（sidecar 重启即失）：面板草稿/最近 state、待处理截图、桥事件缓冲 200 条、`RefStore` 授权、`ApprovalGate` 待决项、子代理映射、活跃租约（启动 `initCleanup` 清 meta.writing 并重命名孤立 `.tmp`）。
+- 内存态（sidecar 重启即失）：面板草稿/最近 state、待处理截图、桥事件缓冲 200 条、`RefStore` 授权、`ApprovalGate` 待决项、子代理映射、活跃租约（启动 `initCleanup` 清 meta.writing 并重命名孤立宿主临时文件；`.sparkel-tmp` 归宿主清理，用户合法 `.tmp` 不改名不清理）。
 - 恢复：`Harness.open` + `harness.resume()` 恢复未完成 run；新附着 conversation 时 `normalizer.attach(watch.value)` 以当前 live 视图重建进行中 run/partial/工具状态。`history` 仅源自持久条目（最后 `pi.reset` 之后）。
 - SSE 语义：`/events` 无事件历史/重放，连接建立只发 `hello`（`seq:1`）；断线期间事件丢失，EventSource 自动重连无补偿；前端切换会话/面板时通过 RPC（`chat.history`、`panel_list`/`panel_render`）恢复状态；截图请求要求至少有一个在线 SSE 客户端（否则尝试记录 `no_client` 并回退 state）；`retry: 60000` 仅由 HTTP 响应头首行 `retry:` 提示，无心跳注释帧。
 
@@ -331,13 +333,13 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 | sidecar HTTP | 监听 `127.0.0.1` 随机端口；32 字节随机 token；除 `OPTIONS` 外所有路由（含 `/health`、`/capture/*`、`/events`、`/poc/*`）校验 token（Bearer / `x-sparkel-token` / query `token`），SHA-256 + `timingSafeEqual`；`OPTIONS` 返回 204 | 所有响应带 `Access-Control-Allow-Origin: *`，`OPTIONS` 无鉴权；token 出现在 SSE 与捕获 URL 的 query 中；本机拿到 token 的任何页面可调用全部 RPC；`/poc/*` 开发路由始终注册 |
 | 主窗口 WebView | `tauri.conf.json` 中 `security.csp = null`；`onNewWindow` 仅放行 `http://*`/`https://*`（`allowDefault`）；capability 仅 `core:default`、`dialog:default` | 主窗口无 CSP；Tauri 命令 `write_results`/`save_screenshot` 固定写入编译期项目根的 `verification/`（`CARGO_MANIFEST_DIR` 上级；该目录被 `.gitignore` 忽略） |
 | 面板 iframe | `sandbox="allow-scripts"`（无 same-origin、无 top-navigation、无表单等）；注入 CSP `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'`；不能直接访问 sidecar 或 Tauri；网络仅经 `fetch` 桥 → RPC `external.fetch`；前端校验 `event.source`；iframe→前端 `postMessage` 用 `'*'` | 桥消息仅校验 `source` 与 `v/ns`，无 origin 绑定（srcdoc 为 opaque origin）；`panel.state/event/error` 的 payload 原样落事件日志（不裁剪大小）；rasterizer 可读取渲染 DOM 内容 |
-| 路径边界 | `resolveWorkspacePath` 拒绝绝对路径/NUL/`..` 逃出/`.git`/默认 `.sparkel`；realpath 校验目标或最近存在祖先；`fs_delete` 用 `lstat` 拒符号链接；`git`、`bash.cwd` 复用校验 | `fs_grep`/`fs_list` 遍历遇到符号链接时用 `stat` 跟随读取/列出，未逐条再做 realpath 校验；`panel_list` 仅按目录扫描不做 realpath；`user_read` 不做图片大小上限（前端 Markdown 图片检查 12MB，但 `user_read` 已读入内存） |
+| 路径边界 | `resolveWorkspacePath` 拒绝绝对路径/NUL/`..` 逃出/`.git`/默认 `.sparkel`；realpath 校验目标或最近存在祖先并在 realpath 后重查 `.git`/`.sparkel` 段（防 symlink 别名）；`fs_delete` 用 `lstat` 拒符号链接；`fs_read` 以 `O_NOFOLLOW` 打开不跟随 symlink；`fs_grep`/`fs_list` 对 symlink 条目校验 realpath 在工作区且非隐藏目录，否则跳过；`fs_write`/`panel_save` 临时文件 `<abs>.<随机>.sparkel-tmp`（`O_CREAT\|O_EXCL\|O_NOFOLLOW`）；提示词/知识点读取先做 symlink containment；`user_read` 图片 ≤10MB；`fs_grep` 单文件 >2MB 跳过；`git`、`bash.cwd` 复用校验 | `panel_list` 仅按目录扫描不做 realpath；`user_read` 文本仍按 256KB 截断（非文本判定只读头部样本）；`fs_edit` 读取现有内容仍 `readFileSync`（目标经 realpath containment 校验）；`fs_grep` 对截断/超大文件跳过而非分块搜索 |
 | 资源租约 | 按路径独占写租约 + 心跳 + 60s TTL + FIFO；主 run/用户写入自动 acquire/release；子代理写入要求已持租约（`E_CONFLICT`）；`transferGrant` 压栈归还 | 租约接口按 `lease_id` 操作：`res_renew` 不校验持有者；`res_release` 仅当 `caller.kind==='subagent'` 校验 `writer`；`res_lock` RPC 接受调用方传入的 `writer`（默认 `ai`）；子代理 `grants` 只校验 lease 活跃、不校验父持有；RPC 直调 `fs_write` 等可传 `writer` 影响事件 actor |
 | 审批门 | 仅 AI 工具 `fs_delete`（且 `confirm_high_risk !== false`）挂起并发 `approval.request`；120s 超时默认拒绝（`SPARKEL_APPROVAL_TIMEOUT_MS` 可覆盖）；run 结束/取消、会话重置/删除、sidecar 关闭拒绝；返回 `E_DENIED` | 覆盖范围仅 `fs_delete`；`bash`、`fs_write`、`fs_edit`、`git_commit`、`external.fetch` 不审批；`approval.request` 广播给所有 SSE 客户端；待决项不持久化；前端直接 `fs_delete` RPC 只靠 UI `window.confirm` |
 | bash | `/bin/bash -c`，独立进程组，stdin 关闭，超时/取消杀进程组，输出去向截断 200KB/流 | **非沙箱**：以当前用户身份运行、继承全部环境变量（含 provider 密钥），可访问该用户可访问的一切路径；`cwd` 仅约束工作目录 |
 | 外部代理 | 默认 allowlist 空拒绝；精确/通配白名单；私网/回环/链路本地/组播/CGNAT 拒绝（白名单也拒）；DNS 全部解析校验并钉住连接；逐跳重定向复检（≤5 跳）；10s/5MB；仅 http/https GET；拒绝 URL 凭据 | 白名单由用户配置（通配 `*.example.com` 可覆盖整个域）；响应以 base64 存入内存（最大 5MB）；RPC `external.fetch` 只要有 token 即可调用，不限于面板 |
-| 外部引用 | 会话内存授权、realpath 校验、每次访问重新 realpath 在授权根内；只读（无写工具）；列表过滤 symlink 逃逸；PDF 缓存写 appdata 不写授权目录 | 重启即失；授权本身不持久化；`ref.list`/`ref.grant` RPC 可被任何持有 token 的客户端调用（无会话归属鉴权）；`ref.grant` 接受 `~` 展开路径 |
-| 密钥与配置 | `secrets.json` 0600（tmp + chmod + rename）；`config.update` 接收内联 `api_key` 转存 secrets；日志不写凭据（`SPARKEL_DEBUG` 仅上报 report kind） | `secrets.json` 明文存盘（依赖文件权限）；`config.json` 0644；环境变量优先于 `secrets.json`；`config.update` 不做 provider/model 存在性校验（到 `chat.run` 才报 `E_CONFIG`） |
+| 外部引用 | 会话内存授权、grant 记录 realpath + `dev`/`ino`、每次访问校验目录身份与 realpath 在授权根内（变更 `E_REF_CHANGED`）；只读（无写工具）；列表过滤 symlink 逃逸；文本按 UTF-8 字符边界分块；PDF 大小/页数/文本/超时上限；缓存写 appdata 不写授权目录 | 重启即失；授权本身不持久化；`ref.list`/`ref.grant` RPC 可被任何持有 token 的客户端调用（无会话归属鉴权）；`ref.grant` 接受 `~` 展开路径；`dev`/`ino` 校验对同一文件系统重命名回原路径的极端情况仍以 inode 为准 |
+| 密钥与配置 | `secrets.json` 0600、appdata 目录 0700（tmp + chmod + rename，加载时若存在则收紧权限）；`config.update` 接收内联 `api_key` 转存 secrets；`limits` 子键整数范围校验；日志不写凭据（`SPARKEL_DEBUG` 仅上报 report kind） | `secrets.json` 明文存盘（依赖文件权限）；`config.json` 0644；环境变量优先于 `secrets.json`；`config.update` 不做 provider/model 存在性校验（到 `chat.run` 才报 `E_CONFIG`） |
 | 数据与工作区 | `.git` 对 UI 与工具均隐藏/拒绝；`.sparkel` 对工具禁止、UI 只读；资源元数据/事件/抽取缓存在 `.sparkel` 且 git 忽略；上传原件与内容文件跟踪 | `.sparkel` 内 `events.jsonl`/`meta`/`extracts` 仍可被用户终端或 AI `bash` 直接读写（bash 绕过路径边界）；`panel_bridge` 直接追加事件绕过轮转；`fs_write` 可覆盖根文件/任意工作区文件（高危确认不覆盖） |
 
 ## 8. 扩展点与开发指南
@@ -359,7 +361,7 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 - 自检：`VITE_AUTOCLOSE=1 npm run tauri dev` 或 URL `?verify=1` 进入 `VerifyApp`，写 `verification/results.json` 与 `verification/panel-screenshot.png`（仅 Tauri 内写入；`verification/` 已加入 `.gitignore`，本地生成不进版本库），完成后自动 `close_app`。
 
 **测试结构（`npm test`）**
-- 顺序：`npm run build` → `node sidecar/poc1-test.mjs` … `poc5-test.mjs` → `mvp1-test.mjs` → `external-test.mjs` → `risk-confirm-test.mjs` → `knowledge-test.mjs` → `knowledge-e2e-test.mjs` → `ref-read-test.mjs` → `bash-test.mjs` → `skill-test.mjs` → `thinking-test.mjs` → `thinking-e2e-test.mjs` → `panel-canvas-e2e-test.mjs` → `session-names-test.mjs` → `session-names-e2e-test.mjs`；任一步失败非零退出。
+- 顺序：`npm run build` → `node sidecar/poc1-test.mjs` … `poc5-test.mjs` → `mvp1-test.mjs` → `external-test.mjs` → `risk-confirm-test.mjs` → `knowledge-test.mjs` → `knowledge-e2e-test.mjs` → `ref-read-test.mjs` → `bash-test.mjs` → `host-hardening-test.mjs` → `skill-test.mjs` → `thinking-test.mjs` → `thinking-e2e-test.mjs` → `panel-canvas-e2e-test.mjs` → `session-names-test.mjs` → `session-names-e2e-test.mjs`；任一步失败非零退出。
 - 全部默认使用 `faux`/mock provider，不依赖外部 API；`mvp1-test.mjs` 的真实 DeepSeek 对话需显式 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY`，否则输出 SKIP 且不计为通过。测试以 `SPARKEL_APPDATA` 指向临时目录启动 sidecar（部分测试用 `SPARKEL_LEASE_TTL_MS`/`SPARKEL_LEASE_HEARTBEAT_MS`/`SPARKEL_WRITE_DELAY_MS` 缩短时序）；`bash-test.mjs` 缺 `uv` 时将该两项输出 SKIP 并计入汇总 skipped（不失败），进程残留检查优先扫描 `/proc`（无 `/proc` 才回退 `pgrep`，二者不可用时报错而非静默通过）；`bash-test`/`mvp1-test`/`knowledge-e2e` 等测试的临时目录在 finally 清理（`BASH_KEEP=1`/`MVP1_KEEP=1`/`KNOWLEDGE_E2E_KEEP=1` 可保留调试）。
 - 端到端脚本（`knowledge-e2e`、`thinking-e2e`、`panel-canvas-e2e`、`session-names-e2e`）需要 headless Chromium：默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖；驱动 `dist/` 构建产物与真实 sidecar。`verify.ts` 自检输出写入本地 `verification/`（非 `npm test` 的一部分；`.gitignore` 忽略，不入版本库）。
 
@@ -381,33 +383,33 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 | `events_max_bytes` | `2000000`（1–1,000,000,000） | `appendEvent` 轮转阈值 |
 | `external_allowlist` | `[]` | 字符串数组，主机名或 `*.domain`，≤253 字符、小写去重；更新校验非法 `E_INVALID_ARG`，读取时 `sanitizeAllowlist` 非法整体回 `[]` |
 | `bash_timeout_ms` | `60000`（1000–600000） | `bash` 工具默认超时 |
-| `limits.max_subagents` | `4` | 子代理并发上限（正整数，否则回默认 4），超出排队 |
-| `limits.max_depth` | `3` | 子代理嵌套深度上限（正整数，否则 3） |
-| `limits.max_subagent_steps` | 未写入默认 | 正整数时作为子代理默认 `maxTurns`，否则 50；单次 `task.max_steps` 覆盖 |
-| `limits.lease_wait_ms` | `30000` | 当前仅存在于默认配置；代码未读取（`ResourceStore.acquire` 缺省 `waitMs=30000`，`res_lock` 未传 `wait_ms` 走同一硬编码默认） |
-| `limits.tool_output_max` | `65536` | 当前仅存在于默认配置；代码未读取（工具输出限制由各工具及 harness `outputLimits` 决定） |
-| `limits.upload_max_mb` | `50` | `asset.upload` 大小上限（MB） |
+| `limits.max_subagents` | `4`（1–32） | 子代理并发上限，超出排队；`config.update` 校验整数范围 |
+| `limits.max_depth` | `3`（1–10） | 子代理嵌套深度上限；`config.update` 校验整数范围 |
+| `limits.max_subagent_steps` | 未写入默认（1–500） | 正整数时作为子代理默认 `maxTurns`，否则 50；单次 `task.max_steps` 覆盖；写入时校验整数范围 |
+| `limits.lease_wait_ms` | `30000`（0–600000） | 写入资源等待默认（`config.mjs` 导出 `DEFAULT_LIMITS`/`LIMIT_SPECS`/`normalizeLimits` 供资源层读取；`ResourceStore.acquire` 未显式传 `waitMs` 时仍默认 30000） |
+| `limits.tool_output_max` | `65536`（256–10000000） | 工具输出上限预留配置（当前由各工具及 harness `outputLimits` 决定） |
+| `limits.upload_max_mb` | `50`（1–1024） | `asset.upload` 大小上限（MB） |
 
-`config.update` 对 `limits` 做浅合并且不校验各字段（消费者自行取正整数/回退）；`providers` 条目修改逐字段合并并校验非空字符串；读取配置时对 `font_size`/`thinking_level`/`prompt_max_file_chars`/`events_max_bytes`/`confirm_high_risk`/`bash_timeout_ms`/`external_allowlist` 做回落/清洗，其他未知键原样保留。
+`config.update` 对 `limits` 逐子键校验整数范围（已知子键非法类型/范围/非整数返回 `E_INVALID_ARG`，未列出的未知子键原样透传），合法子键浅合并；读取配置时 `normalizeLimits` 对每个已知子键校验，非法/缺失回落各自默认（其余合法子键与未知键保留）；`providers` 条目修改逐字段合并并校验非空字符串；读取配置时对 `font_size`/`thinking_level`/`prompt_max_file_chars`/`events_max_bytes`/`confirm_high_risk`/`bash_timeout_ms`/`external_allowlist` 做回落/清洗，其他未知键原样保留。
 
-**环境变量（代码读取点）**：`SPARKEL_APPDATA`（appdata）、`SPARKEL_LEASE_TTL_MS`（默认 60000）、`SPARKEL_LEASE_HEARTBEAT_MS`（默认 `min(10000, ttl/3)`，可设 0 关闭心跳）、`SPARKEL_WRITE_DELAY_MS`（测试注入写入延迟）、`SPARKEL_CAPTURE_TIMEOUT_MS`（≤3000）、`SPARKEL_APPROVAL_TIMEOUT_MS`（默认 120000）、`SPARKEL_DEBUG`（chat 报告日志）、`VITE_SIDECAR_PORT`/`VITE_SIDECAR_TOKEN`（dev 浏览器）、`VITE_AUTOCLOSE`、`CHROME_BIN`（e2e）、`POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS`（POC 测试路径）、provider 环境变量（如 `DEEPSEEK_API_KEY`）与 `config.providers.<id>.api_key_env` 指定变量、`MVP1_TRACE`（测试追踪）。
+**环境变量（代码读取点）**：`SPARKEL_APPDATA`（appdata）、`SPARKEL_LEASE_TTL_MS`（默认 60000）、`SPARKEL_LEASE_HEARTBEAT_MS`（默认 `min(10000, ttl/3)`，可设 0 关闭心跳）、`SPARKEL_WRITE_DELAY_MS`（测试注入写入延迟）、`SPARKEL_CAPTURE_TIMEOUT_MS`（≤3000）、`SPARKEL_APPROVAL_TIMEOUT_MS`（默认 120000）、`SPARKEL_PDF_MAX_BYTES`/`SPARKEL_PDF_MAX_PAGES`/`SPARKEL_PDF_MAX_TEXT_BYTES`/`SPARKEL_PDF_EXTRACT_TIMEOUT_MS`（PDF 上限，默认 50MB/500 页/10MB/30000ms）、`SPARKEL_ASSET_TEXT_MAX_BYTES`/`SPARKEL_ASSET_IMAGE_MAX_BYTES`/`SPARKEL_ASSET_PDF_PAGE_RANGE_MAX`/`SPARKEL_ASSET_PDF_TEXT_MAX_BYTES`（asset_read 上限，默认 1MB/10MB/10 页/1MB）、`SPARKEL_DEBUG`（chat 报告日志）、`VITE_SIDECAR_PORT`/`VITE_SIDECAR_TOKEN`（dev 浏览器）、`VITE_AUTOCLOSE`、`CHROME_BIN`（e2e）、`POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS`（POC 测试路径）、provider 环境变量（如 `DEEPSEEK_API_KEY`）与 `config.providers.<id>.api_key_env` 指定变量、`MVP1_TRACE`（测试追踪）。
 
 **内置容量/超时上限（代码常量）**
 
 | 项 | 限制 |
 |---|---|
-| 文件读取 | `fs_read` 默认 256KB（`READ_LIMIT_BYTES`；`range` ≤8MB）；`user_read` 256KB 文本截断；`fs_grep` 默认 50 条（最大 1000） |
+| 文件读取 | `fs_read` 默认 256KB（`READ_LIMIT_BYTES`；`range` ≤8MB，按 fd 只读请求区间，不读整文件）；`user_read` 256KB 文本截断、图片 ≤10MB（超限 `E_LIMIT`）；`fs_grep` 默认 50 条（最大 1000）、单文件 >2MB 跳过并计 `skipped_large` |
 | 面板截图 | 宽 ≤1280、PNG base64 ≤2MB、总超时默认/最大 3000ms、隐藏档位 1280×800/960×600/720×450；Rust 窗口宽 100–1280、高 100–4000、`settle_ms` ≤2000、`timeout_ms` 100–5000 |
 | 面板草稿/桥 | 草稿仅在内存；桥事件缓冲 200 条；`panel_edit`/`fs_edit` 的 `str_replace` 必须唯一匹配 |
 | 事件 | 查询 `limit` 1–1000（默认 100）、`offset ≥0`；单日志轮转阈值 `events_max_bytes`（默认 2MB） |
 | git | `git_diff` 输出前 64KB（`truncated`）；`git_log` `limit` 1–500（默认 20）；git 命令 `maxBuffer` 默认 10MB（diff 32MB） |
 | bash | 超时 1000–600000ms；每流输出 200KB 头尾各半；超时后 500ms 强杀；harness 输出限制 1MB/100000 行 |
-| 素材 | `upload_max_mb` 默认 50MB；RPC 请求体默认 60MB（`asset.upload` 72MB）；PDF 预览 400 字符、`asset_read` 缺省前 3 页；文本预览 400 字符 |
-| 外部引用 | 文本 200KB/次（`offset` 续读）；图片 ≤10MB；目录列表 500 条；PDF 每页输出截断 200KB |
+| 素材 | `upload_max_mb` 默认 50MB；RPC 请求体默认 60MB（`asset.upload` 72MB）；PDF 预览 400 字符、`asset_read` 缺省前 3 页；文本预览 400 字符；PDF 上传/抽取上限默认 50MB/500 页/10MB 文本/30s 超时（超限 `E_LIMIT` 并删上传文件）；`asset_read` 文本 ≤1MB、图片 ≤10MB、PDF `page_range` 跨度 ≤10 页、单次文本 ≤1MB（超限 `E_LIMIT`） |
+| 外部引用 | 文本 200KB/次（UTF-8 字符边界分块，`offset` 续读）；图片 ≤10MB；目录列表 500 条；PDF 每页输出截断 200KB；PDF 抽取上限默认 50MB/500 页/10MB 文本/30s 超时（超限 `E_REF_TOO_LARGE`） |
 | 外部代理 | 白名单主机 ≤253 字符；重定向 ≤5 跳；总超时 10s；响应 ≤5MB |
 | 会话/子代理 | 会话标题 ≤80 字符；`chat.message` 摘要 ≤200 字符；`run.started` 等待 15s；子代理并发 4、深度 3、步数 50；审批超时默认 120s |
 | 提示词 | `prompt_max_file_chars` 默认 16000；技能简介截断 120 字符 |
-| Markdown 图片/Mermaid | 工作区相对图片 ≤12MB（`user_read` 先整文件读取再判大小）；远程/协议相对图片不加载；Mermaid 流式期间仅显示源码，完成后渲染 |
+| Markdown 图片/Mermaid | 工作区相对图片经 `user_read` 读取（宿主先 stat 检查图片 ≤10MB 再读取，超限返回 `E_LIMIT`；前端 Markdown 侧 ≤12MB 检查保留但通常先被宿主拦截）；远程/协议相对图片不加载；Mermaid 流式期间仅显示源码，完成后渲染 |
 
 ## 10. 已知限制与不在范围
 
@@ -416,8 +418,8 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 - **无代码沙箱**：`bash` 以当前用户非沙箱运行、继承环境变量；`cwd` 仅约束工作目录；路径边界/审批门只覆盖宿主工具，不约束 `bash` 内命令。
 - **审批门范围**：仅 AI `fs_delete`；覆盖/写入/编辑/提交/bash 均无交互确认；RPC 直调 `fs_delete` 仅 UI 确认。
 - **持久化与内存态**：面板草稿、面板最近 state、外部引用授权、审批待决项、子代理 `subagent_id` 映射、租约均只在 sidecar 内存；sidecar 退出/崩溃即失（子会话仍保留在 durable 存储中）。SSE 无事件重放/断线补偿；`/events` 无心跳注释。
-- **审批/引用/租约已知边界**：`res_renew` 按 lease_id 不校验持有者；`res_release` 仅子代理路径校验 writer；`res_lock` RPC 接受调用方 `writer`；子代理 `grants` 不校验父持有；`ref.grant` 可被任意持 token 客户端为任意 conversation_id 授权；`fs_grep`/`fs_list` 对符号链接条目按 `stat` 跟随，未逐条 realpath 校验；`panel_bridge` 直接追加事件不走轮转、payload 无大小限制。
-- **配置缺口**：`limits.lease_wait_ms`、`limits.tool_output_max` 仅存在于默认配置，代码未读取；`limits` 浅合并不校验；`schema_version` 无迁移逻辑；前端未提供会话删除/`chat.reset` 的界面入口（重命名界面与 RPC 已存在）；`config.update` 不校验 provider/model 是否存在。
+- **审批/引用/租约已知边界**：`res_renew` 按 lease_id 不校验持有者；`res_release` 仅子代理路径校验 writer；`res_lock` RPC 接受调用方 `writer`；子代理 `grants` 不校验父持有；`ref.grant` 可被任意持 token 客户端为任意 conversation_id 授权；`panel_bridge` 直接追加事件不走轮转、payload 无大小限制。已修复项：`fs_grep`/`fs_list` 对符号链接条目校验 realpath/隐藏目录（不合法跳过）、`fs_read` 不跟随 symlink、临时文件 `.sparkel-tmp` 防劫持、ref 授权根身份绑定。
+- **配置缺口**：`limits.lease_wait_ms`、`limits.tool_output_max` 已校验并导出但资源层尚未读取（`ResourceStore` 默认仍为 30000；`tool_output_max` 仅预留）；`limits` 已知子键已校验/回落；`schema_version` 无迁移逻辑；前端未提供会话删除/`chat.reset` 的界面入口（重命名界面与 RPC 已存在）（RPC 已存在）；`config.update` 不校验 provider/model 是否存在。
 - **能力范围**：无 OCR（扫描版 PDF 不抽取文本，状态 `no_text`）；无多用户/多租户/登录/家长教师角色；无定时/提醒/时间触发；无自动保存（面板仅显式保存）；git 仅本地（不 push、无远端同步），宿主不自动提交；无掌握度历史快照/专用接口（由 AI 以普通文件维护）。
 - **依赖风险**：`@earendil-works/pi-durable` 等为精确锁版的 Experimental 依赖，升级需改 `sidecar/pi-adapter/`；当前未调用 `Conversation.compact`，无自动上下文压缩；`@earendil-works/chord` 经 `pi-durable` 传递安装并被适配层直接导入，staging 显式作为闭包根，未在 `package.json` 声明。
 - **UI/行为细节**：面板无限画布无触屏手势；`<body>` 的 margin/padding/flex 不再作用于内容（需移入 `#sparkel-world` 或内容）；脚本须把节点 append 到 `#sparkel-world` 或既有元素内，整体替换 `body` 会退化为屏幕固定内容；系统提示词把 `bash、uv、python3` 写为“可用（事实）”但不探测本机是否安装；`MarkdownText` 外链依赖 Tauri `onNewWindow` 配置；主窗口 `csp: null`；本地 `/poc/*` 开发路由随服务启用；应用不写 `logs/sidecar.log`。

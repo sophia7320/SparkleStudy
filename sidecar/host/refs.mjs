@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AppError, fail } from './errors.mjs';
 import { ulid } from './events.mjs';
-import { kindForExt, loadPdfjs, pageTextFromContent } from './ingest.mjs';
+import { kindForExt, loadPdfjs, pageTextFromContent, pdfLimits } from './ingest.mjs';
 
 export const REF_TEXT_MAX_BYTES = 200 * 1024;
 export const REF_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -50,6 +50,22 @@ function inferKind(name) {
   return kindForExt(extOf(name)) ?? 'other';
 }
 
+/** Length of the largest prefix of `buf` that ends on a complete UTF-8 character boundary. */
+function utf8CutLength(buf) {
+  let cont = 0;
+  while (cont < 3 && cont < buf.length && (buf[buf.length - 1 - cont] & 0xc0) === 0x80) cont += 1;
+  const leadIndex = buf.length - 1 - cont;
+  if (leadIndex < 0) return buf.length;
+  const lead = buf[leadIndex];
+  let need;
+  if (lead < 0x80) need = 1;
+  else if ((lead & 0xe0) === 0xc0) need = 2;
+  else if ((lead & 0xf0) === 0xe0) need = 3;
+  else if ((lead & 0xf8) === 0xf0) need = 4;
+  else return buf.length;
+  return cont + 1 < need ? leadIndex : buf.length;
+}
+
 function readTextChunk(real, base, rawOffset) {
   let offset = 0;
   if (rawOffset !== undefined && rawOffset !== null) {
@@ -86,8 +102,14 @@ function readTextChunk(real, base, rawOffset) {
   if (buffer.includes(0)) {
     fail('E_REF_UNSUPPORTED', 'binary file is not supported by ref_read', { path: base.path });
   }
-  const text = buffer.toString('utf8');
-  const consumed = offset + buffer.length;
+  // When the chunk is capped by REF_TEXT_MAX_BYTES, back off to a UTF-8 character boundary.
+  let end = buffer.length;
+  if (offset + end < size) {
+    const cut = utf8CutLength(buffer);
+    if (cut > 0) end = cut;
+  }
+  const text = buffer.subarray(0, end).toString('utf8');
+  const consumed = offset + end;
   const truncated = consumed < size;
   const result = { ...base, kind: 'text', mime: 'text/plain', offset, text, truncated };
   if (truncated) {
@@ -98,6 +120,13 @@ function readTextChunk(real, base, rawOffset) {
 }
 
 async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
+  const limits = pdfLimits();
+  if (size > limits.maxBytes) {
+    fail('E_REF_TOO_LARGE', `PDF exceeds ${limits.maxBytes} bytes limit`, {
+      size,
+      max_bytes: limits.maxBytes,
+    });
+  }
   const key = crypto.createHash('sha256').update(real).digest('hex');
   const dir = path.join(cacheDir, key);
   const metaPath = path.join(dir, 'meta.json');
@@ -115,13 +144,27 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
     Number.isInteger(meta.page_count) &&
     meta.page_count > 0
   ) {
+    if (meta.page_count > limits.maxPages) {
+      fail('E_REF_TOO_LARGE', `PDF has ${meta.page_count} pages, exceeding the ${limits.maxPages} page limit`, {
+        page_count: meta.page_count,
+        max_pages: limits.maxPages,
+      });
+    }
     const pages = [];
     let ok = true;
+    let totalTextBytes = 0;
     for (let i = 1; i <= meta.page_count; i++) {
       try {
         const raw = fs.readFileSync(path.join(dir, `p${String(i).padStart(3, '0')}.txt`), 'utf8');
+        totalTextBytes += Buffer.byteLength(raw);
+        if (totalTextBytes > limits.maxTextBytes) {
+          fail('E_REF_TOO_LARGE', `PDF extracted text exceeds ${limits.maxTextBytes} bytes limit`, {
+            max_bytes: limits.maxTextBytes,
+          });
+        }
         pages.push(raw.endsWith('\n') ? raw.slice(0, -1) : raw);
-      } catch {
+      } catch (e) {
+        if (e instanceof AppError) throw e;
         ok = false;
         break;
       }
@@ -129,6 +172,18 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
     if (ok) return pages;
   }
 
+  let currentSize = size;
+  try {
+    currentSize = fs.statSync(real).size;
+  } catch {
+    fail('E_REF_NOT_FOUND', 'PDF file no longer exists', { path: real });
+  }
+  if (currentSize > limits.maxBytes) {
+    fail('E_REF_TOO_LARGE', `PDF exceeds ${limits.maxBytes} bytes limit`, {
+      size: currentSize,
+      max_bytes: limits.maxBytes,
+    });
+  }
   const { pdfjs, standardFonts } = await loadPdfjs();
   const buffer = fs.readFileSync(real);
   const loadingTask = pdfjs.getDocument({
@@ -140,16 +195,57 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
   });
   let pages;
   try {
-    const doc = await loadingTask.promise;
+    const deadline = Date.now() + limits.timeoutMs;
+    let timer;
+    let doc;
+    try {
+      const promise = loadingTask.promise;
+      promise.catch(() => {});
+      doc = await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new AppError('E_REF_TOO_LARGE', `PDF extraction timed out after ${limits.timeoutMs}ms`, {
+                  timeout_ms: limits.timeoutMs,
+                }),
+              ),
+            limits.timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
     const pageCount = doc.numPages;
     if (!Number.isInteger(pageCount) || pageCount < 1) {
       fail('E_REF_UNSUPPORTED', 'PDF has no pages');
     }
+    if (pageCount > limits.maxPages) {
+      fail('E_REF_TOO_LARGE', `PDF has ${pageCount} pages, exceeding the ${limits.maxPages} page limit`, {
+        page_count: pageCount,
+        max_pages: limits.maxPages,
+      });
+    }
     pages = [];
+    let totalTextBytes = 0;
     for (let i = 1; i <= pageCount; i++) {
+      if (Date.now() > deadline) {
+        fail('E_REF_TOO_LARGE', `PDF extraction timed out after ${limits.timeoutMs}ms`, {
+          timeout_ms: limits.timeoutMs,
+        });
+      }
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
-      pages.push(pageTextFromContent(content));
+      const text = pageTextFromContent(content);
+      totalTextBytes += Buffer.byteLength(text);
+      if (totalTextBytes > limits.maxTextBytes) {
+        fail('E_REF_TOO_LARGE', `PDF extracted text exceeds ${limits.maxTextBytes} bytes limit`, {
+          max_bytes: limits.maxTextBytes,
+        });
+      }
+      pages.push(text);
     }
     const withText = pages.filter((text) => text.length > 0).length;
     const status = withText === 0 ? 'no_text' : withText === pageCount ? 'ok' : 'partial';
@@ -224,6 +320,7 @@ async function readPdf(real, st, base, rawPage, cacheDir) {
 export class RefStore {
   constructor() {
     this.byConversation = new Map();
+    this.identities = new Map();
   }
 
   grant(args = {}) {
@@ -250,18 +347,36 @@ export class RefStore {
     } catch {
       fail('E_REF_UNREADABLE', 'directory is not readable', { path: real });
     }
+    let realStat;
+    try {
+      realStat = fs.statSync(real);
+    } catch {
+      fail('E_REF_NOT_FOUND', 'path does not exist', { path: target });
+    }
+    const identity = { real, dev: realStat.dev, ino: realStat.ino };
     let map = this.byConversation.get(conversationId);
     if (!map) {
       map = new Map();
       this.byConversation.set(conversationId, map);
     }
     for (const existing of map.values()) {
-      if (existing.path === real) {
+      if (existing.path !== real) continue;
+      const existingIdentity = this.identities.get(existing.ref_id);
+      if (
+        existingIdentity &&
+        existingIdentity.real === identity.real &&
+        existingIdentity.dev === identity.dev &&
+        existingIdentity.ino === identity.ino
+      ) {
         return { grant: { ...existing }, created: false, conversation_id: conversationId };
       }
+      // Same path but a different directory identity: drop the stale grant and issue a fresh one.
+      map.delete(existing.ref_id);
+      this.identities.delete(existing.ref_id);
     }
     const grant = { ref_id: `ref_${ulid()}`, name: path.basename(real) || real, path: real };
     map.set(grant.ref_id, grant);
+    this.identities.set(grant.ref_id, identity);
     return { grant: { ...grant }, created: true, conversation_id: conversationId };
   }
 
@@ -282,17 +397,24 @@ export class RefStore {
     const grant = map?.get(refId);
     if (!grant) fail('E_REF_NOT_FOUND', 'reference grant not found for this conversation', { ref_id: refId });
     map.delete(refId);
+    this.identities.delete(refId);
     if (map.size === 0) this.byConversation.delete(conversationId);
     return { conversation_id: conversationId, ref_id: refId, path: grant.path, name: grant.name };
   }
 
   clearConversation(conversationId) {
     if (conversationId === undefined || conversationId === null || conversationId === '') return;
-    this.byConversation.delete(String(conversationId).trim());
+    const cid = String(conversationId).trim();
+    const map = this.byConversation.get(cid);
+    if (map) {
+      for (const refId of map.keys()) this.identities.delete(refId);
+      this.byConversation.delete(cid);
+    }
   }
 
   clearAll() {
     this.byConversation.clear();
+    this.identities.clear();
   }
 
   promptGrants(conversationId) {
@@ -321,14 +443,30 @@ export class RefStore {
     } catch {
       fail('E_REF_NOT_FOUND', 'authorized folder no longer exists', { ref_id: grant.ref_id });
     }
+    if (real !== grant.path) {
+      fail('E_REF_CHANGED', 'authorized folder was replaced; re-authorize the folder', {
+        ref_id: grant.ref_id,
+      });
+    }
     let st;
     try {
-      st = fs.statSync(real);
+      st = fs.lstatSync(real);
     } catch {
       fail('E_REF_NOT_FOUND', 'authorized folder no longer exists', { ref_id: grant.ref_id });
     }
+    if (st.isSymbolicLink()) {
+      fail('E_REF_CHANGED', 'authorized folder was replaced by a symlink; re-authorize the folder', {
+        ref_id: grant.ref_id,
+      });
+    }
     if (!st.isDirectory()) {
       fail('E_REF_NOT_DIR', 'authorized path is no longer a directory', { ref_id: grant.ref_id });
+    }
+    const identity = this.identities.get(grant.ref_id);
+    if (identity && (st.dev !== identity.dev || st.ino !== identity.ino)) {
+      fail('E_REF_CHANGED', 'authorized folder identity changed; re-authorize the folder', {
+        ref_id: grant.ref_id,
+      });
     }
     try {
       fs.accessSync(real, fs.constants.R_OK | fs.constants.X_OK);
