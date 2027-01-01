@@ -76,9 +76,32 @@ const BRIDGE_SCRIPT = `(function () {
   function parentTarget() {
     return window.parent && window.parent !== window ? window.parent : window;
   }
-  function post(msg) {
-    try { parentTarget().postMessage(msg, '*'); } catch (e) {}
+  // Host channel: the parent gets a private MessagePort capability at boot; window messages after
+  // that are ignored by the host, so a navigating document's nonce cannot authorize a foreign page.
+  var channel = new MessageChannel();
+  var hostPort = channel.port1;
+  var post = function () {};
+  var navSent = false;
+  var navMsg = { v: 1, ns: 'ss', nonce: NONCE, type: 'navigating', payload: {} };
+  function notifyNavigating() {
+    if (navSent) return;
+    navSent = true;
+    try { hostPort.postMessage(navMsg); } catch (e) {}
+    try { parentTarget().postMessage(navMsg, '*'); } catch (e) {}
   }
+  // Registered before any panel script runs, so panel code cannot remove the listeners.
+  window.addEventListener('beforeunload', notifyNavigating, true);
+  window.addEventListener('pagehide', notifyNavigating, true);
+  try {
+    parentTarget().postMessage(
+      { v: 1, ns: 'ss', nonce: NONCE, type: 'boot', payload: {} },
+      '*',
+      [channel.port2]
+    );
+  } catch (e) {}
+  post = function (msg) {
+    try { hostPort.postMessage(msg); } catch (e) {}
+  };
   function bridgeMsg(type, payload, id) {
     var m = { v: 1, ns: 'ss', nonce: NONCE, type: type, payload: payload === undefined ? {} : payload };
     if (id !== undefined && id !== null) m.id = id;
@@ -467,9 +490,11 @@ const BRIDGE_SCRIPT = `(function () {
       }
     });
   }
-  window.addEventListener('message', function (ev) {
+  hostPort.onmessage = function (ev) {
     var data = ev.data;
     if (!data || data.v !== 1 || data.ns !== 'ss') return;
+    // Keep the document-visible message event shape for panel code that listens on its own window.
+    try { window.postMessage(data, '*'); } catch (e) {}
     if (data.type === 'fetch.reply') {
       settleFetch(data);
     } else if (data.type === 'init') {
@@ -504,7 +529,7 @@ const BRIDGE_SCRIPT = `(function () {
         post({ v: 1, ns: 'ss', nonce: NONCE, type: 'capture.reply', id: id, payload: { id: id, error: String(e && e.message || e) } });
       });
     }
-  }, false);
+  };
   applyTheme(BOOT.theme);
   var announce = function () { window.ss.ready(); };
   if (document.readyState === 'complete') setTimeout(announce, 0);
