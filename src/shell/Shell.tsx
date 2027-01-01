@@ -266,7 +266,7 @@ export function Shell() {
                 onError={setBanner}
               />
             ) : (
-              <PanelWorkspace theme={theme} workspaceDir={workspaceDir} />
+              <PanelWorkspace theme={theme} workspaceDir={workspaceDir} subject={subject} />
             )}
           </div>
           <div

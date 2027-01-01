@@ -83,7 +83,7 @@ export function VerifyApp() {
         </div>
       </header>
 
-      <PanelWorkspace theme={theme} workspaceDir={workspaceDir} />
+      <PanelWorkspace theme={theme} workspaceDir={workspaceDir} subject={null} />
 
       <section className="grid">
         <div className="panel">
