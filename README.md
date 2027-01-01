@@ -30,6 +30,10 @@ npm run tauri dev
 
 聊天输入区「附件」旁的「引用文件夹」可为当前会话临时授权一个外部文件夹（只读）：Tauri 下打开目录选择器，浏览器/dev 下输入绝对路径。授权仅对该聊天会话有效、只存 sidecar 内存（重启即清空，刷新页面后按会话重显 chip），不写盘、不持久化；AI 只能通过 `ref_list`/`ref_read` 读取（列目录、文本、图片、PDF 分页抽取），不能写入/删除/新建/重命名授权目录内任何内容，`fs_*` 仍限制在工作区内。
 
+### 面板无限画布
+
+每个面板是无限画布：模板把内容包进 `#sparkel-viewport` > `#sparkel-world`（`transform: translate(x,y) scale(z)`，`transform-origin: 0 0`），世界无固定尺寸、不裁剪，坐标可为任意值（含负坐标与远处坐标），`position: absolute` 的任意 `left/top` 直接生效；旧的流式布局从视口左上开始、世界默认宽度取视口宽度。用户可在空白背景左键拖拽平移（无边界；链接/按钮/输入/`label`/`summary`/`[contenteditable]`/`[role=button]` 等交互元素及 `data-sparkel-interactive` 元素上不触发平移、照常点击），滚轮以鼠标位置为锚在 10%–800% 间缩放（不滚动外层页面）。面板可用 `window.sparkel.canvas`（`getView` / `setView` / `resetView` / `centerOn` / `screenToWorld` / `worldToScreen`）；视口状态只在 iframe 内存，重载/保存/切换后重置。`panel_capture` 的 iframe rasterizer 截当前平移/缩放视口（隐藏 WebView 路径重载文档，截初始视图）。
+
 ### 外部资源代理
 
 面板可经宿主代理获取外部资源：`external_allowlist` 为空即拒绝全部请求；在设置弹窗或 `config.json` 中配置精确主机名或 `*.example.com` 通配子域。仅 http/https GET；loopback/私网地址永久拒绝（SSRF 防护），重定向逐跳校验，最多 5 跳、单次超时 10s、响应体上限 5MB。面板通过 `window.sparkel.fetch(url)` / `fetchDataUrl(url)` 调用。
@@ -65,12 +69,13 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
 - `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载。
 - `thinking-test.mjs` 覆盖 `thinking_level` 的默认/允许值/非法值/持久化与加载回落，以及 faux 请求实际携带的思考等级（根会话、已有会话、新建会话、子代理继承、改配置后下一次运行生效）；`thinking-e2e-test.mjs` 用 headless Chromium 验证设置弹窗控件、保存持久化与下一次运行生效。
+- `panel-canvas-e2e-test.mjs` 用 headless Chromium 驱动构建后的前端与真实 sidecar：在面板空白背景左键拖拽平移（无边界、负坐标内容可见）、交互元素上点击/拖拽不误平移、滚轮以鼠标位置为锚缩放并钳制 10%–800%、`window.sparkel.canvas` helper、平移/缩放后 `panel_capture` 像素与当前视口一致、旧简单流式面板仍渲染。
 - 聊天 Markdown 渲染的 headless Chromium（mock sidecar）检查结果与截图见 `verification/markdown-results.json` 与 `verification/markdown-*.png`。
 
 ## 发布构建
@@ -97,6 +102,7 @@ sidecar/
   skill-test.mjs                                  内置技能机制测试脚本
   thinking-test.mjs, thinking-e2e-test.mjs        思考等级 sidecar 与 headless Chromium 端到端测试脚本
   knowledge-test.mjs, knowledge-e2e-test.mjs     知识点 sidecar 与 headless Chromium 端到端测试
+  panel-canvas-e2e-test.mjs                      面板无限画布 headless Chromium 端到端测试
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
 docs/design.md            设计与约束文档
@@ -105,7 +111,8 @@ docs/design.md            设计与约束文档
 ## 已知限制
 
 - 仅 Linux x64 经过验证；macOS / Windows 的打包、WebView 行为与原生截图未实现或未验证。
-- 平台原生截图未实现：当前为隐藏 WebView 尝试（Linux WebKitGTK 下不可用）+ iframe 内 rasterizer + `state` JSON 回落；回落 rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片。
+- 平台原生截图未实现：当前为隐藏 WebView 尝试（Linux WebKitGTK 下不可用）+ iframe 内 rasterizer + `state` JSON 回落；回落 rasterizer 不覆盖阴影、滤镜、3D 变换、SVG 与异步加载图片。隐藏 WebView 路径在独立窗口重载面板文档，截到初始视图；Linux 实际使用的 iframe rasterizer 截当前平移/缩放视口。
+- 面板无限画布不做触屏手势；面板内 `body` 的 `margin`/`padding`/flex 等盒布局属性不再作用于内容（内容位于 `#sparkel-world` 内），旧面板的内边距需移入内容或 `#sparkel-world`；脚本动态添加的节点需 append 到 `#sparkel-world`（或已有元素内）才随画布平移/缩放，整体替换 `body` 会退化为屏幕固定内容。
 - `@earendil-works/pi-durable` 1.12.0 为精确锁版的 Experimental 依赖；升级需通过 `sidecar/pi-adapter/` 适配。
 - 面板草稿只存于 sidecar 内存，不自动保存（仅显式 `panel_save`/保存按钮落盘），sidecar 退出后草稿丢失。
 - 无 OCR：扫描版 PDF 不抽取文本。
