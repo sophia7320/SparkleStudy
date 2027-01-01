@@ -1609,7 +1609,7 @@ iframe {
 
 .chat-stream > * {
   width: 100%;
-  max-width: var(--measure);
+  max-width: none;
   margin-inline: 0;
 }
 
