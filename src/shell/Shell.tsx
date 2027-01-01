@@ -248,11 +248,7 @@ export function Shell() {
           <button
             type="button"
             className="ws-secondary shell-small-btn"
-            onClick={() => {
-              chatControl.current.stop?.();
-              setQueuedPrompt(null);
-              setPickerOpen(true);
-            }}
+            onClick={() => setPickerOpen(true)}
           >
             {workspaceDir ? '切换工作区' : '选择工作区'}
           </button>
@@ -500,6 +496,7 @@ export function Shell() {
           configured={workspaceDir !== null}
           currentDir={workspaceDir}
           onConfigured={(dir) => {
+            chatControl.current.stop?.();
             autoSelectSubject.current = true;
             setWorkspaceDir(dir);
             setQueuedPrompt(null);

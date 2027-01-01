@@ -647,6 +647,302 @@ async function main() {
     const createCalls = await page.eval(`window.__createCalls`);
     check('ff4-create-session-busy-lock-single-request', createCalls === 1, `calls=${createCalls}`);
     await page.eval(`window.fetch = window.__baseFetch; true`);
+
+    // R7: clearing workspace image cache refreshes mounted MarkdownImage
+    const PNG_A = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const PNG_B = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    fs.writeFileSync(path.join(ws, 'tiny.png'), Buffer.from(PNG_A, 'base64'));
+    await sendChat(page, '![tiny](tiny.png)');
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-md-img')).some((el) => (el.getAttribute('src') ?? '').includes(${JSON.stringify(PNG_A)}))`,
+      'markdown image initially loaded',
+      12000,
+    );
+    fs.writeFileSync(path.join(ws, 'tiny.png'), Buffer.from(PNG_B, 'base64'));
+    await waitIdle(page);
+    await sendChat(page, 'refresh image cache');
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-md-img')).some((el) => (el.getAttribute('src') ?? '').includes(${JSON.stringify(PNG_B)}))`,
+      'markdown image refetched after cache clear',
+      12000,
+    );
+    await waitIdle(page);
+    const imageState = await page.eval(`Array.from(document.querySelectorAll('.chat-md-img')).map((el) => el.getAttribute('src') ?? '')`);
+    check(
+      'r7-image-cache-clear-refetches-mounted-image',
+      imageState.some((src) => src.includes(PNG_B)) && !imageState.some((src) => src.includes(PNG_A)),
+      `images=${imageState.length}`,
+    );
+
+    // Install fetch controls for SSE drop/filter, delayed conflict/rename responses, and fetch counters.
+    const fetchControls = `(() => {
+      if (window !== window.top) return;
+      const origFetch = window.fetch.bind(window);
+      window.__origFetch = origFetch;
+      window.__dropChatEvents = false;
+      window.__conflictDelayMs = 0;
+      window.__renameDelayMs = 0;
+      window.__externalFetchUrls = [];
+      window.__fetchCounts = { history: 0, sessions: 0 };
+      window.__sseHold = null;
+      window.__sseErrors = [];
+      const encoder = new TextEncoder();
+      window.fetch = async (...args) => {
+        const url = typeof args[0] === 'string' ? args[0] : args[0]?.url ?? '';
+        if (url.includes('/rpc/chat.history')) window.__fetchCounts.history += 1;
+        if (url.includes('/rpc/chat.sessions.list')) window.__fetchCounts.sessions += 1;
+        if (url.includes('/rpc/external.fetch')) {
+          try {
+            window.__externalFetchUrls.push(JSON.parse(String(args[1]?.body ?? '{}')).url ?? '');
+          } catch {
+            window.__externalFetchUrls.push('');
+          }
+        }
+        if (url.endsWith('/events')) {
+          if (window.__sseHold) await window.__sseHold;
+          const res = await origFetch(...args);
+          if (!res.ok || !res.body) return res;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let errored = false;
+          const stream = new ReadableStream({
+            start(controller) {
+              window.__sseErrors.push(() => {
+                if (errored) return;
+                errored = true;
+                try {
+                  controller.error(new Error('simulated SSE drop'));
+                } catch {}
+                try {
+                  reader.cancel().catch(() => {});
+                } catch {}
+              });
+              const pump = async () => {
+                try {
+                  for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buf += decoder.decode(value, { stream: true });
+                    let idx;
+                    while ((idx = buf.indexOf('\\n\\n')) >= 0) {
+                      const frame = buf.slice(0, idx);
+                      buf = buf.slice(idx + 2);
+                      let drop = false;
+                      if (window.__dropChatEvents) {
+                        const dataLine = frame.split('\\n').find((line) => line.startsWith('data:'));
+                        if (dataLine) {
+                          try {
+                            const ev = JSON.parse(dataLine.slice(5).trim());
+                            if (ev && ev.type !== 'hello') drop = true;
+                          } catch {}
+                        }
+                      }
+                      if (!drop) controller.enqueue(encoder.encode(frame + '\\n\\n'));
+                    }
+                  }
+                  if (!errored) controller.close();
+                } catch (e) {
+                  if (!errored) {
+                    errored = true;
+                    try {
+                      controller.error(e);
+                    } catch {}
+                  }
+                }
+              };
+              void pump();
+            },
+          });
+          return new Response(stream, { status: res.status, headers: res.headers });
+        }
+        if (url.includes('/rpc/chat.run') && window.__conflictDelayMs > 0) {
+          const res = await origFetch(...args);
+          const ms = window.__conflictDelayMs;
+          window.__conflictDelayMs = 0;
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return res;
+        }
+        if (url.includes('/rpc/chat.sessions.rename') && window.__renameDelayMs > 0) {
+          const res = await origFetch(...args);
+          const ms = window.__renameDelayMs;
+          window.__renameDelayMs = 0;
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return res;
+        }
+        return origFetch(...args);
+      };
+    })();`;
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: fetchControls });
+    await page.send('Page.reload');
+    await page.waitFor(`document.querySelectorAll('.shell-page-tab').length === 3`, 'shell after controls reload');
+    await clickTab(page, 'page-tab-chat');
+    await page.waitFor(`Boolean(document.querySelector('.chat-input'))`, 'chat after controls reload');
+    await waitIdle(page);
+    await page.waitFor(
+      `Boolean(document.querySelector('.chat-session-select')?.value)`,
+      'active conversation after reload',
+      8000,
+    );
+    await page.waitFor(
+      `document.querySelectorAll('.chat-assistant').length >= 2`,
+      'history loaded after controls reload',
+      8000,
+    );
+
+    // R3: E_CONFLICT attaches active run, replays buffered events, restores input
+    const conflictConv = await page.eval(`document.querySelector('.chat-session-select')?.value ?? ''`);
+    await page.eval(`window.__dropChatEvents = true; true`);
+    await rpc.ok('chat.run', { message: 'MVP1_HOLD:1400', conversation_id: conflictConv });
+    await sleep(250);
+    const conflictStillIdle = await page.eval(`document.querySelector('.shell-run-label')?.textContent === '空闲'`);
+    await page.eval(`window.__dropChatEvents = false; window.__conflictDelayMs = 2200; true`);
+    await setField(page, `document.querySelector('.chat-input')`, 'conflict typed text');
+    await page.waitFor(
+      `Boolean(document.querySelector('.chat-composer-actions button[type="submit"]')) && !document.querySelector('.chat-composer-actions button[type="submit"]').disabled`,
+      'conflict send enabled',
+    );
+    await clickSelector(page, `document.querySelector('.chat-composer-actions button[type="submit"]')`);
+    await page.waitFor(
+      `document.querySelector('.chat-stream')?.textContent.includes('已附着到进行中的运行') === true`,
+      'conflict attach notice',
+      9000,
+    );
+    await waitIdle(page);
+    const conflictState = await page.eval(`({
+      input: document.querySelector('.chat-input')?.value ?? '',
+      notice: [...document.querySelectorAll('.chat-error')].some((el) => el.textContent.includes('已附着到进行中的运行')),
+      assistant: [...document.querySelectorAll('.chat-assistant .chat-bubble')].some((el) => el.textContent.includes('held:1400')),
+      label: document.querySelector('.shell-run-label')?.textContent,
+      stopDisabled: document.querySelector('.shell-stop-btn')?.disabled,
+    })`);
+    check(
+      'r3-conflict-attaches-restores-input-replays-events',
+      conflictStillIdle &&
+        conflictState.input === 'conflict typed text' &&
+        conflictState.notice &&
+        conflictState.assistant &&
+        conflictState.label === '空闲' &&
+        conflictState.stopDisabled === true,
+      `idleBefore=${conflictStillIdle} state=${JSON.stringify(conflictState)}`,
+    );
+    await setField(page, `document.querySelector('.chat-input')`, '');
+
+    // R8: opening/cancelling workspace picker does not stop the current run
+    const cancelledBeforeR8 = await page.eval(`document.querySelectorAll('.chat-cancelled').length`);
+    await sendChat(page, 'MVP1_HOLD:2000');
+    await waitRunning(page);
+    await clickButtonByText(page, '.shell-topbar button', '切换工作区');
+    await page.waitFor(`Boolean(document.querySelector('.ws-overlay'))`, 'workspace picker open');
+    await sleep(350);
+    const pickerRunning = await page.eval(`({
+      label: document.querySelector('.shell-run-label')?.textContent,
+      stopDisabled: document.querySelector('.shell-stop-btn')?.disabled,
+      picker: Boolean(document.querySelector('.ws-overlay')),
+    })`);
+    await clickButtonByText(page, '.ws-card button', '取消');
+    await page.waitFor(`!document.querySelector('.ws-overlay')`, 'workspace picker closed');
+    await waitIdle(page);
+    const afterPickerR8 = await page.eval(`({
+      cancelled: document.querySelectorAll('.chat-cancelled').length,
+      last: Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).pop()?.textContent ?? '',
+    })`);
+    check(
+      'r8-workspace-picker-cancel-keeps-run',
+      pickerRunning.picker === true &&
+        pickerRunning.label === '运行中' &&
+        pickerRunning.stopDisabled === false &&
+        afterPickerR8.cancelled === cancelledBeforeR8 &&
+        afterPickerR8.last.includes('held:2000'),
+      `during=${JSON.stringify(pickerRunning)} after=${JSON.stringify(afterPickerR8)}`,
+    );
+
+    // R5: stale rename response after subject switch is discarded
+    fs.mkdirSync(path.join(ws, 'math'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'math', 'STRUCTURE.md'), '# math\n', 'utf8');
+    await sendChat(page, 'subject refresh');
+    await waitIdle(page);
+    await page.waitFor(
+      `[...document.querySelectorAll('select[aria-label="当前科目"] option')].some((o) => o.value === 'math')`,
+      'math subject option appears',
+      8000,
+    );
+    await clickButtonByText(page, '.chat-head button', '重命名');
+    await page.waitFor(`Boolean(document.querySelector('.chat-rename-input'))`, 'rename form open');
+    await setField(page, `document.querySelector('.chat-rename-input')`, 'STALE_RENAME_TITLE');
+    await page.eval(`window.__renameDelayMs = 900; true`);
+    await clickSelector(page, `document.querySelector('.chat-rename-form button[type="submit"]')`);
+    await setField(page, `document.querySelector('select[aria-label="当前科目"]')`, 'math');
+    await page.waitFor(
+      `document.querySelector('select[aria-label="当前科目"]')?.value === 'math'`,
+      'subject switched to math',
+    );
+    await page.waitFor(
+      `!document.querySelector('.chat-session-select')?.disabled && Boolean(document.querySelector('.chat-session-select')?.value)`,
+      'math sessions loaded',
+      8000,
+    );
+    await sleep(1200);
+    const renameState = await page.eval(`({
+      subject: document.querySelector('select[aria-label="当前科目"]')?.value,
+      options: Array.from(document.querySelectorAll('.chat-session-select option')).map((o) => o.textContent ?? ''),
+      renameForm: Boolean(document.querySelector('.chat-rename-form')),
+    })`);
+    check(
+      'r5-stale-rename-response-discarded-after-subject-switch',
+      renameState.subject === 'math' &&
+        !renameState.options.some((title) => title.includes('STALE_RENAME_TITLE')) &&
+        renameState.renameForm === false,
+      JSON.stringify(renameState),
+    );
+
+    // R6: SSE reconnect reconciles active run from chat.history and clears stuck running state
+    const mathConv = await page.eval(`document.querySelector('.chat-session-select')?.value ?? ''`);
+    await sendChat(page, 'MVP1_HOLD:1300');
+    await waitRunning(page);
+    const countsBeforeR6 = await page.eval(`({ ...window.__fetchCounts })`);
+    await page.eval(`(() => {
+      window.__sseHold = new Promise((resolve) => { window.__releaseSse = resolve; });
+      for (const drop of window.__sseErrors ?? []) drop();
+      return true;
+    })()`);
+    await page.waitFor(
+      `!document.querySelector('.chat-conn')?.classList.contains('on')`,
+      'SSE disconnected',
+      6000,
+    );
+    await waitFor(async () => {
+      const hist = await rpc.ok('chat.history', { conversation_id: mathConv });
+      return hist.active_run === null;
+    }, 8000, 'server active run ended');
+    const stillRunningWhileOffline = await page.eval(`document.querySelector('.shell-run-label')?.textContent === '运行中'`);
+    await page.eval(`(() => {
+      if (window.__releaseSse) window.__releaseSse();
+      window.__sseHold = null;
+      return true;
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.chat-conn')?.classList.contains('on') === true`,
+      'SSE reconnected',
+      8000,
+    );
+    await waitIdle(page);
+    const countsAfterR6 = await page.eval(`({ ...window.__fetchCounts, stopDisabled: document.querySelector('.shell-stop-btn')?.disabled })`);
+    check(
+      'r6-sse-reconnect-reconciles-active-run',
+      stillRunningWhileOffline === true &&
+        countsAfterR6.history > countsBeforeR6.history &&
+        countsAfterR6.sessions > countsBeforeR6.sessions &&
+        countsAfterR6.stopDisabled === true,
+      `offline=${stillRunningWhileOffline} before=${JSON.stringify(countsBeforeR6)} after=${JSON.stringify(countsAfterR6)}`,
+    );
+    await sendChat(page, 'after reconnect');
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).some((el) => (el.textContent ?? '').includes('after reconnect'))`,
+      'post-reconnect message reply',
+      12000,
+    );
+    await waitIdle(page);
   } finally {
     if (chrome) await chrome.stop().catch(() => {});
     if (staticServer) {

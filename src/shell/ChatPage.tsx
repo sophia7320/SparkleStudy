@@ -273,6 +273,7 @@ export function ChatPage({
   const createSeqRef = useRef(0);
   const creatingRef = useRef(false);
   const chatTaskReqRef = useRef(0);
+  const renameSeqRef = useRef(0);
 
   subjectRef.current = subject;
   workspaceRef.current = workspaceDir;
@@ -600,6 +601,62 @@ export function ChatPage({
     }
   };
 
+  const reconcileRef = useRef<() => Promise<void>>(async () => undefined);
+  reconcileRef.current = async () => {
+    if (!base || !workspaceDir) return;
+    const cid = conversationIdRef.current;
+    if (!cid) return;
+    const subj = subjectRef.current;
+    const params = subj ? { subject: subj } : {};
+    try {
+      const [listRes, hist] = await Promise.all([
+        rpc<SessionsResult>(base, 'chat.sessions.list', params),
+        rpc<{ messages: HistoryMessage[]; active_run?: { run_id?: string } | null }>(base, 'chat.history', {
+          ...params,
+          conversation_id: cid,
+        }),
+      ]);
+      if (workspaceRef.current !== workspaceDir || (subjectRef.current ?? '') !== (subj ?? '')) return;
+      if (conversationIdRef.current !== cid) return;
+      setSessions((listRes.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
+      const local = threadsRef.current[cid];
+      if (!local || !local.loaded || local.pending) return;
+      const serverRunId =
+        typeof hist.active_run?.run_id === 'string' && hist.active_run.run_id ? hist.active_run.run_id : null;
+      if (local.activeRunId === serverRunId) return;
+      if (serverRunId) {
+        const cached = pendingEventsRef.current[cid] ?? [];
+        delete pendingEventsRef.current[cid];
+        patchThread(cid, (cur) => ({
+          ...cur,
+          running: true,
+          activeRunId: serverRunId,
+          pending: false,
+          cancelRequested: false,
+          buffer: [],
+          runItemStart: cur.items.length,
+        }));
+        for (const ev of cached.filter((e) => e.run_id === serverRunId)) applyEvent(cid, ev);
+        return;
+      }
+      if (!local.activeRunId && !(local.running && !local.pending)) return;
+      patchThread(cid, (cur) => ({
+        ...cur,
+        items: cur.items.map((item) =>
+          item.kind === 'assistant' && item.streaming ? { ...item, streaming: false } : item,
+        ),
+        running: false,
+        activeRunId: null,
+        pending: false,
+        buffer: [],
+        cancelRequested: false,
+        runItemStart: 0,
+      }));
+    } catch {
+      // reconnect reconcile is best-effort
+    }
+  };
+
   const routeEvent = (ev: ChatEvent) => {
     if (ev.type === 'chat.session.renamed') {
       const cid = ev.conversation_id === undefined || ev.conversation_id === null ? '' : String(ev.conversation_id);
@@ -647,6 +704,7 @@ export function ChatPage({
   useEffect(() => {
     if (!base) return;
     let closed = false;
+    let openedOnce = false;
     let controller: AbortController | null = null;
     const connect = async () => {
       while (!closed) {
@@ -654,7 +712,11 @@ export function ChatPage({
         try {
           await readSidecarSse(base, '/events', {
             signal: controller.signal,
-            onOpen: () => setConnected(true),
+            onOpen: () => {
+              setConnected(true);
+              if (openedOnce) void reconcileRef.current();
+              openedOnce = true;
+            },
             onData: (raw) => {
               let ev: ChatEvent;
               try {
@@ -767,6 +829,7 @@ export function ChatPage({
     setApprovalBusy({});
     approvalBusyRef.current = {};
     setApprovalError(null);
+    renameSeqRef.current += 1;
     clearWorkspaceImageCache();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, workspaceDir]);
@@ -793,6 +856,7 @@ export function ChatPage({
     creatingRef.current = false;
     createSeqRef.current += 1;
     chatTaskReqRef.current += 1;
+    renameSeqRef.current += 1;
     const params = subject ? { subject } : {};
     void rpc<SessionsResult>(base, 'chat.sessions.list', params)
       .then(async (res) => {
@@ -840,6 +904,7 @@ export function ChatPage({
 
   const selectSession = async (nextId: string) => {
     if (!base || !nextId) return;
+    renameSeqRef.current += 1;
     conversationIdRef.current = nextId;
     conversationSubjectsRef.current[nextId] = subject;
     setConversationId(nextId);
@@ -883,6 +948,7 @@ export function ChatPage({
       setRefInputOpen(false);
       setRefPath('');
       setRefError(null);
+      renameSeqRef.current += 1;
       setRenaming(false);
       setRenameDraft('');
       setRenameError(null);
@@ -927,17 +993,35 @@ export function ChatPage({
       setRenameError('标题不能超过 80 个字符');
       return;
     }
+    const reqId = ++renameSeqRef.current;
+    const reqSubject = subjectRef.current;
+    const reqWorkspace = workspaceRef.current;
     setRenameSaving(true);
     setRenameError(null);
     try {
       const res = await rpc<SessionsResult>(base, 'chat.sessions.rename', { conversation_id: cid, title });
+      if (
+        reqId !== renameSeqRef.current ||
+        (subjectRef.current ?? '') !== (reqSubject ?? '') ||
+        workspaceRef.current !== reqWorkspace ||
+        conversationIdRef.current !== cid
+      ) {
+        return;
+      }
       setSessions((res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
       setRenaming(false);
       setRenameDraft('');
     } catch (e) {
-      setRenameError(`改名失败：${messageOf(e)}`);
+      if (
+        reqId === renameSeqRef.current &&
+        (subjectRef.current ?? '') === (reqSubject ?? '') &&
+        workspaceRef.current === reqWorkspace &&
+        conversationIdRef.current === cid
+      ) {
+        setRenameError(`改名失败：${messageOf(e)}`);
+      }
     } finally {
-      setRenameSaving(false);
+      if (reqId === renameSeqRef.current) setRenameSaving(false);
     }
   };
 
@@ -997,19 +1081,35 @@ export function ChatPage({
         e.data.run_id
       ) {
         const activeRunId = e.data.run_id;
+        const buffered = threadsRef.current[cid]?.buffer ?? [];
         patchThread(cid, (cur) => {
           const items = cur.items.filter((item) => !(item.kind === 'user' && item.key === optimisticKey));
+          const nextItems: Item[] = [
+            ...items,
+            {
+              kind: 'error',
+              key: nextKey(),
+              text: '运行仍在进行中，已附着到进行中的运行；刚才的消息未发送。',
+            },
+          ];
           return {
             ...cur,
-            items,
+            items: nextItems,
             pending: false,
             buffer: [],
             running: true,
             activeRunId,
             cancelRequested: false,
-            runItemStart: items.length,
+            runItemStart: nextItems.length,
           };
         });
+        if (raw === undefined) {
+          setInput((prev) => (prev.trim() ? prev : text));
+          if (attachOverride === undefined && attached.length > 0) {
+            setPendingAssets((prev) => (prev.length > 0 ? prev : attached));
+          }
+        }
+        for (const ev of buffered.filter((item) => item.run_id === activeRunId)) applyEvent(cid, ev);
         return;
       }
       const message =
