@@ -18,13 +18,44 @@ import {
 } from './files.mjs';
 import { GitService } from './git.mjs';
 import { PanelHost } from './panels.mjs';
-import { assertInternalPath, resolveWorkspacePath } from './paths.mjs';
+import {
+  assertInternalPath,
+  mkdirInternal,
+  resolveWorkspacePath,
+  writeInternalFile,
+} from './paths.mjs';
 import { RefStore } from './refs.mjs';
 import { ResourceStore } from './resources.mjs';
 import { listKnowledge } from './knowledge.mjs';
 import { listSkills, readSkill } from './skills.mjs';
 import { assetList, assetRead, assetUpload } from './ingest.mjs';
 import { fetchExternal } from '../external.mjs';
+
+const RESERVED_ROOT_ENTRIES = new Set(['AGENTS.md', 'SOUL.md', 'preferences.md', '.git', '.sparkel']);
+const SUBJECT_NAME_MAX = 64;
+
+function validateSubjectName(raw) {
+  if (typeof raw !== 'string') fail('E_INVALID_ARG', 'name must be a string');
+  const name = raw.trim();
+  if (name.length === 0) fail('E_INVALID_ARG', 'name must be a non-empty string');
+  if (Array.from(name).length > SUBJECT_NAME_MAX) {
+    fail('E_INVALID_ARG', `name must be at most ${SUBJECT_NAME_MAX} characters`);
+  }
+  if (/[\\/\u0000-\u001f\u007f]/.test(name)) {
+    fail('E_INVALID_ARG', 'name must not contain path separators or control characters');
+  }
+  if (name.startsWith('.')) fail('E_INVALID_ARG', 'name must not start with "."');
+  return name;
+}
+
+function subjectStructurePlaceholder(name) {
+  return `# ${name} 科目结构
+
+本文件由 AI 维护，描述「${name}」科目内的文件组织方式（笔记、资料、掌握度、面板代码等）。
+
+（占位内容：AI 将在此基础上补充实际结构说明。）
+`;
+}
 
 function expandFolderPath(raw) {
   if (typeof raw !== 'string' || raw.trim().length === 0) {
@@ -420,6 +451,39 @@ export class Host {
       }
       throw e;
     }
+  }
+
+  // ---------- subjects ----------
+  createSubject(args = {}) {
+    this.checkWriterEpoch(args?.writer);
+    const { root } = this.requireRoot();
+    const name = validateSubjectName(args.name);
+    if (RESERVED_ROOT_ENTRIES.has(name)) {
+      fail('E_CONFLICT', `top-level entry already exists: ${name}`, { name });
+    }
+    const dir = path.join(root, name);
+    try {
+      fs.lstatSync(dir);
+      fail('E_CONFLICT', `top-level entry already exists: ${name}`, { name });
+    } catch (e) {
+      if (e?.code !== 'ENOENT') throw e;
+    }
+    mkdirInternal(root, dir);
+    const structurePath = path.join(dir, 'STRUCTURE.md');
+    try {
+      writeInternalFile(root, structurePath, subjectStructurePlaceholder(name));
+    } catch (e) {
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        // best-effort rollback of the just-created directory
+      }
+      throw e;
+    }
+    const actor = typeof args?.writer === 'string' && args.writer ? 'ai' : 'user';
+    const maxBytes = this.config.load().events_max_bytes;
+    appendEvent(root, null, 'system.subject_create', { name }, { actor, source: 'host', maxBytes });
+    return { subject: name, structure_path: `${name}/STRUCTURE.md` };
   }
 
   // ---------- fs tools ----------

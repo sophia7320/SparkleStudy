@@ -25,7 +25,7 @@ npm run tauri dev
 
 - 工作区没有默认位置。首次启动弹出工作区选择界面：选择已有文件夹或输入不存在的新路径新建（可使用 Tauri 文件夹选择器，也可直接输入绝对路径）。
 - 选定后宿主写入 `config.json`，对尚无 git 仓库的目录执行 `git init`，并在根目录写默认 `.gitignore`（已有 `.gitignore` 不覆盖）。非空目录需要确认。
-- 之后可在顶栏“切换工作区”更换。工作区内可创建多个科目目录；根级文件与科目文件在左侧栏查看/编辑。
+- 之后可在顶栏“切换工作区”更换。工作区内可创建多个科目目录；根级文件与科目文件在左侧栏查看/编辑。顶栏科目选择器旁「＋ 新建科目」可创建新科目目录（在工作区根创建 `<name>/` 并写入占位 `STRUCTURE.md`，由 AI 后续扩展），AI 也可通过 `subject_create` 工具创建；调用的是 `workspace.create_subject {name}` RPC。
 
 应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600，appdata 目录 0700）、pi-durable 会话、外部引用 PDF 抽取缓存（`ref-extracts/`）；不创建 `logs/` 目录（sidecar stderr 继承到 Rust 进程终端）。
 
@@ -76,7 +76,7 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs`、`node sidecar/poc2-test.mjs`、`node sidecar/poc3-test.mjs`、`node sidecar/poc4-test.mjs`、`node sidecar/poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/server-hardening-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs`、`node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/host-hardening-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs`、`node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs`、`node sidecar/session-names-e2e-test.mjs`、`node sidecar/runtime-chat-test.mjs`、`node sidecar/runtime-chat-e2e-test.mjs`、`node sidecar/r3-hardening-test.mjs`、`node sidecar/r4-runtime-test.mjs`；任一步失败即以非零状态退出。默认测试使用 mock/faux provider，不依赖外部 API；端到端脚本用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的 `dist/` 与真实 sidecar。真实 DeepSeek 调用需显式 opt-in：`MVP1_REAL_DEEPSEEK=1 DEEPSEEK_API_KEY=... node sidecar/mvp1-test.mjs`（或对 `npm test` 带同名环境变量）。`knowledge-e2e-test.mjs` 驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs`、`node sidecar/poc2-test.mjs`、`node sidecar/poc3-test.mjs`、`node sidecar/poc4-test.mjs`、`node sidecar/poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/server-hardening-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs`、`node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/host-hardening-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs`、`node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs`、`node sidecar/session-names-e2e-test.mjs`、`node sidecar/runtime-chat-test.mjs`、`node sidecar/runtime-chat-e2e-test.mjs`、`node sidecar/r3-hardening-test.mjs`、`node sidecar/r4-runtime-test.mjs`、`node sidecar/subject-create-test.mjs`；任一步失败即以非零状态退出。默认测试使用 mock/faux provider，不依赖外部 API；端到端脚本用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的 `dist/` 与真实 sidecar。真实 DeepSeek 调用需显式 opt-in：`MVP1_REAL_DEEPSEEK=1 DEEPSEEK_API_KEY=... node sidecar/mvp1-test.mjs`（或对 `npm test` 带同名环境变量）。`knowledge-e2e-test.mjs` 驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 真实 DeepSeek 调用是显式 opt-in：仅当 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY` 时，`mvp1-test.mjs` 才追加一次真实 DeepSeek 小对话并校验结果；否则该步输出 `SKIP chat-run-real-deepseek — ...`（未开启 opt-in 或缺少 key）并在汇总中标注跳过、不计为通过。默认 `npm test` 不访问外部 API。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入本地 `verification/results.json` 与 `verification/panel-screenshot.png`（`verification/` 已加入 `.gitignore`，本地生成、不进版本库）；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
@@ -88,6 +88,7 @@ npm test
 - `server-hardening-test.mjs` 验证 sidecar 认证/边界：仅头 token（query token 拒绝、无/错 token 401）、CORS 限源、`/capture/*` 旧路由移除、畸形 percent-encoding 路径 400 且进程存活、~720KB 中文 JSON 无 U+FFFD、`SPARKEL_RELEASE=1` 关闭 `/poc/*`、面板桥统一 `appendEvent` 轮转/ULID/限流/大小与路径校验、`panel_save` 同 writer 租约复用、SSE 捕获请求不含 token/url；`skill-test.mjs` 追加 staged runtime（含 `external.mjs`）启动冒烟。
 - `r3-hardening-test.mjs` 覆盖 N3/N7/N8/R-02/R-03/R-04/R-07 加固项（资源归还/启动清理、`workspace.use` 失败保旧、事件 O(1) 追加与轮转 symlink 拒绝、appdata/ref-extracts/chat-sessions 路径拒 symlink、writer epoch 校验、symlink 目录别名前置拒绝）。
 - `r4-runtime-test.mjs` 覆盖 `workspace.use` 串行/顺序/回滚（guards/git/持久化失败无副作用、并发调用 config/root 一致）、租约等待 `AbortSignal`（`fs_write`/`res_lock`/`panel_save`/`enqueueWriterOp` 排队 abort 立即 `E_CANCELLED`，无信号保留 `wait_ms`）、真实 sidecar run 工具等锁时切工作区快速返回、`panel_save` symlink 目录与 symlink meta 路径前置拒绝对照。
+- `subject-create-test.mjs` 覆盖科目创建：共享宿主函数（名称 trim、1–64 字与非法字符校验、根保留名/已有文件/目录/符号链接冲突、symlink 目标不逃逸、占位 `STRUCTURE.md`、根事件 `system.subject_create`、未选工作区拒绝）、RPC `workspace.create_subject` 与 AI 工具 `subject_create`。
 - `session-names-test.mjs` 覆盖会话标题来源与默认规则、RPC 改名校验与用户来源保护、首轮后自动命名（faux 命名调用、仅一次、失败/空静默规则与清理截断）、`chat_rename` 工具（主会话成功、子代理拒绝、空/超长校验、`agent` 来源不被覆盖）、旧数据缺 `title_source` 兼容与重启持久化、`chat.session.renamed` SSE；`session-names-e2e-test.mjs` 用 headless Chromium 验证「重命名」按钮、内联输入（预填/Enter 保存/Esc 取消/空与超长报错）、刷新与切会话保留、主题切换下可见与自动命名实时更新下拉。
 - 聊天 Markdown 渲染的 headless Chromium（mock sidecar）检查结果与截图写入本地 `verification/markdown-results.json` 与 `verification/markdown-*.png`（`verification/` 已 `.gitignore`，不进版本库）。
 
@@ -123,6 +124,7 @@ sidecar/
   runtime-chat-test.mjs, runtime-chat-e2e-test.mjs  运行时与聊天交互 sidecar 与 headless Chromium 端到端测试脚本
   r3-hardening-test.mjs                           N3/N7/N8/R-02/R-03/R-04/R-07 加固测试脚本
   r4-runtime-test.mjs                             N10/R-04/R-07 工作区切换、租约 abort 与 panel_save 边界测试脚本
+  subject-create-test.mjs                         科目创建（宿主/RPC/AI 工具/事件/校验）测试脚本
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、打包配置与 Cargo.lock）
 scripts/stage-sidecar.mjs 准备 release 打包用的 Node 二进制与 sidecar 依赖闭包
 docs/design.md            设计与约束文档

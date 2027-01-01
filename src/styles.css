@@ -847,6 +847,44 @@ iframe {
   border-color: var(--surface1);
 }
 
+.subject-create-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.subject-create-input {
+  height: 28px;
+  width: 180px;
+  max-width: 42vw;
+  padding: 2px 8px;
+  font-size: var(--fs-xs);
+  font-family: inherit;
+  color: var(--text);
+  background: var(--surface0);
+  border: 1px solid var(--surface2);
+  border-radius: 6px;
+  outline: none;
+}
+
+.subject-create-input:focus {
+  border-color: var(--mauve);
+}
+
+.subject-create-input[aria-invalid='true'] {
+  border-color: var(--red);
+}
+
+.subject-create-input:disabled {
+  opacity: 0.6;
+}
+
+.subject-create-error {
+  font-size: var(--fs-2xs);
+  color: var(--red);
+}
+
 .shell-model {
   font: var(--fs-2xs) / 1.4 var(--font-mono);
   color: var(--text-muted);

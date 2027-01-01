@@ -43,6 +43,10 @@ export function Shell() {
   const [eventsOpen, setEventsOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createDraft, setCreateDraft] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [page, setPage] = useState<'panel' | 'chat' | 'knowledge'>('panel');
   const [running, setRunning] = useState(false);
@@ -55,6 +59,7 @@ export function Shell() {
   } | null>(null);
   const chatControl = useRef<{ stop?: () => void }>({});
   const taskSeq = useRef(0);
+  const createSeq = useRef(0);
   const autoSelectSubject = useRef(true);
   const subjects = rootInfo.subjects;
   const refreshWorkspace = useCallback(() => setRefreshToken((t) => t + 1), []);
@@ -161,6 +166,57 @@ export function Shell() {
     const next: Theme = theme === 'mocha' ? 'latte' : 'mocha';
     setTheme(next);
     if (base) void rpc(base, 'config.update', { theme: next }).catch(() => undefined);
+  };
+
+  useEffect(() => {
+    createSeq.current += 1;
+    setCreateOpen(false);
+    setCreateDraft('');
+    setCreateError(null);
+    setCreating(false);
+  }, [workspaceDir]);
+
+  const openCreateSubject = () => {
+    setCreateOpen(true);
+    setCreateDraft('');
+    setCreateError(null);
+  };
+
+  const closeCreateSubject = () => {
+    createSeq.current += 1;
+    setCreateOpen(false);
+    setCreateDraft('');
+    setCreateError(null);
+    setCreating(false);
+  };
+
+  const submitCreateSubject = async () => {
+    if (!base || !workspaceDir || creating) return;
+    const name = createDraft.trim();
+    if (!name) {
+      setCreateError('请输入科目名称');
+      return;
+    }
+    const seq = createSeq.current + 1;
+    createSeq.current = seq;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const res = await rpc<{ subject: string }>(base, 'workspace.create_subject', { name });
+      if (seq !== createSeq.current) return;
+      autoSelectSubject.current = false;
+      setSubject(res.subject);
+      setQueuedPrompt(null);
+      setFilePath(null);
+      setCreateOpen(false);
+      setCreateDraft('');
+      setCreating(false);
+      refreshWorkspace();
+    } catch (e) {
+      if (seq !== createSeq.current) return;
+      setCreating(false);
+      setCreateError(errorText(e));
+    }
   };
 
   const modelLabel =
@@ -272,6 +328,61 @@ export function Shell() {
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            className="ws-secondary shell-small-btn"
+            onClick={openCreateSubject}
+            disabled={!base || !workspaceDir || creating}
+            aria-label="新建科目"
+          >
+            ＋ 新建科目
+          </button>
+          {createOpen && (
+            <form
+              className="subject-create-form"
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                void submitCreateSubject();
+              }}
+            >
+              <input
+                className="subject-create-input"
+                type="text"
+                value={createDraft}
+                onChange={(ev) => {
+                  setCreateDraft(ev.target.value);
+                  if (createError) setCreateError(null);
+                }}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Escape' && !creating) {
+                    ev.preventDefault();
+                    closeCreateSubject();
+                  }
+                }}
+                placeholder="输入科目名称（1–64 字）"
+                aria-label="新科目名称"
+                aria-invalid={createError ? true : undefined}
+                disabled={creating}
+                autoFocus
+              />
+              <button type="submit" className="ws-secondary shell-small-btn" disabled={creating}>
+                {creating ? '创建中…' : '创建'}
+              </button>
+              <button
+                type="button"
+                className="ws-secondary shell-small-btn"
+                onClick={closeCreateSubject}
+                disabled={creating}
+              >
+                取消
+              </button>
+              {createError && (
+                <span className="subject-create-error" role="alert">
+                  {createError}
+                </span>
+              )}
+            </form>
+          )}
         </div>
 
         <div className="shell-topbar-group">
