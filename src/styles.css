@@ -1748,6 +1748,13 @@ iframe {
   margin-inline: 0;
 }
 
+.chat-stream-end {
+  flex-shrink: 0;
+  height: 1px;
+  /* cancel the flex gap + own height so the sentinel adds no scroll distance */
+  margin-top: -15px;
+}
+
 .chat-empty {
   margin-top: 12vh;
   color: var(--text-muted);

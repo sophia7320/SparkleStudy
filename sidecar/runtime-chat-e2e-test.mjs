@@ -1510,6 +1510,53 @@ async function main() {
       JSON.stringify(scrollAfterSend),
     );
 
+    const lateGrowthStuck = await page.eval(`(async () => {
+      const el = document.querySelector('.chat-stream');
+      const sentinel = Boolean(document.querySelector('.chat-stream-end'));
+      const bubbles = document.querySelectorAll('.chat-assistant .chat-bubble');
+      const bubble = bubbles[bubbles.length - 1];
+      bubble.style.minHeight = bubble.offsetHeight + 600 + 'px';
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+      const button = Boolean(document.querySelector('.chat-scroll-bottom'));
+      bubble.style.minHeight = '';
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return { sentinel, gap, button };
+    })()`);
+    check(
+      'chat-autoscroll-follows-late-content-growth',
+      lateGrowthStuck.sentinel && lateGrowthStuck.gap <= 48 && lateGrowthStuck.button === false,
+      JSON.stringify(lateGrowthStuck),
+    );
+
+    await page.eval(`(() => {
+      const el = document.querySelector('.chat-stream');
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event('scroll'));
+      return true;
+    })()`);
+    await page.waitFor(`Boolean(document.querySelector('.chat-scroll-bottom'))`, 'scroll button visible before late growth');
+    const lateGrowthUp = await page.eval(`(async () => {
+      const el = document.querySelector('.chat-stream');
+      const bubbles = document.querySelectorAll('.chat-assistant .chat-bubble');
+      const bubble = bubbles[bubbles.length - 1];
+      bubble.style.minHeight = bubble.offsetHeight + 600 + 'px';
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const top = el.scrollTop;
+      const button = Boolean(document.querySelector('.chat-scroll-bottom'));
+      bubble.style.minHeight = '';
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return { top, button };
+    })()`);
+    check(
+      'chat-autoscroll-keeps-position-when-scrolled-up-on-late-growth',
+      lateGrowthUp.top <= 2 && lateGrowthUp.button === true,
+      JSON.stringify(lateGrowthUp),
+    );
+    await clickSelector(page, `document.querySelector('.chat-scroll-bottom')`);
+    await page.waitFor(`!document.querySelector('.chat-scroll-bottom')`, 'scroll-to-bottom button hidden after late growth');
+    await sleep(60);
+
     // ---------- assistant message copy ----------
     await waitIdle(page);
     await page.eval(`(() => {

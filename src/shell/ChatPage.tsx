@@ -332,6 +332,7 @@ export function ChatPage({
   const toolPathsRef = useRef<Record<string, string>>({});
   const imageClearTimerRef = useRef<number | null>(null);
   const streamRef = useRef<HTMLDivElement>(null);
+  const endSentinelRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
 
   subjectRef.current = subject;
@@ -417,6 +418,33 @@ export function ChatPage({
     const el = streamRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
+
+  // Late layout growth (images, Mermaid SVGs, highlighting) doesn't re-run the
+  // React scroll effect; follow the bottom sentinel while stuck to the bottom.
+  useEffect(() => {
+    const el = streamRef.current;
+    const sentinel = endSentinelRef.current;
+    if (!el || !sentinel) return;
+    let raf = 0;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry || entry.isIntersecting || !stickRef.current) return;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          if (!stickRef.current) return;
+          const cur = streamRef.current;
+          if (cur) cur.scrollTop = cur.scrollHeight;
+        });
+      },
+      { root: el, threshold: 0 },
+    );
+    observer.observe(sentinel);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [base, workspaceDir, subject, conversationId]);
 
   useEffect(() => {
     onRunningChange(running);
@@ -1747,6 +1775,7 @@ export function ChatPage({
               </div>
             );
           })}
+          <div ref={endSentinelRef} className="chat-stream-end" aria-hidden="true" />
         </div>
         {!stick && items.length > 0 && (
           <button type="button" className="chat-scroll-bottom" onClick={scrollToBottom}>
