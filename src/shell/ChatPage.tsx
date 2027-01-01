@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { rpc, SidecarRpcError, sidecarSseUrl } from '../sidecar-rpc';
 
 interface AssetItem {
@@ -132,10 +135,58 @@ const markdownComponents = {
   ),
 };
 
+const mathRehypeOptions = { errorColor: 'var(--red)', strict: 'ignore' };
+
+// remark-math parses single-line `$$...$$` as inline math; promote standalone ones to display blocks.
+function remarkDisplayDollars() {
+  return (tree: { children: unknown[] }, file: { value?: unknown }) => {
+    const source = typeof file.value === 'string' ? file.value : '';
+    type MdNode = {
+      type: string;
+      value?: string;
+      children?: MdNode[];
+      position?: { start: { offset?: number }; end: { offset?: number } };
+    };
+    const nodes = tree.children as MdNode[];
+    tree.children = nodes.flatMap((node) => {
+      if (node.type !== 'paragraph' || node.children?.length !== 1) return [node];
+      const child = node.children[0];
+      if (child.type !== 'inlineMath') return [node];
+      const start = child.position?.start.offset;
+      const end = child.position?.end.offset;
+      if (start === undefined || end === undefined) return [node];
+      const raw = source.slice(start, end);
+      if (!raw.startsWith('$$') || !raw.endsWith('$$')) return [node];
+      const value = child.value ?? '';
+      return [
+        {
+          type: 'math',
+          value,
+          data: {
+            hName: 'pre',
+            hChildren: [
+              {
+                type: 'element',
+                tagName: 'code',
+                properties: { className: ['language-math', 'math-display'] },
+                children: [{ type: 'text', value }],
+              },
+            ],
+          },
+        },
+      ];
+    });
+  };
+}
+
 function MarkdownText({ text }: { text: string }) {
   return (
     <div className="chat-md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath, remarkDisplayDollars]}
+        rehypePlugins={[[rehypeKatex, mathRehypeOptions]]}
+        components={markdownComponents}
+      >
         {text}
       </ReactMarkdown>
     </div>
