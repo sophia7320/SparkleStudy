@@ -1782,6 +1782,89 @@ iframe {
   white-space: nowrap;
 }
 
+.chat-refs {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 24px;
+  background: var(--mantle);
+  border-top: 1px solid var(--surface0);
+}
+
+.chat-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-2xs);
+  font-family: var(--font-mono);
+  color: var(--subtext1);
+  background: var(--base);
+  border: 1px solid var(--surface1);
+  border-radius: var(--r-xs);
+  padding: 2px 4px 2px 8px;
+  max-width: 100%;
+}
+
+.chat-ref-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-ref-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.875rem;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: var(--r-xs);
+}
+
+.chat-ref-remove:hover {
+  color: var(--red);
+  background: var(--surface0);
+}
+
+.chat-ref-error {
+  font-size: var(--fs-2xs);
+  color: var(--red);
+}
+
+.chat-ref-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-ref-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--crust);
+  color: var(--text);
+  border: 1px solid var(--surface1);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+}
+
+.chat-ref-input:focus-visible {
+  border-color: var(--blue);
+}
+
+.chat-upload.chat-ref-btn {
+  margin-right: 0;
+}
+
+.chat-ref-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .chat-tool {
   border: 1px solid var(--surface0);
   border-left: 2px solid var(--blue);
@@ -2688,6 +2771,7 @@ iframe {
   }
 
   .chat-assets,
+  .chat-refs,
   .chat-composer {
     padding-left: 14px;
     padding-right: 14px;

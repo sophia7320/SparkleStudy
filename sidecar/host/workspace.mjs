@@ -18,6 +18,7 @@ import {
 import { GitService } from './git.mjs';
 import { PanelHost } from './panels.mjs';
 import { resolveWorkspacePath } from './paths.mjs';
+import { RefStore } from './refs.mjs';
 import { ResourceStore } from './resources.mjs';
 import { listKnowledge } from './knowledge.mjs';
 import { assetList, assetRead, assetUpload } from './ingest.mjs';
@@ -58,6 +59,7 @@ export class Host {
     this.resources = null;
     this.git = new GitService();
     this.panels = new PanelHost(this);
+    this.refStore = new RefStore();
     this.visionSupport = null;
   }
 
@@ -149,10 +151,68 @@ export class Host {
     return appendEvent(root, subject, kind, payload, { ...options, maxBytes });
   }
 
-  buildSystemPrompt(rawSubject) {
+  buildSystemPrompt(rawSubject, conversationId = null) {
     const { root } = this.requireRoot();
     const { prompt_max_file_chars: maxFileChars } = this.config.load();
-    return buildSystemPrompt(root, rawSubject, { maxFileChars });
+    const refs = conversationId === null || conversationId === undefined ? [] : this.refStore.promptGrants(conversationId);
+    return buildSystemPrompt(root, rawSubject, { maxFileChars, refs });
+  }
+
+  // ---------- read-only external folder references ----------
+  refGrant(args = {}) {
+    const { root } = this.requireRoot();
+    const { grant, created, conversation_id } = this.refStore.grant(args);
+    if (created) {
+      appendEvent(
+        root,
+        null,
+        'system.ref_grant',
+        { conversation_id, ref_id: grant.ref_id, name: grant.name, path: grant.path },
+        { actor: 'user', source: 'host', maxBytes: this.config.load().events_max_bytes },
+      );
+    }
+    return grant;
+  }
+
+  refListGrants(args = {}) {
+    return this.refStore.listGrants(args);
+  }
+
+  refRevoke(args = {}) {
+    const { root } = this.requireRoot();
+    const removed = this.refStore.revoke(args);
+    appendEvent(
+      root,
+      null,
+      'system.ref_revoke',
+      { conversation_id: removed.conversation_id, ref_id: removed.ref_id, path: removed.path },
+      { actor: 'user', source: 'host', maxBytes: this.config.load().events_max_bytes },
+    );
+    return {
+      revoked: true,
+      conversation_id: removed.conversation_id,
+      ref_id: removed.ref_id,
+      path: removed.path,
+    };
+  }
+
+  refDirList(args = {}) {
+    return this.refStore.listDir(args);
+  }
+
+  async refRead(args = {}) {
+    return this.refStore.read(args, {
+      vision: this.visionSupport,
+      cacheDir: path.join(this.config.dir, 'ref-extracts'),
+    });
+  }
+
+  clearConversationRefs(conversationId) {
+    this.refStore.clearConversation(conversationId);
+  }
+
+  clearAllRefs() {
+    this.refStore.clearAll();
   }
 
   // ---------- workspace ----------
@@ -411,6 +471,7 @@ export class Host {
     this.panels.shutdown();
     this.resources?.shutdown();
     this.resources = null;
+    this.refStore.clearAll();
     this.root = null;
   }
 }
