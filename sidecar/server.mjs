@@ -88,10 +88,6 @@ const RPC_METHODS = {
   fs_delete: (p) => host.fsDelete(p),
   user_list: (p) => host.userList(p),
   user_read: (p) => host.userRead(p),
-  res_lock: (p) => host.resLock(p),
-  res_renew: (p) => host.resRenew(p),
-  res_release: (p) => host.resRelease(p),
-  res_status: (p) => host.resStatus(p),
   git_status: (p) => host.gitStatus(p),
   git_diff: (p) => host.gitDiff(p),
   git_log: (p) => host.gitLog(p),
@@ -125,6 +121,17 @@ const RPC_METHODS = {
     return { cancelled: false, run_id: p?.run_id ?? null, error: 'no active run' };
   },
 };
+
+// Test-only lease RPCs; disabled in release and unless explicitly enabled for tests.
+// AI tools call the host methods directly, so the public RPC surface never manages leases.
+if (!RELEASE_MODE && process.env.SPARKEL_TEST_RPC_HOOKS === '1') {
+  Object.assign(RPC_METHODS, {
+    res_lock: (p) => host.resLock(p),
+    res_renew: (p) => host.resRenew(p),
+    res_release: (p) => host.resRelease(p),
+    res_status: (p) => host.resStatus(p),
+  });
+}
 
 function broadcastEvent(event) {
   const line = `data: ${JSON.stringify(event)}\n\n`;

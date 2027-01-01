@@ -5,6 +5,7 @@ import path from 'node:path';
 import { AppError, fail } from './errors.mjs';
 import { ulid } from './events.mjs';
 import { kindForExt, loadPdfjs, pageTextFromContent, pdfLimits } from './ingest.mjs';
+import { readInternalFile, writeInternalFile } from './paths.mjs';
 
 export const REF_TEXT_MAX_BYTES = 200 * 1024;
 export const REF_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -119,7 +120,7 @@ function readTextChunk(real, base, rawOffset) {
   return result;
 }
 
-async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
+async function loadOrExtractPdf(real, size, mtimeMs, cacheDir, cacheRoot) {
   const limits = pdfLimits();
   if (size > limits.maxBytes) {
     fail('E_REF_TOO_LARGE', `PDF exceeds ${limits.maxBytes} bytes limit`, {
@@ -130,10 +131,12 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
   const key = crypto.createHash('sha256').update(real).digest('hex');
   const dir = path.join(cacheDir, key);
   const metaPath = path.join(dir, 'meta.json');
+  const cacheBase = cacheRoot ?? path.dirname(cacheDir);
   let meta = null;
   try {
-    meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-  } catch {
+    meta = JSON.parse(readInternalFile(cacheBase, metaPath));
+  } catch (e) {
+    if (e?.code === 'E_PATH_OUTSIDE') throw e;
     meta = null;
   }
   if (
@@ -155,7 +158,7 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
     let totalTextBytes = 0;
     for (let i = 1; i <= meta.page_count; i++) {
       try {
-        const raw = fs.readFileSync(path.join(dir, `p${String(i).padStart(3, '0')}.txt`), 'utf8');
+        const raw = readInternalFile(cacheBase, path.join(dir, `p${String(i).padStart(3, '0')}.txt`));
         totalTextBytes += Buffer.byteLength(raw);
         if (totalTextBytes > limits.maxTextBytes) {
           fail('E_REF_TOO_LARGE', `PDF extracted text exceeds ${limits.maxTextBytes} bytes limit`, {
@@ -164,7 +167,7 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
         }
         pages.push(raw.endsWith('\n') ? raw.slice(0, -1) : raw);
       } catch (e) {
-        if (e instanceof AppError) throw e;
+        if (e instanceof AppError && e.code !== 'E_NOT_FOUND') throw e;
         ok = false;
         break;
       }
@@ -250,12 +253,11 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
     const withText = pages.filter((text) => text.length > 0).length;
     const status = withText === 0 ? 'no_text' : withText === pageCount ? 'ok' : 'partial';
     try {
-      fs.mkdirSync(dir, { recursive: true });
       const metaOut = { source: real, size, mtime_ms: mtimeMs, page_count: pageCount, status };
-      fs.writeFileSync(metaPath, `${JSON.stringify(metaOut, null, 2)}\n`, 'utf8');
+      writeInternalFile(cacheBase, metaPath, `${JSON.stringify(metaOut, null, 2)}\n`);
       pages.forEach((text, idx) => {
         const name = `p${String(idx + 1).padStart(3, '0')}.txt`;
-        fs.writeFileSync(path.join(dir, name), text.length > 0 ? `${text}\n` : '', 'utf8');
+        writeInternalFile(cacheBase, path.join(dir, name), text.length > 0 ? `${text}\n` : '');
       });
     } catch {
       // cache writes are best-effort; the authorized folder is never written
@@ -273,8 +275,8 @@ async function loadOrExtractPdf(real, size, mtimeMs, cacheDir) {
   return pages;
 }
 
-async function readPdf(real, st, base, rawPage, cacheDir) {
-  const pages = await loadOrExtractPdf(real, st.size, Math.floor(st.mtimeMs), cacheDir);
+async function readPdf(real, st, base, rawPage, cacheDir, cacheRoot) {
+  const pages = await loadOrExtractPdf(real, st.size, Math.floor(st.mtimeMs), cacheDir, cacheRoot);
   const pageCount = pages.length;
   const hasPage = rawPage !== undefined && rawPage !== null;
   let page = 1;
@@ -566,7 +568,7 @@ export class RefStore {
     };
   }
 
-  async read(args = {}, { vision = null, cacheDir } = {}) {
+  async read(args = {}, { vision = null, cacheDir, cacheRoot } = {}) {
     const grant = this.getGrant(args.conversation_id, args.ref_id);
     const rootReal = this.resolveRoot(grant);
     const { real, st, rel } = this.resolveRelative(rootReal, args.path, { allowEmpty: false });
@@ -593,7 +595,7 @@ export class RefStore {
       result.data_base64 = fs.readFileSync(real).toString('base64');
       return result;
     }
-    if (kind === 'pdf') return readPdf(real, st, base, args.page, cacheDir);
+    if (kind === 'pdf') return readPdf(real, st, base, args.page, cacheDir, cacheRoot);
     fail('E_REF_UNSUPPORTED', `unsupported file type for ref_read: ${kind}`, { path: args.path });
   }
 }

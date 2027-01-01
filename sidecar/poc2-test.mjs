@@ -175,6 +175,7 @@ async function main() {
   try {
     sidecarA = await startSidecar({
       SPARKEL_APPDATA: appdata,
+      SPARKEL_TEST_RPC_HOOKS: '1',
       SPARKEL_LEASE_TTL_MS: '800',
       SPARKEL_LEASE_HEARTBEAT_MS: '200',
       SPARKEL_WRITE_DELAY_MS: '250',
@@ -375,7 +376,7 @@ async function main() {
     check('fs-delete-big', deletedBig.deleted === true);
 
     // ---- 3. committed vs live read + atomic commit ----
-    const liveWrite = A.rpc('fs_write', { path: 'subject/notes.md', content: 'live-content\n' });
+    const liveWrite = A.rpc('fs_write', { path: 'subject/notes.md', content: 'live-content\n', writer: 'user' });
     let sawLive = false;
     let liveRead = null;
     let committedDuring = null;
@@ -859,7 +860,7 @@ async function main() {
     fs.writeFileSync(path.join(mainWs, 'subject/user-note.tmp'), 'user owns .tmp');
     fs.writeFileSync(path.join(mainWs, 'subject/notes.tmp'), 'user tmp content');
 
-    sidecarB = await startSidecar({ SPARKEL_APPDATA: appdata, ...GIT_OFF });
+    sidecarB = await startSidecar({ SPARKEL_APPDATA: appdata, SPARKEL_TEST_RPC_HOOKS: '1', ...GIT_OFF });
     const B = client(sidecarB.port, sidecarB.token);
     const getB = await B.ok('workspace.get');
     check(
@@ -933,6 +934,7 @@ async function main() {
     // ---- 10. lease TTL expiry (short TTL, heartbeat disabled) ----
     sidecarC = await startSidecar({
       SPARKEL_APPDATA: appdataExp,
+      SPARKEL_TEST_RPC_HOOKS: '1',
       SPARKEL_LEASE_TTL_MS: '300',
       SPARKEL_LEASE_HEARTBEAT_MS: '0',
       ...GIT_OFF,

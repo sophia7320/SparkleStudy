@@ -238,6 +238,7 @@ export class Host {
     return this.refStore.read(args, {
       vision: this.visionSupport,
       cacheDir: path.join(this.config.dir, 'ref-extracts'),
+      cacheRoot: this.config.dir,
     });
   }
 
@@ -315,6 +316,18 @@ export class Host {
     if (preGit?.isSymbolicLink()) {
       fail('E_PATH_OUTSIDE', 'workspace .git must not be a symbolic link', { path: '.git' });
     }
+    // Initialize git in the target first; active state stays on the old workspace until every step succeeds.
+    const nextGit = new GitService();
+    const gitInfo = await nextGit.initRepo(realRoot);
+    const nextResources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
+    let cleanup;
+    try {
+      cleanup = nextResources.initCleanup();
+      this.config.setWorkspaceDir(realRoot);
+    } catch (e) {
+      nextResources.shutdown();
+      throw e;
+    }
     for (const guard of [...this.workspaceGuards]) {
       try {
         await guard({ path: realRoot });
@@ -327,11 +340,8 @@ export class Host {
     this.bashRunner.shutdown();
     this.panels.reset();
     this.root = realRoot;
-    this.git.setRoot(realRoot);
-    this.resources = new ResourceStore({ root: realRoot, defaultWaitMs: this.leaseWaitMs() });
-    const gitInfo = await this.git.initRepo(realRoot);
-    const cleanup = this.resources.initCleanup();
-    this.config.setWorkspaceDir(realRoot);
+    this.git = nextGit;
+    this.resources = nextResources;
     return {
       workspace_dir: realRoot,
       created,
@@ -443,7 +453,11 @@ export class Host {
     if (!writer) fail('E_INVALID_ARG', 'writer is required for lease status');
     if (args.path !== undefined && args.path !== null) {
       const { rel } = resolveWorkspacePath(root, args.path);
-      return store.status(rel);
+      const status = store.status(rel);
+      if (status.writing && status.writing.writer !== writer) {
+        return { ...status, writing: null, writer: null };
+      }
+      return status;
     }
     return {
       path: null,
@@ -494,6 +508,7 @@ export class Host {
     return this.panels.get(args ?? {});
   }
   panelEdit(args) {
+    this.checkWriterEpoch(args?.writer);
     return this.panels.edit(args ?? {});
   }
   panelSave(args) {

@@ -229,6 +229,7 @@ async function main() {
       SPARKEL_APPDATA: appdata,
       POC_DATA_DIR: path.join(rootDir, 'poc-data'),
       POC4_TRACE: traceFile,
+      SPARKEL_TEST_RPC_HOOKS: '1',
       ...GIT_OFF,
     });
     const A = client(sidecar.port, sidecar.token);

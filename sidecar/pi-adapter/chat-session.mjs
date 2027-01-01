@@ -11,6 +11,12 @@ import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/n
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AppError, fail } from '../host/errors.mjs';
 import { resolveSubject } from '../host/events.mjs';
+import {
+  assertInternalPath,
+  mkdirInternal,
+  readInternalFile,
+  writeInternalFile,
+} from '../host/paths.mjs';
 import { resolveChatSetup } from './chat-provider.mjs';
 import { EventNormalizer, messageBlocks } from './poc-session.mjs';
 import { createWorkspaceTools, createChatRenameTool } from './tools.mjs';
@@ -92,32 +98,29 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   if (!host) throw new Error('openChatSession requires host');
 
   const sessionsDir = path.join(dataDir, 'sessions');
-  fs.mkdirSync(sessionsDir, { recursive: true });
   const metaFile = path.join(dataDir, 'chat-sessions.json');
+  let dataDirStat = null;
+  try {
+    dataDirStat = fs.lstatSync(dataDir);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (!dataDirStat) fs.mkdirSync(dataDir, { recursive: true });
+  assertInternalPath(dataDir, dataDir, { expect: 'dir' });
+  mkdirInternal(dataDir, sessionsDir);
   const nowIso = () => new Date().toISOString();
 
-  let currentModels = createModels();
-  let currentModel = null;
-  const modelRef = { provider: '', modelId: '' };
-
-  const initial = await resolveChatSetup({
-    config: host.config.load(),
-    secrets: host.secrets,
-    env: process.env,
-  });
-  currentModels = initial.models;
-  currentModel = initial.model;
-  modelRef.provider = initial.provider;
-  modelRef.modelId = initial.modelId;
-  host.setModelVision?.(Array.isArray(initial.model?.input) ? initial.model.input.includes('image') : false);
-
-  const info = { provider: initial.provider, modelId: initial.modelId, mode: initial.mode };
-
-  const metaExisted = fs.existsSync(metaFile);
+  let metaRaw = null;
+  try {
+    metaRaw = readInternalFile(dataDir, metaFile);
+  } catch (e) {
+    if (e.code !== 'E_NOT_FOUND') throw e;
+  }
+  const metaExisted = metaRaw !== null;
   let meta = defaultMeta();
   if (metaExisted) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      const parsed = JSON.parse(metaRaw);
       if (parsed && typeof parsed === 'object' && parsed.subjects && typeof parsed.subjects === 'object') {
         meta = { schema_version: 1, subjects: parsed.subjects };
       }
@@ -139,12 +142,26 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   function saveMeta() {
     if (!metaDirty) return;
+    writeInternalFile(dataDir, metaFile, JSON.stringify(meta, null, 2));
     metaDirty = false;
-    fs.mkdirSync(path.dirname(metaFile), { recursive: true });
-    const tmp = `${metaFile}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(meta, null, 2), 'utf8');
-    fs.renameSync(tmp, metaFile);
   }
+
+  let currentModels = createModels();
+  let currentModel = null;
+  const modelRef = { provider: '', modelId: '' };
+
+  const initial = await resolveChatSetup({
+    config: host.config.load(),
+    secrets: host.secrets,
+    env: process.env,
+  });
+  currentModels = initial.models;
+  currentModel = initial.model;
+  modelRef.provider = initial.provider;
+  modelRef.modelId = initial.modelId;
+  host.setModelVision?.(Array.isArray(initial.model?.input) ? initial.model.input.includes('image') : false);
+
+  const info = { provider: initial.provider, modelId: initial.modelId, mode: initial.mode };
 
   function getBucket(subject, create = true) {
     const key = subjectKey(subject);

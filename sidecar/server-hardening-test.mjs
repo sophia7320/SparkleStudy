@@ -167,7 +167,7 @@ async function waitFor(fn, timeoutMs = 5000, label = 'condition') {
 async function main() {
   // ---- A) auth, CORS, malformed URL, UTF-8 body, removed capture path ----
   const appdata = tempDir('sparkel-hardening-');
-  const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
+  const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata, SPARKEL_TEST_RPC_HOOKS: '1' });
   let sse = null;
   try {
     const base = `http://127.0.0.1:${sidecar.port}`;

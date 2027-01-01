@@ -246,7 +246,7 @@ export async function withLease(host, rel, args, fn) {
 }
 
 export async function fsWrite(host, args = {}) {
-  const { abs, rel } = resolvePathArg(host, args.path);
+  const { abs, rel } = resolvePathArg(host, args.path, { rejectSymlinkDirs: true });
   if (typeof args.content !== 'string') fail('E_INVALID_ARG', 'content must be a string');
   const mode = args.mode ?? 'upsert';
   if (!['upsert', 'create', 'replace'].includes(mode)) {
@@ -319,7 +319,7 @@ export function applyTextEdits(content, edits, rel) {
 }
 
 export async function fsEdit(host, args = {}) {
-  const { abs, rel } = resolvePathArg(host, args.path);
+  const { abs, rel } = resolvePathArg(host, args.path, { rejectSymlinkDirs: true });
   if (!Array.isArray(args.edits) || args.edits.length === 0) {
     fail('E_INVALID_ARG', 'edits must be a non-empty array');
   }
@@ -609,7 +609,7 @@ export async function userRead(host, args = {}) {
 }
 
 export async function fsDelete(host, args = {}) {
-  const { abs, rel } = resolvePathArg(host, args.path);
+  const { abs, rel } = resolvePathArg(host, args.path, { rejectSymlinkDirs: true });
   return withLease(host, rel, args, async (_lease, store) => {
     let st;
     try {
