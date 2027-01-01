@@ -7,7 +7,7 @@
 ## 特性一览
 
 - **AI 自组织工作区**：根级 `AGENTS.md`、`SOUL.md`、`preferences.md`，各科目 `STRUCTURE.md` 与 `KNOWLEDGE.jsonl`，其余目录结构由 AI 维护；宿主提供通用文件工具（资源租约、原子提交、版本元数据）。
-- **多科目 1:N 聊天**：会话命名/重命名/自动命名、思考等级、流式输出、Markdown + KaTeX + 代码高亮 + Mermaid 渲染、会话级只读外部文件夹引用。
+- **多科目 1:N 聊天**：会话命名/重命名/删除/自动命名、思考等级、流式输出、Markdown + KaTeX + 代码高亮 + Mermaid 渲染、会话级只读外部文件夹引用。
 - **可编程面板**：沙箱 iframe 内运行 AI 编写的 HTML/CSS/JS，MessagePort 桥、无限画布、显式保存、截图读回；运行时错误/未处理 Promise/`console.error`/CSP 违规自动回传为 `panel.error`（本地限流去重）；外部资源经白名单代理。
 - **知识点视图**：只读解析 `KNOWLEDGE.jsonl`，提供树/列表/力导向图视图，知识点可链接至展示页与说明文件。
 - **AI 能力**：子代理、资料摄入（文本/图片/PDF 文本抽取）、bash 与 `uv run python`、git 工具、高危操作确认、内置只读技能（`sidecar/skills/<name>/SKILL.md`）。

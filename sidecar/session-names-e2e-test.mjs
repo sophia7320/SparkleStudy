@@ -587,6 +587,154 @@ async function main() {
         autoSession?.conversation_id !== secondConvId,
       `title=${autoSession?.title}/${autoSession?.title_source}`,
     );
+
+    // ---------- delete session: confirm cancel, inline error, active switch, last-session replacement ----------
+    const thirdConvId = String(autoSession?.conversation_id ?? '');
+    await page.eval(`(() => {
+      window.__confirmCalls = [];
+      window.__confirmResult = false;
+      window.confirm = (msg) => { window.__confirmCalls.push(msg); return window.__confirmResult; };
+      return true;
+    })()`);
+    await page.waitFor(
+      `Boolean(document.querySelector('.chat-delete-btn')) && !document.querySelector('.chat-delete-btn').disabled`,
+      'delete button enabled',
+    );
+    await clickSelector(page, `document.querySelector('.chat-delete-btn')`);
+    await sleep(150);
+    const afterDeleteCancel = await page.eval(`({
+      confirmCalls: [...window.__confirmCalls],
+      options: Array.from(document.querySelectorAll('.chat-session-select option')).map((o) => o.textContent.trim()),
+      selected: document.querySelector('.chat-session-select')?.value ?? '',
+    })`);
+    check(
+      'e2e-delete-confirm-cancel',
+      afterDeleteCancel.confirmCalls.length === 1 &&
+        afterDeleteCancel.confirmCalls[0] === '确认删除会话「自动标题测试」？此操作不可撤销。' &&
+        afterDeleteCancel.options.length === 3 &&
+        afterDeleteCancel.selected === thirdConvId,
+      JSON.stringify(afterDeleteCancel),
+    );
+
+    await page.eval(`(() => {
+      window.__confirmResult = true;
+      window.__confirmCalls = [];
+      window.__deleteBaseFetch = window.fetch;
+      window.fetch = async (...args) => {
+        const url = typeof args[0] === 'string' ? args[0] : args[0]?.url ?? '';
+        if (url.includes('/rpc/chat.sessions.delete')) {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'E_CONFLICT', message: 'conversation is busy' } }), {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return window.__deleteBaseFetch(...args);
+      };
+      return true;
+    })()`);
+    await clickSelector(page, `document.querySelector('.chat-delete-btn')`);
+    await page.waitFor(
+      `document.querySelector('.chat-session-error')?.textContent?.includes('删除会话失败：E_CONFLICT: conversation is busy')`,
+      'delete error inline',
+    );
+    const afterDeleteError = await page.eval(`({
+      options: Array.from(document.querySelectorAll('.chat-session-select option')).map((o) => o.textContent.trim()),
+      selected: document.querySelector('.chat-session-select')?.value ?? '',
+      deleteDisabled: document.querySelector('.chat-delete-btn')?.disabled === true,
+    })`);
+    await page.eval(`window.fetch = window.__deleteBaseFetch; true`);
+    check(
+      'e2e-delete-error-inline-keeps-session',
+      afterDeleteError.options.length === 3 &&
+        afterDeleteError.selected === thirdConvId &&
+        afterDeleteError.deleteDisabled === false,
+      JSON.stringify(afterDeleteError),
+    );
+
+    await page.eval(`window.__confirmCalls = []; true`);
+    await clickSelector(page, `document.querySelector('.chat-delete-btn')`);
+    await page.waitFor(
+      `document.querySelectorAll('.chat-session-select option').length === 2 && document.querySelector('.chat-session-select')?.value === ${JSON.stringify(String(secondConvId))}`,
+      'active session deleted and selection moved',
+    );
+    const afterDelete = await page.eval(`({
+      confirmCalls: [...window.__confirmCalls],
+      options: Array.from(document.querySelectorAll('.chat-session-select option')).map((o) => o.textContent.trim()),
+      selected: document.querySelector('.chat-session-select')?.value ?? '',
+      selectedTitle: ${SELECTED_TITLE},
+      deleteDisabled: document.querySelector('.chat-delete-btn')?.disabled === true,
+      error: document.querySelector('.chat-session-error')?.textContent ?? '',
+    })`);
+    const listAfterDelete = await rpc.ok('chat.sessions.list', {});
+    check(
+      'e2e-delete-active-session-preserves-others',
+      afterDelete.confirmCalls.length === 1 &&
+        afterDelete.confirmCalls[0] === '确认删除会话「自动标题测试」？此操作不可撤销。' &&
+        afterDelete.options.length === 2 &&
+        afterDelete.options.includes('概率论复习') &&
+        afterDelete.options.includes('第二个会话') &&
+        !afterDelete.options.includes('自动标题测试') &&
+        afterDelete.selected === String(secondConvId) &&
+        afterDelete.selectedTitle === '第二个会话' &&
+        afterDelete.deleteDisabled === false &&
+        afterDelete.error === '' &&
+        listAfterDelete.sessions.length === 2 &&
+        listAfterDelete.sessions.every((s) => String(s.conversation_id) !== thirdConvId) &&
+        listAfterDelete.sessions.some((s) => String(s.conversation_id) === String(firstConvId)) &&
+        listAfterDelete.sessions.some((s) => String(s.conversation_id) === String(secondConvId)) &&
+        String(listAfterDelete.active_conversation_id) === String(secondConvId),
+      JSON.stringify({ afterDelete, list: listAfterDelete }),
+    );
+
+    await page.send('Page.reload');
+    await page.waitFor(`document.querySelectorAll('.shell-page-tab').length === 3`, 'shell tabs after delete reload');
+    await clickTab(page, 'page-tab-chat');
+    await page.waitFor(
+      `document.querySelectorAll('.chat-session-select option').length === 2 && ${SELECTED_TITLE} === '第二个会话'`,
+      'deleted session stayed gone after reload',
+    );
+    check('e2e-delete-reload-persist', true, 'sessions=2');
+
+    await page.eval(`window.confirm = () => true; true`);
+    await page.waitFor(
+      `Boolean(document.querySelector('.chat-delete-btn')) && !document.querySelector('.chat-delete-btn').disabled`,
+      'delete button enabled after reload',
+    );
+    await clickSelector(page, `document.querySelector('.chat-delete-btn')`);
+    await page.waitFor(
+      `document.querySelectorAll('.chat-session-select option').length === 1 && ${SELECTED_TITLE} === '概率论复习'`,
+      'second-to-last session deleted',
+    );
+    await page.waitFor(
+      `!document.querySelector('.chat-delete-btn').disabled`,
+      'delete button enabled for last session',
+    );
+    await clickSelector(page, `document.querySelector('.chat-delete-btn')`);
+    await page.waitFor(
+      `document.querySelectorAll('.chat-session-select option').length === 1 && ${SELECTED_TITLE} === '会话 1' && document.querySelector('.chat-session-select')?.value !== ${JSON.stringify(String(firstConvId))}`,
+      'last session replaced by fresh default session',
+    );
+    const afterDeleteLast = await page.eval(`({
+      options: Array.from(document.querySelectorAll('.chat-session-select option')).map((o) => o.textContent.trim()),
+      selected: document.querySelector('.chat-session-select')?.value ?? '',
+      selectedTitle: ${SELECTED_TITLE},
+      error: document.querySelector('.chat-session-error')?.textContent ?? '',
+      head: Boolean(document.querySelector('.chat-head')),
+    })`);
+    const listAfterDeleteLast = await rpc.ok('chat.sessions.list', {});
+    check(
+      'e2e-delete-last-session-auto-replacement',
+      afterDeleteLast.options.length === 1 &&
+        afterDeleteLast.options[0] === '会话 1' &&
+        afterDeleteLast.selectedTitle === '会话 1' &&
+        afterDeleteLast.selected !== String(firstConvId) &&
+        afterDeleteLast.selected === String(listAfterDeleteLast.active_conversation_id) &&
+        afterDeleteLast.error === '' &&
+        afterDeleteLast.head === true &&
+        listAfterDeleteLast.sessions.length === 1 &&
+        listAfterDeleteLast.sessions[0].title === '会话 1',
+      JSON.stringify({ afterDeleteLast, list: listAfterDeleteLast }),
+    );
   } catch (e) {
     failures.push(`unexpected: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     console.log(`FAIL unexpected — ${e instanceof Error ? e.message : String(e)}`);

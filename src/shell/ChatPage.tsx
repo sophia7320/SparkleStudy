@@ -280,6 +280,7 @@ export function ChatPage({
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const [approvalBusy, setApprovalBusy] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const approvalBusyRef = useRef<Record<string, boolean>>({});
 
   const threadsRef = useRef<Record<string, Thread>>({});
@@ -294,6 +295,8 @@ export function ChatPage({
   const handledChatTaskRef = useRef(0);
   const createSeqRef = useRef(0);
   const creatingRef = useRef(false);
+  const deleteSeqRef = useRef(0);
+  const deletingRef = useRef(false);
   const chatTaskReqRef = useRef(0);
   const renameSeqRef = useRef(0);
   const toolPathsRef = useRef<Record<string, string>>({});
@@ -974,7 +977,10 @@ export function ChatPage({
     setRenameSaving(false);
     setCreating(false);
     creatingRef.current = false;
+    setDeleting(false);
+    deletingRef.current = false;
     createSeqRef.current += 1;
+    deleteSeqRef.current += 1;
     chatTaskReqRef.current += 1;
     renameSeqRef.current += 1;
     const params = subject ? { subject } : {};
@@ -1085,6 +1091,90 @@ export function ChatPage({
       if (reqSeq === createSeqRef.current) {
         creatingRef.current = false;
         setCreating(false);
+      }
+    }
+  };
+
+  const deleteSession = async () => {
+    if (!base || deletingRef.current) return;
+    const cid = conversationIdRef.current;
+    const session = sessions.find((s) => s.conversation_id === cid);
+    if (!cid || !session) return;
+    if (!window.confirm(`确认删除会话「${session.title}」？此操作不可撤销。`)) return;
+    const reqSeq = ++deleteSeqRef.current;
+    const reqSubject = subjectRef.current;
+    const reqWorkspace = workspaceRef.current;
+    deletingRef.current = true;
+    setDeleting(true);
+    setSessionError(null);
+    try {
+      const res = await rpc<SessionsResult>(base, 'chat.sessions.delete', { conversation_id: cid });
+      if (
+        reqSeq !== deleteSeqRef.current ||
+        subjectRef.current !== reqSubject ||
+        workspaceRef.current !== reqWorkspace
+      ) {
+        return;
+      }
+      const list = (res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) }));
+      setSessions(list);
+      commitThreads((prev) => {
+        if (!Object.prototype.hasOwnProperty.call(prev, cid)) return prev;
+        const next = { ...prev };
+        delete next[cid];
+        return next;
+      });
+      delete pendingEventsRef.current[cid];
+      delete conversationSubjectsRef.current[cid];
+      setRefGrants((prev) => {
+        if (!Object.prototype.hasOwnProperty.call(prev, cid)) return prev;
+        const next = { ...prev };
+        delete next[cid];
+        return next;
+      });
+      const current = conversationIdRef.current;
+      const currentAlive = current !== null && list.some((s) => s.conversation_id === current);
+      if (current === cid || !currentAlive) {
+        const rawActive = res.active_conversation_id ?? list[0]?.conversation_id ?? null;
+        const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
+        conversationIdRef.current = active;
+        if (active) conversationSubjectsRef.current[active] = reqSubject;
+        setConversationId(active);
+        setPendingAssets([]);
+        setRefInputOpen(false);
+        setRefPath('');
+        setRefError(null);
+        renameSeqRef.current += 1;
+        setRenameSaving(false);
+        setRenaming(false);
+        setRenameDraft('');
+        setRenameError(null);
+        if (active) {
+          const params = reqSubject ? { subject: reqSubject } : {};
+          void loadHistory(
+            active,
+            params,
+            () =>
+              deleteSeqRef.current === reqSeq &&
+              subjectRef.current === reqSubject &&
+              workspaceRef.current === reqWorkspace &&
+              conversationIdRef.current === active,
+          );
+          void loadRefGrants(active);
+        }
+      }
+    } catch (e) {
+      if (
+        reqSeq === deleteSeqRef.current &&
+        subjectRef.current === reqSubject &&
+        workspaceRef.current === reqWorkspace
+      ) {
+        setSessionError(`删除会话失败：${messageOf(e)}`);
+      }
+    } finally {
+      if (reqSeq === deleteSeqRef.current) {
+        deletingRef.current = false;
+        setDeleting(false);
       }
     }
   };
@@ -1441,7 +1531,7 @@ export function ChatPage({
           type="button"
           className="ws-secondary shell-small-btn chat-rename-btn"
           onClick={openRename}
-          disabled={!base || !workspaceDir || !conversationId || !activeSession || renaming}
+          disabled={!base || !workspaceDir || !conversationId || !activeSession || renaming || deleting}
           aria-label="重命名当前会话"
         >
           重命名
@@ -1501,9 +1591,18 @@ export function ChatPage({
           type="button"
           className="ws-secondary shell-small-btn"
           onClick={() => void createSession()}
-          disabled={!base || !workspaceDir || creating}
+          disabled={!base || !workspaceDir || creating || deleting}
         >
           {creating ? '创建中…' : '新建会话'}
+        </button>
+        <button
+          type="button"
+          className="ws-secondary shell-small-btn chat-delete-btn"
+          onClick={() => void deleteSession()}
+          disabled={!base || !workspaceDir || !conversationId || !activeSession || running || creating || deleting}
+          aria-label="删除当前会话"
+        >
+          {deleting ? '删除中…' : '删除'}
         </button>
         {sessionError && (
           <span className="chat-session-error" role="alert">
