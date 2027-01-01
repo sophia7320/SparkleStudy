@@ -1610,7 +1610,7 @@ iframe {
 .chat-stream > * {
   width: 100%;
   max-width: var(--measure);
-  margin-inline: auto;
+  margin-inline: 0;
 }
 
 .chat-empty {
@@ -2450,7 +2450,7 @@ iframe {
 .chat-assets > * {
   width: 100%;
   max-width: var(--measure);
-  margin-inline: auto;
+  margin-inline: 0;
 }
 
 .chat-assets-head {
@@ -2514,7 +2514,7 @@ iframe {
 .chat-composer > * {
   width: 100%;
   max-width: var(--measure);
-  margin-inline: auto;
+  margin-inline: 0;
 }
 
 .chat-input {
