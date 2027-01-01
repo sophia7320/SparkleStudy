@@ -519,6 +519,32 @@ async function clickButtonByText(page, selector, text) {
   })()`);
   if (!ok) throw new Error(`button not found: ${selector} contains ${text}`);
 }
+async function waitBridgeInitialized(page, label) {
+  const reloadButton = `Array.from(document.querySelectorAll('.panel-actions button')).find((el) => el.textContent.includes('重载'))`;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const state = await waitFor(async () => {
+      try {
+        const disabled = await page.eval(
+          `document.querySelector('.panel-error')?.textContent.includes('桥接已停用') === true`,
+        );
+        if (disabled) return 'disabled';
+        if (await page.iframeEval('Boolean(window.ss && window.ss.lastInit)')) return 'ready';
+        return null;
+      } catch {
+        return null;
+      }
+    }, 8000, `${label} bridge ready`);
+    if (state === 'ready') return;
+    // Chrome can deliver the panel's load-time ready before the host's iframe onLoad, which the host
+    // treats as a navigation; reload to get a clean handshake instead of failing the capture checks.
+    await clickSelector(page, reloadButton);
+    await page
+      .waitFor(`document.querySelector('.panel-error') === null`, `${label} reload clears bridge error`, 5000)
+      .catch(() => undefined);
+    await sleep(50);
+  }
+  throw new Error(`${label} bridge ready: panel load handshake failed after reloads`);
+}
 
 const waitChatIdle = (page) =>
   page.waitFor(`document.querySelector('.shell-run-label')?.textContent === '空闲'`, 'chat idle', 12000);
@@ -546,6 +572,49 @@ async function iframeRect(page) {
 
 async function iframeView(page) {
   return page.iframeEval('window.sparkel.canvas.getView()');
+}
+async function iframeElementPoint(page, selectorExpr) {
+  let previous = null;
+  return waitFor(async () => {
+    const rect = await iframeRect(page);
+    const local = await page.iframeEval(`(async () => {
+      const el = ${selectorExpr};
+      if (!el) return null;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return null;
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    if (!local) {
+      previous = null;
+      return null;
+    }
+    const pageX = rect.left + local.x;
+    const pageY = rect.top + local.y;
+    if (previous && Math.abs(previous.x - pageX) < 0.5 && Math.abs(previous.y - pageY) < 0.5) {
+      return { x: Math.round(pageX), y: Math.round(pageY) };
+    }
+    previous = { x: pageX, y: pageY };
+    return null;
+  }, 8000, `stable iframe element point: ${selectorExpr}`);
+}
+
+async function waitIframePointerReady(page, point) {
+  await page.iframeEval(`(() => {
+    if (window.__sparkelHoverProbe !== undefined) return true;
+    window.__sparkelHoverProbe = 0;
+    document.addEventListener('mousemove', () => { window.__sparkelHoverProbe += 1; }, true);
+    return true;
+  })()`);
+  await waitFor(async () => {
+    try {
+      await page.mouseMove(point.x, point.y);
+      return (await page.iframeEval('window.__sparkelHoverProbe')) > 0;
+    } catch {
+      return false;
+    }
+  }, 5000, 'iframe pointer routing ready');
 }
 
 async function decodeCapture(page, base64, samples, region) {
@@ -763,6 +832,7 @@ async function main() {
       `typeof window.sparkel === 'object' && !!window.sparkel.canvas && document.getElementById('label')?.textContent === 'MMMM' && typeof window.__clicks === 'number' && document.readyState === 'complete'`,
       'canvas panel script ready',
     );
+    await waitBridgeInitialized(page, 'canvas');
     let rect = await iframeRect(page);
 
     // ---------- 1) structure / initial view / legacy flow ----------
@@ -816,26 +886,24 @@ async function main() {
     const toPage = (x, y) => ({ x: Math.round(rect.left + x), y: Math.round(rect.top + y) });
 
     // ---------- 2) interactive elements: click + drag do not pan ----------
-    const btnRect = await page.iframeEval(`(() => { const r = document.getElementById('btn').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-    const inpRect = await page.iframeEval(`(() => { const r = document.getElementById('inp').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-    const flagRect = await page.iframeEval(`(() => { const r = document.getElementById('flag').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const btnPoint = await iframeElementPoint(page, `document.getElementById('btn')`);
+    const inpPoint = await iframeElementPoint(page, `document.getElementById('inp')`);
+    const flagPoint = await iframeElementPoint(page, `document.getElementById('flag')`);
+    await waitIframePointerReady(page, btnPoint);
 
-    const bPoint = toPage(btnRect.x, btnRect.y);
-    await page.clickAt(bPoint.x, bPoint.y);
+    await page.clickAt(btnPoint.x, btnPoint.y);
     await page.waitForIframe(`window.__clicks === 1`, 'button click counted');
     const viewAfterClick = await iframeView(page);
-    const iPoint = toPage(inpRect.x, inpRect.y);
-    await page.clickAt(iPoint.x, iPoint.y);
+    await page.clickAt(inpPoint.x, inpPoint.y);
     await page.waitForIframe(`document.activeElement && document.activeElement.id === 'inp'`, 'input focused');
     const focusOk = await page.iframeEval(`document.activeElement && document.activeElement.id === 'inp'`);
-    const fPoint = toPage(flagRect.x, flagRect.y);
-    await page.drag(fPoint.x, fPoint.y, fPoint.x + 50, fPoint.y + 40, 3);
+    await page.drag(flagPoint.x, flagPoint.y, flagPoint.x + 50, flagPoint.y + 40, 3);
     const viewAfterFlagDrag = await iframeView(page);
-    await page.clickAt(fPoint.x, fPoint.y);
+    await page.clickAt(flagPoint.x, flagPoint.y);
     await page.waitForIframe(`window.__flagClicks === 1`, 'flag click counted');
-    await page.drag(iPoint.x, iPoint.y, iPoint.x + 60, iPoint.y + 30, 3);
+    await page.drag(inpPoint.x, inpPoint.y, inpPoint.x + 60, inpPoint.y + 30, 3);
     const viewAfterInputDrag = await iframeView(page);
-    await page.drag(bPoint.x, bPoint.y, bPoint.x + 60, bPoint.y + 40, 3);
+    await page.drag(btnPoint.x, btnPoint.y, btnPoint.x + 60, btnPoint.y + 40, 3);
     const viewAfterButtonDrag = await iframeView(page);
     const interactiveState = await page.iframeEval(`({ clicks: window.__clicks, inpDown: window.__inpDown, flagClicks: window.__flagClicks })`);
     check(
@@ -859,6 +927,7 @@ async function main() {
 
     // ---------- 3) blank-background drag pans (no boundary clamp) ----------
     await page.iframeEval('window.sparkel.canvas.resetView()');
+    rect = await iframeRect(page);
     const startX = Math.round(W * 0.55);
     const startY = Math.round(H * 0.55);
     const p1 = toPage(startX, startY);
@@ -1122,6 +1191,7 @@ async function main() {
       'simple panel srcdoc',
     );
     await page.waitForIframe(`document.querySelector('h1')?.textContent === 'SIMPLE_MARKER'`, 'simple panel ready');
+    await waitBridgeInitialized(page, 'simple');
     rect = await iframeRect(page);
     const simpleInfo = await page.iframeEval(`(() => {
       const world = document.getElementById('sparkel-world');
@@ -1182,6 +1252,7 @@ async function main() {
       `head=${probeDoc.slice(0, 80)}`,
     );
     await page.waitForIframe(`document.getElementById('probe')?.textContent === 'PROBE_MARKER'`, 'probe panel ready');
+    await waitBridgeInitialized(page, 'probe');
     const cspProbe = await waitFor(async () => {
       try {
         return await page.iframeEval(`(() => {
