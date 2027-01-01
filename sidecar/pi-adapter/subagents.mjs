@@ -98,6 +98,7 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
       ts: Date.now(),
       subagent_id: entry.subagent_id,
       parent_run_id: entry.parent_run_id,
+      ...(entry.parent_conversation_id ? { conversation_id: entry.parent_conversation_id } : {}),
       name: entry.name,
       status,
       ...(lastEvent !== undefined && lastEvent !== null ? { last_event: String(lastEvent) } : {}),
@@ -610,7 +611,11 @@ export function createSubagentManager({ host = null, limits = {}, onEvent = null
 
   async function cancelAll(options = {}) {
     const ids = [...entries.values()]
-      .filter((entry) => !entry.terminal)
+      .filter(
+        (entry) =>
+          !entry.terminal &&
+          (options.conversation_id === undefined || entry.parent_conversation_id === options.conversation_id),
+      )
       .map((entry) => entry.subagent_id);
     let cancelled = 0;
     await Promise.all(

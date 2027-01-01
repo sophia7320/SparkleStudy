@@ -25,6 +25,7 @@ interface ChatBlock {
 interface ChatEvent {
   type: string;
   run_id?: string | null;
+  conversation_id?: string | number;
   role?: string;
   text_delta?: string;
   blocks?: ChatBlock[];
@@ -47,6 +48,19 @@ interface HistoryMessage {
   blocks?: ChatBlock[];
 }
 
+interface SessionInfo {
+  conversation_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SessionsResult {
+  subject: string | null;
+  active_conversation_id: string | number | null;
+  sessions: (Omit<SessionInfo, 'conversation_id'> & { conversation_id: string | number })[];
+}
+
 type AssetRef = { asset_id: string; name: string };
 type ToolImage = { mime: string; data: string };
 
@@ -67,12 +81,36 @@ type Item =
   | { kind: 'subagent'; key: string; subagentId: string; name: string; status: string; lastEvent?: string }
   | { kind: 'error'; key: string; text: string; retryText?: string };
 
+interface Thread {
+  items: Item[];
+  loaded: boolean;
+  running: boolean;
+  activeRunId: string | null;
+  pending: boolean;
+  buffer: ChatEvent[];
+  cancelRequested: boolean;
+  lastUserText: string | null;
+}
+
 interface Props {
   base: string | null;
   workspaceDir: string | null;
   subject: string | null;
   control: { current: { stop?: () => void } };
   onRunningChange: (running: boolean) => void;
+}
+
+function emptyThread(): Thread {
+  return {
+    items: [],
+    loaded: false,
+    running: false,
+    activeRunId: null,
+    pending: false,
+    buffer: [],
+    cancelRequested: false,
+    lastUserText: null,
+  };
 }
 
 function readBase64(file: File): Promise<string> {
@@ -134,86 +172,128 @@ function ToolBlock({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
   );
 }
 
+function historyToItems(messages: HistoryMessage[] | undefined): Item[] {
+  const items: Item[] = [];
+  for (const m of messages ?? []) {
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    const text = (m.blocks ?? [])
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text ?? '')
+      .join('')
+      .trim();
+    if (!text) continue;
+    items.push({
+      kind: m.role === 'user' ? 'user' : 'assistant',
+      key: `h-${m.message_id}`,
+      text,
+    });
+  }
+  return items;
+}
+
 export function ChatPage({ base, workspaceDir, subject, control, onRunningChange }: Props) {
-  const [items, setItems] = useState<Item[]>([]);
+  const [threads, setThreads] = useState<Record<string, Thread>>({});
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [pendingAssets, setPendingAssets] = useState<AssetItem[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [running, setRunning] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
-  const activeRunRef = useRef<string | null>(null);
-  const runningRef = useRef(false);
-  const pendingRef = useRef(false);
-  const bufferRef = useRef<ChatEvent[]>([]);
-  const lastUserRef = useRef<string | null>(null);
-  const cancelRequestedRef = useRef(false);
+  const threadsRef = useRef<Record<string, Thread>>({});
+  const conversationIdRef = useRef<string | null>(null);
+  const subjectRef = useRef<string | null>(subject);
   const keySeqRef = useRef(0);
-  const dispatchRef = useRef<(ev: ChatEvent) => void>(() => undefined);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  subjectRef.current = subject;
 
   const nextKey = () => {
     keySeqRef.current += 1;
     return `k${keySeqRef.current}`;
   };
 
-  const setRunState = (value: boolean) => {
-    runningRef.current = value;
-    setRunning(value);
-    onRunningChange(value);
+  const commitThreads = (fn: (prev: Record<string, Thread>) => Record<string, Thread>) => {
+    const next = fn(threadsRef.current);
+    threadsRef.current = next;
+    setThreads(next);
   };
 
-  const applyEvent = (ev: ChatEvent) => {
-    const rid = activeRunRef.current;
+  const patchThread = (convId: string, fn: (cur: Thread) => Thread) => {
+    commitThreads((prev) => {
+      const cur = prev[convId] ?? emptyThread();
+      return { ...prev, [convId]: fn(cur) };
+    });
+  };
+
+  const activeThread = conversationId ? threads[conversationId] : undefined;
+  const items = activeThread?.items ?? [];
+  const running = Boolean(activeThread?.running);
+
+  useEffect(() => {
+    onRunningChange(running);
+  }, [running, onRunningChange]);
+
+  const applyEvent = (convId: string, ev: ChatEvent) => {
+    const thread = threadsRef.current[convId];
+    if (!thread) return;
     if (ev.type === 'subagent.status') {
+      const rid = thread.activeRunId;
       if (!rid) return;
       if (ev.parent_run_id && ev.parent_run_id !== rid) return;
       const id = ev.subagent_id ?? '';
       if (!id) return;
-      setItems((prev) => {
+      patchThread(convId, (cur) => {
+        const prev = cur.items;
         const idx = prev.findIndex((i) => i.kind === 'subagent' && i.subagentId === id);
         if (idx < 0) {
-          return [
-            ...prev,
-            {
-              kind: 'subagent',
-              key: `sub-${id}`,
-              subagentId: id,
-              name: ev.name ?? id,
-              status: ev.status ?? 'queued',
-              lastEvent: ev.last_event,
-            },
-          ];
+          return {
+            ...cur,
+            items: [
+              ...prev,
+              {
+                kind: 'subagent',
+                key: `sub-${id}`,
+                subagentId: id,
+                name: ev.name ?? id,
+                status: ev.status ?? 'queued',
+                lastEvent: ev.last_event,
+              },
+            ],
+          };
         }
         const copy = prev.slice();
         const current = copy[idx];
-        if (current.kind !== 'subagent') return prev;
+        if (current.kind !== 'subagent') return cur;
         copy[idx] = {
           ...current,
           name: ev.name ?? current.name,
           status: ev.status ?? current.status,
           lastEvent: ev.last_event ?? current.lastEvent,
         };
-        return copy;
+        return { ...cur, items: copy };
       });
       return;
     }
+    const rid = thread.activeRunId;
     if (!rid || ev.run_id !== rid) return;
 
     if (ev.type === 'message.delta') {
       const delta = ev.text_delta ?? '';
       if (!delta) return;
-      setItems((prev) => {
+      patchThread(convId, (cur) => {
+        const prev = cur.items;
         for (let i = prev.length - 1; i >= 0; i -= 1) {
           const item = prev[i];
           if (item.kind === 'assistant' && item.streaming) {
             const copy = prev.slice();
             copy[i] = { ...item, text: item.text + delta };
-            return copy;
+            return { ...cur, items: copy };
           }
         }
-        return [...prev, { kind: 'assistant', key: nextKey(), text: delta, streaming: true }];
+        return { ...cur, items: [...prev, { kind: 'assistant', key: nextKey(), text: delta, streaming: true }] };
       });
       return;
     }
@@ -224,29 +304,31 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
         .filter((b) => b.type === 'text')
         .map((b) => b.text ?? '')
         .join('');
-      setItems((prev) => {
+      patchThread(convId, (cur) => {
+        const prev = cur.items;
         for (let i = prev.length - 1; i >= 0; i -= 1) {
           const item = prev[i];
           if (item.kind === 'assistant' && item.streaming) {
             const copy = prev.slice();
             copy[i] = { ...item, text: finalText || item.text, streaming: false };
-            return copy;
+            return { ...cur, items: copy };
           }
         }
         return finalText
-          ? [...prev, { kind: 'assistant', key: nextKey(), text: finalText, streaming: false }]
-          : prev;
+          ? { ...cur, items: [...prev, { kind: 'assistant', key: nextKey(), text: finalText, streaming: false }] }
+          : cur;
       });
       return;
     }
 
     if (ev.type === 'tool.started') {
       const callId = ev.tool_call_id ?? '';
-      setItems((prev) => {
+      patchThread(convId, (cur) => {
+        const prev = cur.items;
         const idx = prev.findIndex((i) => i.kind === 'tool' && i.callId === callId);
         if (idx >= 0) {
           const current = prev[idx];
-          if (current.kind !== 'tool') return prev;
+          if (current.kind !== 'tool') return cur;
           const copy = prev.slice();
           copy[idx] = {
             ...current,
@@ -254,30 +336,34 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
             argsSummary: ev.args_summary ?? current.argsSummary,
             status: 'running',
           };
-          return copy;
+          return { ...cur, items: copy };
         }
-        return [
-          ...prev,
-          {
-            kind: 'tool',
-            key: nextKey(),
-            callId,
-            name: ev.name ?? 'unknown',
-            argsSummary: ev.args_summary ?? '',
-            status: 'running',
-          },
-        ];
+        return {
+          ...cur,
+          items: [
+            ...prev,
+            {
+              kind: 'tool',
+              key: nextKey(),
+              callId,
+              name: ev.name ?? 'unknown',
+              argsSummary: ev.args_summary ?? '',
+              status: 'running',
+            },
+          ],
+        };
       });
       return;
     }
 
     if (ev.type === 'tool.ended') {
       const callId = ev.tool_call_id ?? '';
-      setItems((prev) => {
+      patchThread(convId, (cur) => {
+        const prev = cur.items;
         const idx = prev.findIndex((i) => i.kind === 'tool' && i.callId === callId);
         if (idx >= 0) {
           const current = prev[idx];
-          if (current.kind !== 'tool') return prev;
+          if (current.kind !== 'tool') return cur;
           const copy = prev.slice();
           copy[idx] = {
             ...current,
@@ -286,21 +372,24 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
             resultSummary: ev.result_summary ?? current.resultSummary,
             error: ev.error,
           };
-          return copy;
+          return { ...cur, items: copy };
         }
-        return [
-          ...prev,
-          {
-            kind: 'tool',
-            key: nextKey(),
-            callId,
-            name: ev.name ?? 'unknown',
-            argsSummary: '',
-            status: ev.status ?? 'ok',
-            resultSummary: ev.result_summary ?? '',
-            error: ev.error,
-          },
-        ];
+        return {
+          ...cur,
+          items: [
+            ...prev,
+            {
+              kind: 'tool',
+              key: nextKey(),
+              callId,
+              name: ev.name ?? 'unknown',
+              argsSummary: '',
+              status: ev.status ?? 'ok',
+              resultSummary: ev.result_summary ?? '',
+              error: ev.error,
+            },
+          ],
+        };
       });
       return;
     }
@@ -309,58 +398,75 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
       const callId = ev.tool_call_id ?? '';
       const data = ev.data_base64 ?? '';
       if (!data) return;
-      setItems((prev) => {
+      patchThread(convId, (cur) => {
+        const prev = cur.items;
         const idx = prev.findIndex((i) => i.kind === 'tool' && i.callId === callId);
-        if (idx < 0) return prev;
+        if (idx < 0) return cur;
         const current = prev[idx];
-        if (current.kind !== 'tool') return prev;
+        if (current.kind !== 'tool') return cur;
         const copy = prev.slice();
         copy[idx] = {
           ...current,
           images: [...(current.images ?? []), { mime: ev.mime ?? 'image/png', data }],
         };
-        return copy;
+        return { ...cur, items: copy };
       });
       return;
     }
 
     if (ev.type === 'run.ended') {
       const status = ev.status ?? 'completed';
-      const cancelled = status === 'cancelled' || (cancelRequestedRef.current && status === 'error');
-      cancelRequestedRef.current = false;
-      setItems((prev) => {
-        const next = prev.map((item) =>
-          item.kind === 'assistant' && item.streaming
-            ? { ...item, streaming: false, cancelled }
-            : item,
+      const cancelled = status === 'cancelled' || (thread.cancelRequested && status === 'error');
+      patchThread(convId, (cur) => {
+        let next = cur.items.map((item) =>
+          item.kind === 'assistant' && item.streaming ? { ...item, streaming: false, cancelled } : item,
         );
-        if (!cancelled) return next;
-        for (let i = next.length - 1; i >= 0; i -= 1) {
-          const item = next[i];
-          if (item.kind !== 'assistant') continue;
-          if (item.cancelled) return next;
-          const copy = next.slice();
-          copy[i] = { ...item, cancelled: true };
-          return copy;
+        if (cancelled) {
+          for (let i = next.length - 1; i >= 0; i -= 1) {
+            const item = next[i];
+            if (item.kind !== 'assistant') continue;
+            if (item.cancelled) break;
+            next = next.slice();
+            next[i] = { ...item, cancelled: true };
+            break;
+          }
         }
-        return next;
+        if (!cancelled && (status === 'error' || ev.error)) {
+          next = [
+            ...next,
+            {
+              kind: 'error',
+              key: nextKey(),
+              text: `运行失败：${ev.error ?? status}`,
+              retryText: cur.lastUserText ?? undefined,
+            },
+          ];
+        }
+        return {
+          ...cur,
+          items: next,
+          activeRunId: null,
+          running: false,
+          pending: false,
+          buffer: [],
+          cancelRequested: false,
+        };
       });
-      if (!cancelled && (status === 'error' || ev.error)) {
-        setItems((prev) => [
-          ...prev,
-          {
-            kind: 'error',
-            key: nextKey(),
-            text: `运行失败：${ev.error ?? status}`,
-            retryText: lastUserRef.current ?? undefined,
-          },
-        ]);
-      }
-      activeRunRef.current = null;
-      setRunState(false);
     }
   };
-  dispatchRef.current = applyEvent;
+
+  const routeEvent = (ev: ChatEvent) => {
+    const rawConvId = ev.conversation_id ?? conversationIdRef.current;
+    const convId = rawConvId === null || rawConvId === undefined ? '' : String(rawConvId);
+    if (!convId) return;
+    const thread = threadsRef.current[convId];
+    if (!thread || !thread.loaded) return;
+    if (thread.pending) {
+      patchThread(convId, (cur) => ({ ...cur, buffer: [...cur.buffer, ev] }));
+      return;
+    }
+    applyEvent(convId, ev);
+  };
 
   useEffect(() => {
     if (!base) return;
@@ -374,60 +480,79 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
         return;
       }
       if (!ev || typeof ev !== 'object' || typeof ev.type !== 'string' || ev.type === 'hello') return;
-      if (pendingRef.current) {
-        bufferRef.current.push(ev);
-        return;
-      }
-      dispatchRef.current(ev);
+      routeEvent(ev);
     };
     es.onerror = () => setConnected(false);
     return () => {
       es.close();
       setConnected(false);
     };
+    // routeEvent reads current state through refs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base]);
 
   useEffect(() => {
     control.current.stop = () => {
-      const rid = activeRunRef.current;
-      if (!rid || !base) return;
-      cancelRequestedRef.current = true;
-      void rpc(base, 'run.cancel', { run_id: rid }).catch(() => undefined);
+      const cid = conversationIdRef.current;
+      if (!cid || !base) return;
+      const thread = threadsRef.current[cid];
+      if (!thread?.activeRunId) return;
+      patchThread(cid, (cur) => ({ ...cur, cancelRequested: true }));
+      void rpc(base, 'run.cancel', { run_id: thread.activeRunId }).catch(() => undefined);
     };
     return () => {
       control.current.stop = undefined;
     };
   }, [base, control]);
 
+  const loadHistory = async (convId: string, params: Record<string, unknown>, isAlive: () => boolean) => {
+    if (!base) return;
+    if (threadsRef.current[convId]?.loaded) return;
+    try {
+      const res = await rpc<{ messages: HistoryMessage[] }>(base, 'chat.history', {
+        ...params,
+        conversation_id: convId,
+      });
+      if (!isAlive()) return;
+      const history = historyToItems(res.messages);
+      patchThread(convId, (cur) => (cur.loaded ? cur : { ...cur, items: history, loaded: true }));
+    } catch {
+      // history load failure leaves the thread empty
+    }
+  };
+
   useEffect(() => {
     if (!base || !workspaceDir) return;
     let alive = true;
-    setItems([]);
-    void rpc<{ messages: HistoryMessage[] }>(base, 'chat.history', {})
-      .then((res) => {
-        if (!alive || runningRef.current) return;
-        const history: Item[] = [];
-        for (const m of res.messages ?? []) {
-          if (m.role !== 'user' && m.role !== 'assistant') continue;
-          const text = (m.blocks ?? [])
-            .filter((b) => b.type === 'text')
-            .map((b) => b.text ?? '')
-            .join('')
-            .trim();
-          if (!text) continue;
-          history.push({
-            kind: m.role === 'user' ? 'user' : 'assistant',
-            key: `h-${m.message_id}`,
-            text,
-          });
-        }
-        setItems(history);
+    const isAlive = () => alive;
+    conversationIdRef.current = null;
+    setConversationId(null);
+    setSessions([]);
+    setSessionError(null);
+    setPendingAssets([]);
+    const params = subject ? { subject } : {};
+    void rpc<SessionsResult>(base, 'chat.sessions.list', params)
+      .then(async (res) => {
+        if (!alive) return;
+        const list = (res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) }));
+        setSessions(list);
+        const rawActive = res.active_conversation_id ?? res.sessions?.[0]?.conversation_id ?? null;
+        const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
+        conversationIdRef.current = active;
+        setConversationId(active);
+        if (active) await loadHistory(active, params, isAlive);
       })
-      .catch(() => undefined);
+      .catch((e) => {
+        if (!alive) return;
+        const message =
+          e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
+        setSessionError(`加载会话失败：${message}`);
+      });
     return () => {
       alive = false;
     };
-  }, [base, workspaceDir]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base, workspaceDir, subject]);
 
   useEffect(() => {
     if (!base || !workspaceDir) {
@@ -445,61 +570,105 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
     };
   }, [base, workspaceDir, subject, uploading]);
 
+  const selectSession = async (nextId: string) => {
+    if (!base || !nextId) return;
+    conversationIdRef.current = nextId;
+    setConversationId(nextId);
+    const params = subject ? { subject } : {};
+    void rpc(base, 'chat.sessions.select', { conversation_id: nextId }).catch(() => undefined);
+    await loadHistory(nextId, params, () => true);
+  };
+
+  const createSession = async () => {
+    if (!base) return;
+    setSessionError(null);
+    try {
+      const res = await rpc<SessionsResult>(base, 'chat.sessions.create', subject ? { subject } : {});
+      setSessions((res.sessions ?? []).map((s) => ({ ...s, conversation_id: String(s.conversation_id) })));
+      const rawActive = res.active_conversation_id;
+      const active = rawActive === null || rawActive === undefined ? null : String(rawActive);
+      if (active) {
+        conversationIdRef.current = active;
+        setConversationId(active);
+        patchThread(active, () => ({ ...emptyThread(), loaded: true }));
+      }
+      setInput('');
+      setPendingAssets([]);
+    } catch (e) {
+      const message =
+        e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
+      setSessionError(`新建会话失败：${message}`);
+    }
+  };
+
   const send = async (raw?: string) => {
     const text = (raw ?? input).trim();
-    if (!text || runningRef.current || !base || !workspaceDir) return;
+    const cid = conversationIdRef.current;
+    if (!text || !cid || !base || !workspaceDir) return;
+    const thread = threadsRef.current[cid];
+    if (thread?.running || thread?.pending) return;
     const attached = pendingAssets;
     setPendingAssets([]);
     if (raw === undefined) setInput('');
     const refs = attached.map((a) => `[asset:${a.asset_id}#p001] ${a.name}`);
     const payload = refs.length > 0 ? `${text}\n\n附件：${refs.join('；')}` : text;
-    lastUserRef.current = payload;
-    cancelRequestedRef.current = false;
-    setItems((prev) => [
-      ...prev,
-      {
-        kind: 'user',
-        key: nextKey(),
-        text,
-        assets: attached.map((a) => ({ asset_id: a.asset_id, name: a.name })),
-      },
-    ]);
-    setRunState(true);
-    pendingRef.current = true;
-    bufferRef.current = [];
+    const convSubject = subjectRef.current;
+    patchThread(cid, (cur) => ({
+      ...cur,
+      loaded: true,
+      items: [
+        ...cur.items,
+        {
+          kind: 'user',
+          key: nextKey(),
+          text,
+          assets: attached.map((a) => ({ asset_id: a.asset_id, name: a.name })),
+        },
+      ],
+      running: true,
+      pending: true,
+      buffer: [],
+      activeRunId: null,
+      cancelRequested: false,
+      lastUserText: payload,
+    }));
     try {
-      const res = await rpc<{ run_id: string }>(base, 'chat.run', {
+      const res = await rpc<{ run_id: string; conversation_id: string }>(base, 'chat.run', {
         message: payload,
-        ...(subject ? { subject } : {}),
+        conversation_id: cid,
+        ...(convSubject ? { subject: convSubject } : {}),
       });
-      activeRunRef.current = res.run_id;
-      pendingRef.current = false;
-      const buffered = bufferRef.current;
-      bufferRef.current = [];
-      for (const ev of buffered) dispatchRef.current(ev);
+      const buffered = threadsRef.current[cid]?.buffer ?? [];
+      patchThread(cid, (cur) => ({ ...cur, activeRunId: res.run_id, pending: false, buffer: [] }));
+      for (const ev of buffered) applyEvent(cid, ev);
     } catch (e) {
-      pendingRef.current = false;
-      bufferRef.current = [];
-      activeRunRef.current = null;
-      setRunState(false);
       const message =
         e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
       const hint =
         e instanceof SidecarRpcError && (e.code === 'E_CONFIG' || e.code === 'E_NO_CREDENTIAL')
           ? '（请在「设置」中配置 provider/model 与 API Key）'
           : '';
-      setItems((prev) => [
-        ...prev,
-        { kind: 'error', key: nextKey(), text: `发送失败：${message}${hint}`, retryText: payload },
-      ]);
+      patchThread(cid, (cur) => ({
+        ...cur,
+        pending: false,
+        buffer: [],
+        activeRunId: null,
+        running: false,
+        items: [
+          ...cur.items,
+          { kind: 'error', key: nextKey(), text: `发送失败：${message}${hint}`, retryText: payload },
+        ],
+      }));
     }
   };
 
   const stop = () => {
-    const rid = activeRunRef.current;
-    if (!rid || !base) return;
-    cancelRequestedRef.current = true;
-    void rpc(base, 'run.cancel', { run_id: rid }).catch(() => undefined);
+    const cid = conversationIdRef.current;
+    if (!cid || !base) return;
+    const thread = threadsRef.current[cid];
+    if (!thread?.activeRunId) return;
+    patchThread(cid, (cur) => ({ ...cur, cancelRequested: true }));
+    void rpc(base, 'run.cancel', { run_id: thread.activeRunId }).catch(() => undefined);
   };
 
   const upload = async (file: File) => {
@@ -517,7 +686,13 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
     } catch (e) {
       const message =
         e instanceof SidecarRpcError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
-      setItems((prev) => [...prev, { kind: 'error', key: nextKey(), text: `上传失败：${message}` }]);
+      const cid = conversationIdRef.current;
+      if (cid) {
+        patchThread(cid, (cur) => ({
+          ...cur,
+          items: [...cur.items, { kind: 'error', key: nextKey(), text: `上传失败：${message}` }],
+        }));
+      }
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -529,6 +704,33 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
       <header className="chat-head">
         <span className="chat-title">聊天</span>
         <span className="chat-subject">{subject ?? '根（无科目）'}</span>
+        <select
+          className="shell-select chat-session-select"
+          aria-label="会话"
+          value={conversationId ?? ''}
+          onChange={(ev) => void selectSession(ev.target.value)}
+          disabled={!base || !workspaceDir || sessions.length === 0}
+        >
+          {sessions.length === 0 && <option value="">（无会话）</option>}
+          {sessions.map((s) => (
+            <option key={s.conversation_id} value={s.conversation_id}>
+              {s.title}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="ws-secondary shell-small-btn"
+          onClick={() => void createSession()}
+          disabled={!base || !workspaceDir}
+        >
+          新建会话
+        </button>
+        {sessionError && (
+          <span className="chat-session-error" role="alert">
+            {sessionError}
+          </span>
+        )}
         <span
           className={`chat-conn${connected ? ' on' : ''}`}
           title={connected ? 'sidecar SSE 已连接' : 'sidecar SSE 未连接'}
@@ -673,7 +875,7 @@ export function ChatPage({ base, workspaceDir, subject, control, onRunningChange
               停止
             </button>
           ) : (
-            <button type="submit" disabled={!input.trim() || !base || !workspaceDir}>
+            <button type="submit" disabled={!input.trim() || !base || !workspaceDir || !conversationId}>
               发送
             </button>
           )}

@@ -1141,6 +1141,17 @@ iframe {
   padding: 1px 8px;
 }
 
+.chat-session-select {
+  max-width: 220px;
+  padding: 3px 6px;
+  font-size: 0.75rem;
+}
+
+.chat-session-error {
+  font-size: 0.6875rem;
+  color: var(--red);
+}
+
 .chat-conn {
   margin-left: auto;
   width: 8px;

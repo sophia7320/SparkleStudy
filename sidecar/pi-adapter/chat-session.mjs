@@ -30,12 +30,22 @@ function summarizeText(blocks) {
     .trim();
 }
 
+function subjectKey(subject) {
+  return subject ?? '.';
+}
+
+function defaultMeta() {
+  return { schema_version: 1, subjects: {} };
+}
+
 export async function openChatSession({ dataDir, host, onEvent, onReport } = {}) {
   if (!dataDir) throw new Error('openChatSession requires dataDir');
   if (!host) throw new Error('openChatSession requires host');
 
   const sessionsDir = path.join(dataDir, 'sessions');
   fs.mkdirSync(sessionsDir, { recursive: true });
+  const metaFile = path.join(dataDir, 'chat-sessions.json');
+  const nowIso = () => new Date().toISOString();
 
   let currentModels = createModels();
   let currentModel = null;
@@ -54,14 +64,72 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
 
   const info = { provider: initial.provider, modelId: initial.modelId, mode: initial.mode };
 
-  let currentRunId = null;
-  let currentSubject = null;
-  let busy = false;
-  const startWaiters = [];
-  const pendingUserEvents = [];
-  const pendingUserMessages = [];
+  const metaExisted = fs.existsSync(metaFile);
+  let meta = defaultMeta();
+  if (metaExisted) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      if (parsed && typeof parsed === 'object' && parsed.subjects && typeof parsed.subjects === 'object') {
+        meta = { schema_version: 1, subjects: parsed.subjects };
+      }
+    } catch {
+      meta = defaultMeta();
+    }
+  }
+  let metaDirty = false;
 
-  function appendChatMessage(subject, role, summary, messageId, runId) {
+  function saveMeta() {
+    if (!metaDirty) return;
+    metaDirty = false;
+    fs.mkdirSync(path.dirname(metaFile), { recursive: true });
+    const tmp = `${metaFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(meta, null, 2), 'utf8');
+    fs.renameSync(tmp, metaFile);
+  }
+
+  function getBucket(subject, create = true) {
+    const key = subjectKey(subject);
+    let bucket = meta.subjects[key];
+    if (!bucket || typeof bucket !== 'object' || !Array.isArray(bucket.conversations)) {
+      if (!create) return null;
+      bucket = { active_conversation_id: null, conversations: [] };
+      meta.subjects[key] = bucket;
+      metaDirty = true;
+    }
+    return bucket;
+  }
+
+  function findRecord(conversationId) {
+    if (conversationId === undefined || conversationId === null || conversationId === '') return null;
+    const id = String(conversationId);
+    for (const [key, bucket] of Object.entries(meta.subjects)) {
+      if (!bucket || !Array.isArray(bucket.conversations)) continue;
+      const index = bucket.conversations.findIndex((c) => String(c.conversation_id) === id);
+      if (index >= 0) {
+        return {
+          subject: key === '.' ? null : key,
+          bucket,
+          record: bucket.conversations[index],
+          index,
+        };
+      }
+    }
+    return null;
+  }
+
+  function subjectOfConversation(conversationId) {
+    const found = findRecord(conversationId);
+    return found ? found.subject : null;
+  }
+
+  function resolveSubjectArg(args = {}) {
+    const raw = args?.subject;
+    if (raw === undefined || raw === null || raw === '') return null;
+    const { root: workspaceRoot } = host.requireRoot();
+    return resolveSubject(workspaceRoot, raw);
+  }
+
+  function appendChatMessage(subject, role, summary, messageId, runId, conversationId) {
     try {
       host.appendHostEvent(
         subject,
@@ -71,6 +139,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
           summary: summary.slice(0, 200),
           message_id: messageId ?? null,
           run_id: runId ?? null,
+          conversation_id: conversationId ?? null,
         },
         { actor: role === 'user' ? 'user' : 'ai', source: 'chat' },
       );
@@ -79,77 +148,20 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     }
   }
 
-  function handleNormalized(event) {
-    if (event.type === 'run.started') {
-      currentRunId = event.run_id;
-      const out = { ...event, ...(currentSubject ? { subject: currentSubject } : {}) };
-      onEvent?.(out);
-      while (pendingUserEvents.length > 0) {
-        const pending = pendingUserEvents.shift();
-        onEvent?.({ ...pending, run_id: currentRunId });
-      }
-      while (pendingUserMessages.length > 0) {
-        const pending = pendingUserMessages.shift();
-        appendChatMessage(pending.subject, 'user', pending.summary, pending.message_id, currentRunId);
-      }
-      const waiter = startWaiters.shift();
-      if (waiter) waiter(out);
-      return;
-    }
-    if (event.type === 'message.completed' && event.role === 'user') {
-      if (!event.run_id) {
-        pendingUserEvents.push(event);
-        return;
-      }
-      onEvent?.(event);
-      return;
-    }
-    if (event.type === 'message.completed' && event.role === 'assistant') {
-      const summary = summarizeText(event.blocks);
-      if (summary.length > 0) {
-        appendChatMessage(currentSubject, 'assistant', summary, event.message_id, event.run_id ?? currentRunId);
-      }
-      onEvent?.(event);
-      return;
-    }
-    if (event.type === 'run.ended') {
-      const runId = event.run_id ?? currentRunId;
-      while (pendingUserEvents.length > 0) {
-        const pending = pendingUserEvents.shift();
-        onEvent?.({ ...pending, run_id: runId });
-      }
-      while (pendingUserMessages.length > 0) {
-        const pending = pendingUserMessages.shift();
-        appendChatMessage(pending.subject, 'user', pending.summary, pending.message_id, runId);
-      }
-      onEvent?.(event);
-      currentRunId = null;
-      currentSubject = null;
-      busy = false;
-      if (startWaiters.length > 0) {
-        const waiter = startWaiters.shift();
-        waiter(event);
-      }
-      return;
-    }
-    onEvent?.(event);
-  }
-
-  const normalizer = new EventNormalizer({
-    info,
-    onEvent: handleNormalized,
-    emitUsers: true,
-    onUserMessage: ({ message_id, text }) => {
-      const summary = text ?? '';
-      if (currentRunId !== null) appendChatMessage(currentSubject, 'user', summary, message_id, currentRunId);
-      else pendingUserMessages.push({ subject: currentSubject, summary, message_id });
-    },
-  });
+  const subagentEvents = (event) => {
+    const conversationId = event?.conversation_id ?? event?.parent_conversation_id ?? null;
+    const subject = conversationId ? subjectOfConversation(conversationId) : null;
+    onEvent?.({
+      ...event,
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+      ...(subject ? { subject } : {}),
+    });
+  };
 
   const subagents = createSubagentManager({
     host,
     limits: host.config?.load?.().limits ?? {},
-    onEvent: (event) => onEvent?.(event),
+    onEvent: subagentEvents,
   });
   const tools = createWorkspaceTools(host, { subagents, model: () => currentModel });
   tools.push(...createSubagentTools(subagents));
@@ -182,71 +194,273 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     BACKGROUND_CONTEXT,
   );
 
-  const root = await harness.root(BACKGROUND_CONTEXT, {
-    agent: { model: modelRef, extensions: [chatExtension], tools, maxTurns: 50 },
-  });
-  const currentAgent = await root.agent(BACKGROUND_CONTEXT);
-  if (currentAgent.model?.provider !== modelRef.provider || currentAgent.model?.modelId !== modelRef.modelId) {
-    await root.configure({ model: modelRef }, BACKGROUND_CONTEXT);
+  function agentChange() {
+    return {
+      model: { provider: modelRef.provider, modelId: modelRef.modelId },
+      extensions: [chatExtension],
+      tools,
+      maxTurns: 50,
+    };
+  }
+
+  const root = await harness.root(BACKGROUND_CONTEXT, { agent: agentChange() });
+  const rootAgent = await root.agent(BACKGROUND_CONTEXT);
+  if (rootAgent.model?.provider !== modelRef.provider || rootAgent.model?.modelId !== modelRef.modelId) {
+    await root.configure({ model: { provider: modelRef.provider, modelId: modelRef.modelId } }, BACKGROUND_CONTEXT);
+  }
+
+  if (!metaExisted) {
+    const bucket = getBucket(null, true);
+    const now = nowIso();
+    bucket.conversations.push({
+      conversation_id: root.id,
+      title: '默认会话',
+      created_at: now,
+      updated_at: now,
+    });
+    bucket.active_conversation_id = root.id;
+    metaDirty = true;
+    saveMeta();
+  }
+
+  const states = new Map();
+  const watches = new Set();
+  const closed = { value: false };
+
+  function handleNormalized(st, event) {
+    const base = {
+      ...event,
+      conversation_id: st.id,
+      ...(st.subject ? { subject: st.subject } : {}),
+    };
+    if (event.type === 'run.started') {
+      st.currentRunId = event.run_id;
+      onEvent?.(base);
+      while (st.pendingUserEvents.length > 0) {
+        const pending = st.pendingUserEvents.shift();
+        onEvent?.({ ...pending, run_id: st.currentRunId });
+      }
+      while (st.pendingUserMessages.length > 0) {
+        const pending = st.pendingUserMessages.shift();
+        appendChatMessage(pending.subject, 'user', pending.summary, pending.message_id, st.currentRunId, st.id);
+      }
+      const waiter = st.startWaiter;
+      st.startWaiter = null;
+      if (waiter) waiter(base);
+      return;
+    }
+    if (event.type === 'message.completed' && event.role === 'user') {
+      if (!event.run_id) {
+        st.pendingUserEvents.push(base);
+        return;
+      }
+      onEvent?.(base);
+      return;
+    }
+    if (event.type === 'message.completed' && event.role === 'assistant') {
+      const summary = summarizeText(event.blocks);
+      if (summary.length > 0) {
+        appendChatMessage(st.subject, 'assistant', summary, event.message_id, event.run_id ?? st.currentRunId, st.id);
+      }
+      onEvent?.(base);
+      return;
+    }
+    if (event.type === 'run.ended') {
+      const runId = event.run_id ?? st.currentRunId;
+      while (st.pendingUserEvents.length > 0) {
+        const pending = st.pendingUserEvents.shift();
+        onEvent?.({ ...pending, run_id: runId });
+      }
+      while (st.pendingUserMessages.length > 0) {
+        const pending = st.pendingUserMessages.shift();
+        appendChatMessage(pending.subject, 'user', pending.summary, pending.message_id, runId, st.id);
+      }
+      onEvent?.(base);
+      st.currentRunId = null;
+      st.busy = false;
+      const waiter = st.startWaiter;
+      st.startWaiter = null;
+      if (waiter) waiter(base);
+      return;
+    }
+    onEvent?.(base);
+  }
+
+  async function attachState(subject, record) {
+    const existing = states.get(record.conversation_id);
+    if (existing) return existing;
+    const handle = await harness.conversation(record.conversation_id, BACKGROUND_CONTEXT);
+    if (!handle) {
+      fail('E_NOT_FOUND', 'conversation not found', { conversation_id: record.conversation_id });
+    }
+    const st = {
+      id: record.conversation_id,
+      subject,
+      record,
+      handle,
+      watch: null,
+      normalizer: null,
+      latestView: null,
+      busy: false,
+      currentRunId: null,
+      pendingUserEvents: [],
+      pendingUserMessages: [],
+      startWaiter: null,
+    };
+    const normalizer = new EventNormalizer({
+      info,
+      onEvent: (event) => handleNormalized(st, event),
+      emitUsers: true,
+      onUserMessage: ({ message_id, text }) => {
+        const summary = text ?? '';
+        if (st.currentRunId !== null) {
+          appendChatMessage(st.subject, 'user', summary, message_id, st.currentRunId, st.id);
+        } else {
+          st.pendingUserMessages.push({ subject: st.subject, summary, message_id });
+        }
+      },
+    });
+    st.normalizer = normalizer;
+    const watch = await handle.watch(BACKGROUND_CONTEXT, { min: 50, max: 200 });
+    st.watch = watch;
+    st.latestView = watch.value;
+    watches.add(watch);
+    states.set(st.id, st);
+    normalizer.attach(watch.value);
+    watch.start(async (call) => {
+      if (call.kind === 'value') {
+        st.latestView = call.value;
+        normalizer.handle(call.value);
+      }
+    });
+    return st;
   }
 
   subagents.attach(harness, modelRef, {
-    rootConversationId: root.id,
-    currentRunId: () => currentRunId,
-  });
-  const watch = await root.watch(BACKGROUND_CONTEXT, { min: 50, max: 200 });
-  let latestView = watch.value;
-  normalizer.attach(watch.value);
-  watch.start(async (call) => {
-    if (call.kind === 'value') {
-      latestView = call.value;
-      normalizer.handle(call.value);
-    }
+    rootConversationId: null,
+    currentRunId: () => null,
   });
   harness.resume();
 
-  const closed = { value: false };
+  async function createConversationFor(subject, bucket) {
+    const created = await harness.createConversation(
+      {
+        ownership: { kind: 'ownerless' },
+        agent: agentChange(),
+      },
+      BACKGROUND_CONTEXT,
+    );
+    const now = nowIso();
+    const record = {
+      conversation_id: created.id,
+      title: `会话 ${bucket.conversations.length + 1}`,
+      created_at: now,
+      updated_at: now,
+    };
+    bucket.conversations.push(record);
+    bucket.active_conversation_id = record.conversation_id;
+    metaDirty = true;
+    saveMeta();
+    return record;
+  }
+
+  async function ensureBucket(subject) {
+    const bucket = getBucket(subject, true);
+    if (bucket.conversations.length === 0) {
+      await createConversationFor(subject, bucket);
+    }
+    if (!bucket.conversations.some((c) => c.conversation_id === bucket.active_conversation_id)) {
+      bucket.active_conversation_id = bucket.conversations[bucket.conversations.length - 1].conversation_id;
+      metaDirty = true;
+      saveMeta();
+    }
+    return bucket;
+  }
+
+  async function resolveState(args = {}) {
+    const rawSubject = args?.subject;
+    const explicitSubject = rawSubject !== undefined && rawSubject !== null && rawSubject !== '';
+    const subject = explicitSubject ? resolveSubjectArg(args) : null;
+    if (args.conversation_id !== undefined && args.conversation_id !== null && args.conversation_id !== '') {
+      const found = findRecord(args.conversation_id);
+      if (!found) {
+        fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id });
+      }
+      if (explicitSubject && (found.subject ?? null) !== subject) {
+        fail('E_INVALID_ARG', 'conversation belongs to another subject', {
+          conversation_id: args.conversation_id,
+          subject,
+        });
+      }
+      const st = await attachState(found.subject, found.record);
+      return { st, found };
+    }
+    const bucket = await ensureBucket(subject);
+    const record =
+      bucket.conversations.find((c) => c.conversation_id === bucket.active_conversation_id) ??
+      bucket.conversations[bucket.conversations.length - 1];
+    const found = { subject, bucket, record, index: bucket.conversations.indexOf(record) };
+    const st = await attachState(subject, record);
+    return { st, found };
+  }
+
+  function listView(subject, bucket) {
+    return {
+      subject: subject ?? null,
+      active_conversation_id: bucket.active_conversation_id,
+      sessions: bucket.conversations.map((c) => ({
+        conversation_id: c.conversation_id,
+        title: c.title,
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+      })),
+    };
+  }
 
   const run = async (args = {}) => {
     const message = typeof args.message === 'string' ? args.message.trim() : '';
     if (!message) fail('E_INVALID_ARG', 'message must be a non-empty string');
-    if (busy) fail('E_CONFLICT', 'a chat run is already in progress', { run_id: currentRunId });
-    const { root: workspaceRoot } = host.requireRoot();
-    const subject = resolveSubject(workspaceRoot, args.subject);
-    let conversation = root;
-    if (args.conversation_id !== undefined && args.conversation_id !== null && args.conversation_id !== '') {
-      if (String(args.conversation_id) !== String(root.id)) {
-        fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id });
-      }
+    const { st, found } = await resolveState(args);
+    if (st.busy) {
+      fail('E_CONFLICT', 'a chat run is already in progress', {
+        run_id: st.currentRunId,
+        conversation_id: st.id,
+      });
+    }
+    st.busy = true;
+
+    let setup;
+    try {
+      setup = await resolveChatSetup({
+        config: host.config.load(),
+        secrets: host.secrets,
+        env: process.env,
+      });
+      currentModels = setup.models;
+      currentModel = setup.model;
+      modelRef.provider = setup.provider;
+      modelRef.modelId = setup.modelId;
+      st.normalizer.info = { provider: setup.provider, modelId: setup.modelId, mode: setup.mode };
+      host.setModelVision?.(Array.isArray(setup.model?.input) ? setup.model.input.includes('image') : false);
+
+      const instructions = host.buildSystemPrompt(st.subject);
+      await st.handle.configure(
+        { model: { provider: setup.provider, modelId: setup.modelId }, instructions },
+        BACKGROUND_CONTEXT,
+      );
+    } catch (e) {
+      st.busy = false;
+      throw e;
     }
 
-    const setup = await resolveChatSetup({
-      config: host.config.load(),
-      secrets: host.secrets,
-      env: process.env,
+    const started = new Promise((resolve) => {
+      st.startWaiter = resolve;
     });
-    currentModels = setup.models;
-    currentModel = setup.model;
-    modelRef.provider = setup.provider;
-    modelRef.modelId = setup.modelId;
-    normalizer.info = { provider: setup.provider, modelId: setup.modelId, mode: setup.mode };
-    host.setModelVision?.(Array.isArray(setup.model?.input) ? setup.model.input.includes('image') : false);
-
-    const instructions = host.buildSystemPrompt(subject);
-    await conversation.configure(
-      { model: { provider: setup.provider, modelId: setup.modelId }, instructions },
-      BACKGROUND_CONTEXT,
-    );
-
-    currentSubject = subject;
-    busy = true;
-    const started = new Promise((resolve) => startWaiters.push(resolve));
     try {
-      await conversation.submit({ type: 'input', content: message }, BACKGROUND_CONTEXT);
+      await st.handle.submit({ type: 'input', content: message }, BACKGROUND_CONTEXT);
     } catch (e) {
-      busy = false;
-      currentSubject = null;
-      startWaiters.pop();
+      st.busy = false;
+      st.startWaiter = null;
       throw e;
     }
     let timer;
@@ -256,18 +470,26 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     let startedEvent;
     try {
       startedEvent = await Promise.race([started, timeout]);
+    } catch (e) {
+      st.busy = false;
+      st.startWaiter = null;
+      throw e;
     } finally {
       clearTimeout(timer);
     }
     if (!startedEvent || !startedEvent.run_id) {
-      busy = false;
-      currentSubject = null;
+      st.busy = false;
+      st.startWaiter = null;
       fail('E_INTERNAL', 'chat run did not start', startedEvent?.error ? { reason: startedEvent.error } : undefined);
     }
+    found.record.updated_at = nowIso();
+    found.bucket.active_conversation_id = st.id;
+    metaDirty = true;
+    saveMeta();
     return {
       run_id: startedEvent.run_id,
-      conversation_id: root.id,
-      subject: subject ?? null,
+      conversation_id: st.id,
+      subject: st.subject ?? null,
       provider: setup.provider,
       model_id: setup.modelId,
       mode: setup.mode,
@@ -275,31 +497,66 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   };
 
   const cancelRun = async (runId) => {
+    let st = null;
+    for (const state of states.values()) {
+      if (runId !== undefined && state.currentRunId === runId) {
+        st = state;
+        break;
+      }
+    }
+    if (!st && (runId === undefined || runId === null)) {
+      for (const state of states.values()) {
+        if (state.busy) {
+          st = state;
+          break;
+        }
+      }
+    }
+    if (!st) {
+      return { cancelled: false, run_id: runId ?? null, error: 'no active run' };
+    }
     let error = null;
     try {
-      await root.abort(BACKGROUND_CONTEXT);
+      await st.handle.abort(BACKGROUND_CONTEXT);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
-    const cancelled = await subagents.cancelAll({ release: true });
+    const cancelled = await subagents.cancelAll({ release: true, conversation_id: st.id });
     return {
       cancelled: true,
       run_id: runId ?? null,
+      conversation_id: st.id,
       subagents_cancelled: cancelled.cancelled,
       ...(error ? { error } : {}),
     };
   };
 
-  const reset = async () => {
-    await subagents.cancelAll({ release: true });
-    await root.reset(undefined, BACKGROUND_CONTEXT);
-    return { reset: true, conversation_id: root.id };
+  const reset = async (args = {}) => {
+    const { st } = await resolveState(args);
+    await subagents.cancelAll({ release: true, conversation_id: st.id });
+    if (st.busy) {
+      try {
+        await st.handle.abort(BACKGROUND_CONTEXT);
+      } catch {
+        // abort is best-effort before reset
+      }
+    }
+    await st.handle.reset(undefined, BACKGROUND_CONTEXT);
+    return { reset: true, conversation_id: st.id, subject: st.subject ?? null };
   };
 
-  const history = () => {
-    const entries = [...(latestView?.entries ?? [])].sort((a, b) => a.id - b.id);
+  const history = async (args = {}) => {
+    const { st } = await resolveState(args);
+    const entries = [...(st.latestView?.entries ?? [])].sort((a, b) => a.id - b.id);
+    let startIndex = 0;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (entries[i]?.kind === 'pi.reset') {
+        startIndex = i + 1;
+        break;
+      }
+    }
     const messages = [];
-    for (const entry of entries) {
+    for (const entry of entries.slice(startIndex)) {
       const msg = entry?.model?.[0];
       if (!msg || typeof msg !== 'object') continue;
       if (msg.role !== 'user' && msg.role !== 'assistant') continue;
@@ -307,7 +564,83 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       if (blocks.length === 0) continue;
       messages.push({ message_id: `entry-${entry.id}`, role: msg.role, blocks });
     }
-    return { conversation_id: root.id, messages };
+    return { conversation_id: st.id, subject: st.subject ?? null, messages };
+  };
+
+  const sessionsList = async (args = {}) => {
+    const subject = resolveSubjectArg(args);
+    const bucket = await ensureBucket(subject);
+    return listView(subject, bucket);
+  };
+
+  const sessionsCreate = async (args = {}) => {
+    const subject = resolveSubjectArg(args);
+    const bucket = await ensureBucket(subject);
+    await createConversationFor(subject, bucket);
+    return listView(subject, bucket);
+  };
+
+  const sessionsSelect = async (args = {}) => {
+    const found = findRecord(args.conversation_id);
+    if (!found) fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id ?? null });
+    found.bucket.active_conversation_id = found.record.conversation_id;
+    metaDirty = true;
+    saveMeta();
+    return listView(found.subject, found.bucket);
+  };
+
+  const sessionsRename = async (args = {}) => {
+    const found = findRecord(args.conversation_id);
+    if (!found) fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id ?? null });
+    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    if (!title) fail('E_INVALID_ARG', 'title must be a non-empty string');
+    if (title.length > 80) fail('E_INVALID_ARG', 'title must be at most 80 characters');
+    found.record.title = title;
+    found.record.updated_at = nowIso();
+    metaDirty = true;
+    saveMeta();
+    return listView(found.subject, found.bucket);
+  };
+
+  const sessionsDelete = async (args = {}) => {
+    const found = findRecord(args.conversation_id);
+    if (!found) fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id ?? null });
+    const st = states.get(found.record.conversation_id);
+    if (st) {
+      await subagents.cancelAll({ release: true, conversation_id: st.id }).catch(() => {});
+      try {
+        await st.handle.abort(BACKGROUND_CONTEXT);
+      } catch {
+        // abort is best-effort before removing the session
+      }
+      if (st.watch) {
+        watches.delete(st.watch);
+        try {
+          await st.watch.stop();
+        } catch {
+          // watch stop is best-effort
+        }
+      }
+      states.delete(st.id);
+    }
+    found.bucket.conversations.splice(found.index, 1);
+    if (found.bucket.active_conversation_id === found.record.conversation_id) {
+      const last = found.bucket.conversations[found.bucket.conversations.length - 1];
+      found.bucket.active_conversation_id = last ? last.conversation_id : null;
+    }
+    metaDirty = true;
+    saveMeta();
+    if (found.bucket.conversations.length === 0) {
+      await createConversationFor(found.subject, found.bucket);
+    }
+    return listView(found.subject, found.bucket);
+  };
+
+  const cancelSubagents = async (conversationId) => {
+    return subagents.cancelAll({
+      release: true,
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+    });
   };
 
   const close = async () => {
@@ -318,12 +651,32 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     } catch {
       // best-effort subagent shutdown
     }
-    try {
-      await watch.stop();
-    } finally {
-      await harness.close(BACKGROUND_CONTEXT);
+    for (const watch of watches) {
+      try {
+        await watch.stop();
+      } catch {
+        // best-effort watch stop
+      }
     }
+    watches.clear();
+    await harness.close(BACKGROUND_CONTEXT);
   };
 
-  return { root, subagents, run, cancelRun, reset, history, close };
+  return {
+    root,
+    subagents,
+    run,
+    cancelRun,
+    reset,
+    history,
+    cancelSubagents,
+    sessions: {
+      list: sessionsList,
+      create: sessionsCreate,
+      select: sessionsSelect,
+      rename: sessionsRename,
+      delete: sessionsDelete,
+    },
+    close,
+  };
 }

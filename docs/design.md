@@ -41,6 +41,7 @@
 config.json                 # provider、模型、workspace_dir、theme、limits
 secrets.json                # API key，chmod 0600（默认方案；细节见 §14）
 sessions/                   # pi-durable JSONL 会话存储（openNodeJsonlStorage + fsync）
+chat-sessions.json          # 聊天会话元数据：按科目（根用 "."）记录会话列表、标题、时间与各科目当前选中的 conversation_id
 logs/sidecar.log
 ```
 
@@ -110,7 +111,7 @@ logs/sidecar.log
 
 **宿主 RPC**（`POST /rpc/<method>`，请求/响应信封见 §2；参数与返回同 §4 同名工具，除非另注）：
 - 配置与密钥：`config.get`、`config.update`、`secrets.set {provider, api_key}` → `{provider, stored:true}`、`providers.list`（形状见 §11）。
-- 会话：`chat.run {message, subject?, conversation_id?}`、`run.cancel {run_id}`、`chat.reset`、`chat.history` → `{conversation_id, messages:[{message_id, role, blocks}]}`。
+- 会话（科目 1:N 会话；元数据持久化在 appdata `chat-sessions.json`，pi-durable 会话存储按 conversation_id 独立）：`chat.run {message, subject?, conversation_id?}`（带 conversation_id 时在该会话上运行；省略时用该科目当前选中会话，并在必要时创建默认会话；subject 与 conversation_id 归属科目不一致返回 `E_INVALID_ARG`；同一会话忙返回 `E_CONFLICT`，不同会话可并行运行）、`chat.history {subject?, conversation_id?}` → `{conversation_id, subject, messages:[{message_id, role, blocks}]}`（只返回该会话 reset 之后的消息）、`chat.reset {subject?, conversation_id?}`（只重置该会话）、`run.cancel {run_id}`（按 run_id 定位会话并中止）、`chat.sessions.list {subject?}` → `{subject, active_conversation_id, sessions:[{conversation_id, title, created_at, updated_at}]}`、`chat.sessions.create {subject?}`（在科目下新建会话并设为当前）、`chat.sessions.select {conversation_id}`、`chat.sessions.rename {conversation_id, title}`、`chat.sessions.delete {conversation_id}`（删除元数据并中止该会话；会话文件仍留在 durable 存储；删空后自动补一个默认会话）。
 - 工作区：`workspace.get`、`workspace.inspect {path}`、`workspace.use {path, confirm?}`。
 - 文件/资源：`fs_read`、`fs_write`、`fs_edit`、`fs_grep`、`fs_list`、`fs_delete`、`res_lock`、`res_renew`、`res_release`、`res_status`；用户界面只读读取：`user_list {path, recursive?}` → `{entries:[{name,type,size}]}`（包含 `.sparkel/`、排除 `.git/`）、`user_read {path}` → 文本 `{kind:"text", content, version, truncated}`｜图片 `{kind:"image", mime, data_base64, size, version}`｜其他二进制 `{kind:"binary", size, version}`（不报错）。
 - 面板：`panel_list`、`panel_get`、`panel_edit`、`panel_save`、`panel_reload`、`panel_render`、`panel_theme`、`panel_bridge`、`panel_events`、`panel_capture`、`panel_capture_reply`。
@@ -133,7 +134,7 @@ logs/sidecar.log
 ```json
 {"id":"evt_<ulid>","ts":"<iso8601>","subject":"math","kind":"...","actor":"user|ai|system","source":"panel|chat|ui|ai|host","payload":{...}}
 ```
-- 宿主自动记录范围与 kind：`panel.state`、`panel.event`、`panel.error`（面板桥 `state`/`event`/`error` 消息，payload 含 panel_path/type/payload，actor=`user`、source=`panel`，写入面板所属 subject 的 `events.jsonl`，根级面板写根 `.sparkel/events.jsonl`）、`chat.message`（用户/助手消息落盘后摘要）、`system.upload`（上传；subject 缺省写根 `.sparkel/events.jsonl`）、`system.save`（文件写入/删除，payload 含 path/version/actor，删除附 `deleted:true`；写入对应 subject 或根日志）、`system.preference_edit`、`system.root_file_edit`、`system.panel_saved`（`panel_save` 成功，payload 含 panel_path/version/actor；写面板所属 subject 或根日志）、`system.event_deleted`。
+- 宿主自动记录范围与 kind：`panel.state`、`panel.event`、`panel.error`（面板桥 `state`/`event`/`error` 消息，payload 含 panel_path/type/payload，actor=`user`、source=`panel`，写入面板所属 subject 的 `events.jsonl`，根级面板写根 `.sparkel/events.jsonl`）、`chat.message`（用户/助手消息落盘后摘要，payload 含 role/summary/message_id/run_id/conversation_id）、`system.upload`（上传；subject 缺省写根 `.sparkel/events.jsonl`）、`system.save`（文件写入/删除，payload 含 path/version/actor，删除附 `deleted:true`；写入对应 subject 或根日志）、`system.preference_edit`、`system.root_file_edit`、`system.panel_saved`（`panel_save` 成功，payload 含 panel_path/version/actor；写面板所属 subject 或根日志）、`system.event_deleted`。
 - AI 补记：`event_append`（actor=`ai`）。同一日志，追加锁由单进程内存串行保证。
 - 查询：`event_query`（返回上述结构）；日志轮转不做（v1 追加即可），单文件达到 64MB 后提示。
 - 用户查看/修改/删除：UI 事件浏览（只读列表）仅提供查看；单条删除写 `system.event_deleted` 墓碑行（删除语义与分页见 §14）。判断层文件在文件导航中可直接编辑/删除（因是普通文件）。
@@ -177,7 +178,8 @@ logs/sidecar.log
 - **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
 - **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
 - **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。提示词每次运行前重建。
-- **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`）：
+- **会话模型**：每个科目（根用 `.`）可拥有多个会话（科目 1:N 会话），每个会话是一个独立的 pi-durable conversation（根科目首个会话复用 durable root conversation 以兼容旧数据，其余经 `harness.createConversation({ownership:{kind:"ownerless"}})` 创建，agent 配置含 chat 扩展/工具/模型/maxTurns）。科目 ↔ conversation 列表及 `active_conversation_id` 存 appdata `chat-sessions.json`，重启后保留；首次访问某科目时懒创建默认会话。run/history/reset 以 conversation_id 为准，system prompt 仍按该会话所属科目（或请求传入的 subject 校验）重建。每个会话独立 watch 归一化、独立 run 状态与待发队列；不同会话的 run 可并行，cancel 按 run_id 只中止所属会话及其子代理。
+- **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`、`conversation_id`、`subject?`）：
   - `run.started {run_id, subject, model}`
   - `message.delta {role, text_delta}` / `message.completed {message_id, role, blocks:[...]}`
   - `reasoning.delta {text}`（可选折叠）
@@ -207,7 +209,8 @@ logs/sidecar.log
 - **聊天**：自写消息流；消息气泡、可折叠工具调用块（name/args 摘要/状态/结果摘要，图片结果内联缩略图）、附件卡片、错误行内展示可重试。
 - **字号**：设置弹窗提供「界面字号」（12–22 px，整数/数值输入，默认 16），保存经 `config.update` 写入 `font_size` 并持久化；前端以根字号 CSS 变量 `--font-size-base` 驱动 `html` 字号，其余界面文本统一使用 rem/em，保存后即时生效（不重启），刷新/切换标签后保持；覆盖顶栏、侧栏文件树、文件查看/编辑、事件页、聊天消息（含 Markdown）、工具块与输入框；面板 iframe 内 AI 编写的 HTML 不随调。Mocha/Latte 两主题共用该变量。
 - **错误显示**：顶栏 toast/横幅承载侧车断连、provider 错误；工具错误在对应工具块内展示 code+message。
-- **当前实现现状**：单会话（仅根会话，`chat.history` 读取该会话历史；无会话切换 UI）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；文件树列出工作区全部文件（含根与各科目 `.sparkel/`），`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
+- **聊天会话**：顶栏科目下拉显示当前科目名；聊天页顶部显示当前科目 + 会话下拉（该科目会话列表，持久化上次选中项）+「新建会话」按钮。切换科目/会话只切换当前展示的会话：未加载过的会话向 `chat.history` 拉取，已访问过的会话在内存中按 conversation_id 分桶缓存并继续接收 SSE 更新，切回时保留历史与运行中状态；流式事件按 conversation_id + run_id 路由到对应会话桶，别的会话的 delta 不会画进当前聊天页；后台运行结束或切回时该会话状态正确。发送携带当前 conversation_id，`chat.run` 只在该会话运行；`chat.reset` 只重置当前会话。
+- **当前实现现状**：聊天已按科目 + 会话隔离（见上条）；主区默认停在「面板」页，通过顶部标签切换到「聊天」页，聊天页取代原右侧抽屉；文件视图对根文件与科目内非根文本文件可编辑保存（`fs_write`，actor=`user`），科目内非根文件可删除（`fs_delete`，UI 二次确认，记 `system.save`）；`STRUCTURE.md` 只读；文件树列出工作区全部文件（含根与各科目 `.sparkel/`），`.git/` 隐藏且不可读；`.sparkel/` 内容只读（不可编辑/删除），文本直接显示、图片上传预览、其他二进制提示不可文本显示且不报错；侧栏“事件（只读）”入口打开当前科目或根只读事件列表（`events.query`，limit 100，可按 kind 过滤，显示 ts/kind/actor/source/payload 摘要）。
 
 ## 11. 配置与密钥
 

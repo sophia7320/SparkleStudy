@@ -33,8 +33,13 @@ const RPC_METHODS = {
     return mod.listProviders();
   },
   'chat.run': (p) => chatRun(p),
-  'chat.reset': () => chatReset(),
-  'chat.history': () => chatHistory(),
+  'chat.reset': (p) => chatReset(p),
+  'chat.history': (p) => chatHistory(p),
+  'chat.sessions.list': (p) => chatSessions('list', p),
+  'chat.sessions.create': (p) => chatSessions('create', p),
+  'chat.sessions.select': (p) => chatSessions('select', p),
+  'chat.sessions.rename': (p) => chatSessions('rename', p),
+  'chat.sessions.delete': (p) => chatSessions('delete', p),
   'workspace.get': (p) => host.workspaceGet(p),
   'workspace.inspect': (p) => host.workspaceInspect(p),
   'workspace.use': (p) => host.workspaceUse(p),
@@ -137,8 +142,8 @@ function onChatEvent(event) {
     } catch {
       // lease cleanup is best-effort
     }
-    if (event.status === 'cancelled' && chatSession?.subagents) {
-      void chatSession.subagents.cancelAll({ release: true }).catch(() => {});
+    if (event.status === 'cancelled' && chatSession?.cancelSubagents) {
+      void chatSession.cancelSubagents(event.conversation_id).catch(() => {});
     }
   }
   broadcastEvent(event);
@@ -169,14 +174,19 @@ async function chatRun(params = {}) {
   return session.run(params);
 }
 
-async function chatReset() {
+async function chatReset(params = {}) {
   const session = await getChatSession();
-  return session.reset();
+  return session.reset(params);
 }
 
-async function chatHistory() {
+async function chatHistory(params = {}) {
   const session = await getChatSession();
-  return session.history();
+  return session.history(params);
+}
+
+async function chatSessions(action, params = {}) {
+  const session = await getChatSession();
+  return session.sessions[action](params);
 }
 
 async function getPocAgent() {

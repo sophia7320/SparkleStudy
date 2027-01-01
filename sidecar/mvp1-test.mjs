@@ -294,9 +294,11 @@ async function main() {
   let sidecarA = null;
   let sidecarB = null;
   let sidecarC = null;
+  let sidecarD = null;
   let sseA = null;
   let sseB = null;
   let sseC = null;
+  let sseD = null;
 
   try {
     sidecarA = await startSidecar(sidecarEnv, { stripKeys: stripProviderKeys });
@@ -766,9 +768,209 @@ async function main() {
         restartChatEvents.some((e) => e.actor === 'ai'),
       `conversation=${runRestart.conversation_id} status=${restartEnded?.status} sessionBytes=${afterRestartJsonl.length}`,
     );
+
+    // ---------- subject chat sessions: 1:N per subject, isolation, reset, restart ----------
+    const runAndWait = async (C, sse, params, label) => {
+      const before = sse.events.length;
+      const run = await C.ok('chat.run', params);
+      await waitFor(
+        () => sse.events.some((e) => e.type === 'run.ended' && e.run_id === run.run_id),
+        10000,
+        label,
+      );
+      const events = sse.events
+        .slice(before)
+        .filter((e) => e.run_id === run.run_id || (e.type === 'subagent.status' && e.parent_run_id === run.run_id));
+      const ended = sse.events.find((e) => e.type === 'run.ended' && e.run_id === run.run_id);
+      return { run, events, ended };
+    };
+    fs.mkdirSync(path.join(ws, 'bio'), { recursive: true });
+    fs.mkdirSync(path.join(ws, 'chem'), { recursive: true });
+
+    const bioList1 = await B.ok('chat.sessions.list', { subject: 'bio' });
+    const bioConv1 = bioList1.sessions[0]?.conversation_id;
+    const bioRun1 = await runAndWait(B, sseB, { message: 'BIO_ONE', subject: 'bio' }, 'BIO_ONE ended');
+    const chemRun1 = await runAndWait(B, sseB, { message: 'CHEM_ONE', subject: 'chem' }, 'CHEM_ONE ended');
+    const chemList1 = await B.ok('chat.sessions.list', { subject: 'chem' });
+    const chemConv1 = chemList1.sessions[0]?.conversation_id;
+    const chemText1 = (e) => (e.blocks ?? []).map((b) => b.text ?? '').join('');
+    check(
+      'chat-sessions-isolation',
+      bioList1.subject === 'bio' &&
+        bioList1.sessions.length === 1 &&
+        bioList1.active_conversation_id === bioConv1 &&
+        chemList1.subject === 'chem' &&
+        chemList1.sessions.length === 1 &&
+        chemConv1 !== bioConv1 &&
+        bioRun1.run.conversation_id === bioConv1 &&
+        chemRun1.run.conversation_id === chemConv1 &&
+        bioRun1.ended?.status === 'completed' &&
+        chemRun1.ended?.status === 'completed' &&
+        bioRun1.events.every((e) => e.conversation_id === bioConv1 && e.subject === 'bio') &&
+        chemRun1.events.every((e) => e.conversation_id === chemConv1 && e.subject === 'chem') &&
+        bioRun1.events.some((e) => e.type === 'message.completed' && e.role === 'assistant' && chemText1(e).includes('BIO_ONE')) &&
+        chemRun1.events.some((e) => e.type === 'message.completed' && e.role === 'assistant' && chemText1(e).includes('CHEM_ONE')) &&
+        !bioRun1.events.some((e) => e.type === 'message.completed' && chemText1(e).includes('CHEM_ONE')) &&
+        !chemRun1.events.some((e) => e.type === 'message.completed' && chemText1(e).includes('BIO_ONE')),
+      `bio=${bioConv1} chem=${chemConv1} bioEvents=${bioRun1.events.length} chemEvents=${chemRun1.events.length}`,
+    );
+
+    const bioHist1 = await B.ok('chat.history', { subject: 'bio' });
+    const chemHist1 = await B.ok('chat.history', { subject: 'chem' });
+    const bioHistText = (h) => (h.messages ?? []).map((m) => (m.blocks ?? []).map((b) => b.text ?? '').join('')).join('\n');
+    const mismatch = await B.err('chat.history', { subject: 'chem', conversation_id: bioConv1 });
+    check(
+      'chat-history-per-subject',
+      bioHist1.conversation_id === bioConv1 &&
+        bioHist1.subject === 'bio' &&
+        bioHistText(bioHist1).includes('BIO_ONE') &&
+        !bioHistText(bioHist1).includes('CHEM_ONE') &&
+        chemHist1.conversation_id === chemConv1 &&
+        bioHistText(chemHist1).includes('CHEM_ONE') &&
+        !bioHistText(chemHist1).includes('BIO_ONE') &&
+        mismatch.code === 'E_INVALID_ARG',
+      `bioMsgs=${bioHist1.messages.length} chemMsgs=${chemHist1.messages.length} mismatch=${mismatch.code}`,
+    );
+
+    const bioList2 = await B.ok('chat.sessions.create', { subject: 'bio' });
+    const bioConv2 = bioList2.active_conversation_id;
+    const bioRun2 = await runAndWait(B, sseB, { message: 'BIO_TWO', subject: 'bio' }, 'BIO_TWO ended');
+    const bioHistBySubject2 = await B.ok('chat.history', { subject: 'bio' });
+    const bioHistConv1 = await B.ok('chat.history', { conversation_id: bioConv1, subject: 'bio' });
+    const bioHistConv2 = await B.ok('chat.history', { conversation_id: bioConv2 });
+    check(
+      'chat-sessions-1n',
+      bioList2.sessions.length === 2 &&
+        bioConv2 !== bioConv1 &&
+        bioRun2.run.conversation_id === bioConv2 &&
+        bioHistBySubject2.conversation_id === bioConv2 &&
+        bioHistText(bioHistBySubject2).includes('BIO_TWO') &&
+        !bioHistText(bioHistBySubject2).includes('BIO_ONE') &&
+        bioHistConv1.conversation_id === bioConv1 &&
+        bioHistText(bioHistConv1).includes('BIO_ONE') &&
+        !bioHistText(bioHistConv1).includes('BIO_TWO') &&
+        bioHistConv2.conversation_id === bioConv2 &&
+        bioHistText(bioHistConv2).includes('BIO_TWO') &&
+        !bioHistText(bioHistConv2).includes('BIO_ONE'),
+      `bioConv1=${bioConv1} bioConv2=${bioConv2} sessions=${bioList2.sessions.length}`,
+    );
+
+    const bioSel = await B.ok('chat.sessions.select', { conversation_id: bioConv1 });
+    const bioHistSelected = await B.ok('chat.history', { subject: 'bio' });
+    const bioRenamed = await B.ok('chat.sessions.rename', { conversation_id: bioConv2, title: '生物二轮' });
+    const chemList2 = await B.ok('chat.sessions.create', { subject: 'chem' });
+    const chemRenamedList = await B.ok('chat.sessions.delete', { conversation_id: chemList2.active_conversation_id });
+    check(
+      'chat-sessions-select-rename-delete',
+      bioSel.active_conversation_id === bioConv1 &&
+        bioHistSelected.conversation_id === bioConv1 &&
+        bioHistText(bioHistSelected).includes('BIO_ONE') &&
+        bioRenamed.sessions.some((x) => x.conversation_id === bioConv2 && x.title === '生物二轮') &&
+        chemList2.sessions.length === 2 &&
+        chemRenamedList.sessions.length === 1 &&
+        chemRenamedList.active_conversation_id === chemConv1 &&
+        chemRenamedList.sessions[0]?.conversation_id === chemConv1 &&
+        bioRenamed.sessions.length === 2,
+      `active=${bioSel.active_conversation_id} chemAfterDelete=${chemRenamedList.sessions.length}`,
+    );
+
+    // concurrent runs in two conversations stay isolated; same conversation conflicts
+    const holdBefore = sseB.events.length;
+    const holdRun = await B.ok('chat.run', { message: 'MVP1_HOLD:400', subject: 'bio' });
+    const busyErr = await B.err('chat.run', { message: 'BIO_BUSY', subject: 'bio' });
+    const chemDuring = await runAndWait(B, sseB, { message: 'CHEM_WITH_BIO_HOLD', subject: 'chem' }, 'CHEM_WITH_BIO_HOLD ended');
+    await waitFor(
+      () => sseB.events.some((e) => e.type === 'run.ended' && e.run_id === holdRun.run_id),
+      10000,
+      'bio hold run.ended',
+    );
+    const chemDuringEvents = sseB.events.slice(holdBefore).filter((e) => e.run_id === chemDuring.run.run_id);
+    check(
+      'chat-concurrent-run-isolation',
+      holdRun.conversation_id === bioConv1 &&
+        busyErr.code === 'E_CONFLICT' &&
+        chemDuring.run.conversation_id === chemConv1 &&
+        chemDuring.ended?.status === 'completed' &&
+        chemDuringEvents.length > 0 &&
+        chemDuringEvents.every((e) => e.conversation_id === chemConv1 && e.subject === 'chem') &&
+        !chemDuringEvents.some((e) => e.type === 'message.completed' && chemText1(e).includes('held:400')),
+      `busy=${busyErr.code} chemDuring=${chemDuring.run.run_id} events=${chemDuringEvents.length}`,
+    );
+
+    const resetRes = await B.ok('chat.reset', { conversation_id: bioConv1, subject: 'bio' });
+    let bioHistReset = null;
+    for (let i = 0; i < 60; i += 1) {
+      bioHistReset = await B.ok('chat.history', { conversation_id: bioConv1, subject: 'bio' });
+      if (bioHistReset.messages.length === 0) break;
+      await sleep(50);
+    }
+    const chemHistAfterReset = await B.ok('chat.history', { subject: 'chem' });
+    const bioConv2HistAfterReset = await B.ok('chat.history', { conversation_id: bioConv2, subject: 'bio' });
+    check(
+      'chat-reset-per-conversation',
+      resetRes.reset === true &&
+        resetRes.conversation_id === bioConv1 &&
+        bioHistReset.messages.length === 0 &&
+        bioHistText(chemHistAfterReset).includes('CHEM_ONE') &&
+        bioHistText(chemHistAfterReset).includes('CHEM_WITH_BIO_HOLD') &&
+        bioHistText(bioConv2HistAfterReset).includes('BIO_TWO'),
+      `bioAfterReset=${bioHistReset.messages.length} chemMsgs=${chemHistAfterReset.messages.length}`,
+    );
+
+    const rootList1 = await B.ok('chat.sessions.list', {});
+    const rootCreated = await B.ok('chat.sessions.create', {});
+    const rootConvNew = rootCreated.active_conversation_id;
+    check(
+      'chat-root-multi-session',
+      rootList1.subject === null &&
+        rootList1.sessions.length >= 1 &&
+        rootCreated.sessions.length === rootList1.sessions.length + 1 &&
+        rootConvNew !== rootList1.active_conversation_id &&
+        rootCreated.sessions.some((x) => x.conversation_id === rootConvNew),
+      `rootSessions=${rootList1.sessions.length}->${rootCreated.sessions.length}`,
+    );
+
+    // restart: session lists, titles, active selections and histories persist
     sseB.close();
     await sidecarB.stop();
     sidecarB = null;
+    sidecarD = await startSidecar(sidecarEnv, { stripKeys: stripProviderKeys });
+    const D = client(sidecarD.port, sidecarD.token);
+    sseD = openSse(sidecarD.port, sidecarD.token, '/events');
+    await waitFor(() => sseD.events.some((e) => e.type === 'hello'), 5000, 'SSE D hello');
+    const bioListAfterRestart = await D.ok('chat.sessions.list', { subject: 'bio' });
+    const chemListAfterRestart = await D.ok('chat.sessions.list', { subject: 'chem' });
+    const rootListAfterRestart = await D.ok('chat.sessions.list', {});
+    const bioConv1After = await D.ok('chat.history', { conversation_id: bioConv1, subject: 'bio' });
+    const chemAfterRestart = await D.ok('chat.history', { subject: 'chem' });
+    const bioRunAfterRestart = await runAndWait(
+      D,
+      sseD,
+      { message: 'BIO_TWO_AFTER_RESTART', subject: 'bio', conversation_id: bioConv2 },
+      'BIO_TWO_AFTER_RESTART ended',
+    );
+    const bioConv2AfterRestart = await D.ok('chat.history', { conversation_id: bioConv2, subject: 'bio' });
+    check(
+      'chat-sessions-restart-persistence',
+      bioListAfterRestart.sessions.length === 2 &&
+        bioListAfterRestart.active_conversation_id === bioConv1 &&
+        bioListAfterRestart.sessions.some((x) => x.conversation_id === bioConv2 && x.title === '生物二轮') &&
+        chemListAfterRestart.sessions.length === 1 &&
+        chemListAfterRestart.active_conversation_id === chemConv1 &&
+        rootListAfterRestart.sessions.length === rootCreated.sessions.length &&
+        rootListAfterRestart.active_conversation_id === rootConvNew &&
+        bioConv1After.messages.length === 0 &&
+        bioHistText(chemAfterRestart).includes('CHEM_ONE') &&
+        bioRunAfterRestart.run.conversation_id === bioConv2 &&
+        bioRunAfterRestart.ended?.status === 'completed' &&
+        bioHistText(bioConv2AfterRestart).includes('BIO_TWO') &&
+        bioHistText(bioConv2AfterRestart).includes('BIO_TWO_AFTER_RESTART') &&
+        !bioHistText(bioConv2AfterRestart).includes('BIO_ONE'),
+      `bioAfter=${bioListAfterRestart.sessions.length} active=${bioListAfterRestart.active_conversation_id} chem=${chemListAfterRestart.sessions.length}`,
+    );
+    sseD.close();
+    await sidecarD.stop();
+    sidecarD = null;
 
     // ---------- real deepseek small chat.run when key is available ----------
     if (typeof process.env.DEEPSEEK_API_KEY === 'string' && process.env.DEEPSEEK_API_KEY.length > 0) {
@@ -869,7 +1071,8 @@ async function main() {
     sseA?.close();
     sseB?.close();
     sseC?.close();
-    for (const sidecar of [sidecarA, sidecarB, sidecarC]) {
+    sseD?.close();
+    for (const sidecar of [sidecarA, sidecarB, sidecarC, sidecarD]) {
       if (sidecar) await sidecar.stop().catch(() => {});
     }
     for (const child of children) {

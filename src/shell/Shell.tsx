@@ -139,6 +139,7 @@ export function Shell() {
           <select
             className="shell-select"
             aria-label="当前科目"
+            title={subject ?? '根（无科目）'}
             value={subject ?? ''}
             onChange={(ev) => {
               setSubject(ev.target.value || null);
