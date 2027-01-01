@@ -75,20 +75,19 @@ interface TreeListProps {
 
 function TreeList({ nodes, depth, expanded, activeFile, onToggle, onOpenFile }: TreeListProps) {
   return (
-    <div role="group">
+    <div role="group" className={depth === 0 ? 'sidebar-tree' : 'sidebar-tree-group'}>
       {nodes.map((node) =>
         node.type === 'dir' ? (
           <div key={node.path}>
             <button
               type="button"
               className="sidebar-item sidebar-dir"
-              style={{ paddingLeft: 8 + depth * 12 }}
               aria-expanded={expanded.has(node.path)}
               title={node.path}
               onClick={() => onToggle(node.path)}
             >
               <span className="sidebar-arrow" aria-hidden="true">
-                {expanded.has(node.path) ? '▾' : '▸'}
+                ▸
               </span>
               {node.name}
             </button>
@@ -108,7 +107,6 @@ function TreeList({ nodes, depth, expanded, activeFile, onToggle, onOpenFile }: 
             key={node.path}
             type="button"
             className={`sidebar-item sidebar-file${activeFile === node.path ? ' active' : ''}`}
-            style={{ paddingLeft: 8 + depth * 12 }}
             title={node.path}
             onClick={() => onOpenFile(node.path)}
           >

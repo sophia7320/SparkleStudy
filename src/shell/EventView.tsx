@@ -85,12 +85,12 @@ export function EventView({ base, workspaceDir, subject, onBack, onError }: Prop
     <section className="file-view event-view">
       <header className="file-head">
         <button type="button" className="ws-secondary shell-small-btn" onClick={onBack}>
-          ← 面板
+          返回面板
         </button>
         <span className="file-path">事件（只读）</span>
         <span className="file-tag">{subject ?? '根'}</span>
         <label className="event-filter">
-          kind
+          类型
           <select value={kind} onChange={(ev) => setKind(ev.target.value)}>
             <option value="">全部</option>
             {kinds.map((k) => (

@@ -180,14 +180,14 @@ export function FileView({ base, path, onBack, onError }: Props) {
       : structure
         ? 'STRUCTURE.md（只读）'
         : ROOT_FILES.includes(path)
-          ? '根文件 · 可编辑'
+          ? '根文件，可编辑'
           : '可编辑';
 
   return (
     <section className="file-view">
       <header className="file-head">
         <button type="button" className="ws-secondary shell-small-btn" onClick={onBack}>
-          ← 面板
+          返回面板
         </button>
         <span className="file-path" title={path}>
           {path}
