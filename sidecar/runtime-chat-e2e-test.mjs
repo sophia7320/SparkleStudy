@@ -647,25 +647,28 @@ async function main() {
     check('ff4-create-session-busy-lock-single-request', createCalls === 1, `calls=${createCalls}`);
     await page.eval(`window.fetch = window.__baseFetch; true`);
   } finally {
-    try {
-      chrome?.stop?.();
-    } catch {
-      // ignore
+    if (chrome) await chrome.stop().catch(() => {});
+    if (staticServer) {
+      await new Promise((resolve) => staticServer.close(() => resolve()));
     }
-    try {
-      staticServer?.close?.();
-    } catch {
-      // ignore
-    }
-    for (const child of [...children]) {
+    await sidecar.stop().catch(() => {});
+    await Promise.all([...children].map((child) => new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      const timer = setTimeout(resolve, 1500);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
       try {
         child.kill('SIGKILL');
       } catch {
-        // ignore
+        clearTimeout(timer);
+        resolve();
       }
-    }
+    })));
+    children.clear();
     if (process.env.RUNTIME_CHAT_E2E_KEEP === '1') console.log(`INFO kept temp dir: ${rootDir}`);
-    else fs.rmSync(rootDir, { recursive: true, force: true });
+    else fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   console.log(`RESULT: ${failures.length === 0 ? 'PASS' : 'FAIL'}`);

@@ -70,7 +70,7 @@
 - `task` 工具未标记 `replay: 'safe'`，属非 replay-safe：中断恢复时只跳过已完成的 replay-safe 工具；子代理 `subagent_id → 子会话` 映射仅在 sidecar 内存，重启后旧 `subagent_id` 不可查（子会话仍留在 durable 会话存储中）。
 - 子代理只向 UI 推送 `subagent.status`（`subagent_id`、`parent_run_id`、`name`、`status`、`last_event?`，聊天路径附加 `conversation_id`/`subject`）；子会话的 run/message/tool 事件流不推送；结果在完成时从会话条目/上下文读取。
 - 子代理默认并发上限 `DEFAULT_MAX_CONCURRENT = 4`、默认嵌套深度 `DEFAULT_MAX_DEPTH = 3`、超过并发进入队列；`config.limits.max_subagents`/`max_depth` 可覆盖。子代理默认 `DEFAULT_MAX_STEPS = 50`；`config.json` 的 `limits.max_subagent_steps` 未被默认配置写入，显式写入正整数可覆盖 50，否则使用 50（设计 §7/§11 记载）；单次 `task` 可传 `max_steps` 覆盖并写入子会话 `maxTurns`。
-- `grants` 不严格校验父持有：启动时只校验 `lease_id` 活跃即转交 writer（`transferGrant` 压入 grant stack），不校验父是否为持有者；子代理直接写未持有租约路径返回 `E_CONFLICT`，可自行 `res_lock`；结束时未归还的授予租约回滚给父，取消/释放时释放。
+- `grants` 校验父持有：启动时要求 `lease_id` 活跃且 writer 等于父 run（`transferGrant(leaseId, subagent_id, {from: parentWriter})` 校验通过才转交并压入 grant stack），失败返回 `E_CONFLICT`/`E_LEASE_LOST`；子代理直接写未持有租约路径返回 `E_CONFLICT`，可自行 `res_lock`；结束时未归还的授予租约回滚给父，取消/释放时释放。
 - 保存门禁：durable 每步 commit 只持久化会话/事件，不写工作区；唯一工作区写入入口是 `panel_save`/`fs_write`/`fs_edit`（及工具提交）；面板草稿仅在 sidecar 内存，sidecar 退出/崩溃丢失，必须显式保存。
 - 审批门：pi 无内建权限引擎；宿主工具中间件（路径边界、租约、上限）是唯一审批门，默认拒绝工作区外操作；高危确认只覆盖 AI 工具 `fs_delete` 且 `confirm_high_risk` 默认 `true`（`SPARKEL_APPROVAL_TIMEOUT_MS` 默认 120s 无回应自动拒绝；run 取消/会话重置删除/sidecar 关闭同样拒绝；`bash`、`fs_write`、`fs_edit`、`git_commit` 不审批，见设计 §4/§11/§12）。
 - 上下文压缩：当前代码未调用 `Conversation.compact`，无自动压缩实现；`instructions` 每次 `chat.run` 由宿主重建并经 `configure` 下发。升级若引入自动压缩/裁剪，需回归长会话与恢复行为。
