@@ -1415,6 +1415,100 @@ async function main() {
         refGranted.error === '',
       JSON.stringify(refGranted),
     );
+
+    // ---------- chat auto-scroll / stick-to-bottom ----------
+    await waitIdle(page);
+    const longLines = Array.from({ length: 60 }, (_, i) => `scroll-line-${i} ${'x'.repeat(40)}`).join('\n');
+    await sendChat(page, longLines);
+    await waitIdle(page);
+    const scrollAfterLong = await page.eval(`(() => {
+      const el = document.querySelector('.chat-stream');
+      return {
+        overflow: el.scrollHeight > el.clientHeight,
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+        button: Boolean(document.querySelector('.chat-scroll-bottom')),
+      };
+    })()`);
+    check(
+      'chat-autoscroll-follows-long-reply',
+      scrollAfterLong.overflow && scrollAfterLong.gap <= 48 && scrollAfterLong.button === false,
+      JSON.stringify(scrollAfterLong),
+    );
+
+    await page.eval(`(() => {
+      const el = document.querySelector('.chat-stream');
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event('scroll'));
+      return true;
+    })()`);
+    await page.waitFor(`Boolean(document.querySelector('.chat-scroll-bottom'))`, 'scroll-to-bottom button visible');
+    const scrollConvo = await page.eval(`({
+      conversation: document.querySelector('.chat-session-select')?.value ?? '',
+      subject: document.querySelector('select[aria-label="当前科目"]')?.value ?? '',
+    })`);
+    await rpc.ok('chat.run', {
+      message: 'scroll-append-check',
+      conversation_id: scrollConvo.conversation,
+      ...(scrollConvo.subject ? { subject: scrollConvo.subject } : {}),
+    });
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('.chat-assistant .chat-bubble')).some((b) => (b.textContent ?? '').includes('MVP1 faux reply: scroll-append-check'))`,
+      'appended assistant reply',
+      12000,
+    );
+    await waitIdle(page);
+    const scrollStuckUp = await page.eval(`(() => {
+      const el = document.querySelector('.chat-stream');
+      return {
+        top: el.scrollTop,
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+        button: Boolean(document.querySelector('.chat-scroll-bottom')),
+      };
+    })()`);
+    check(
+      'chat-autoscroll-keeps-position-when-scrolled-up',
+      scrollStuckUp.top <= 2 && scrollStuckUp.button === true,
+      JSON.stringify(scrollStuckUp),
+    );
+
+    await clickSelector(page, `document.querySelector('.chat-scroll-bottom')`);
+    await page.waitFor(`!document.querySelector('.chat-scroll-bottom')`, 'scroll-to-bottom button hidden');
+    await sleep(60);
+    const scrollAfterClick = await page.eval(`(() => {
+      const el = document.querySelector('.chat-stream');
+      return {
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+        button: Boolean(document.querySelector('.chat-scroll-bottom')),
+      };
+    })()`);
+    check(
+      'chat-autoscroll-button-returns-to-latest',
+      scrollAfterClick.gap <= 48 && scrollAfterClick.button === false,
+      JSON.stringify(scrollAfterClick),
+    );
+
+    await page.eval(`(() => {
+      const el = document.querySelector('.chat-stream');
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event('scroll'));
+      return true;
+    })()`);
+    await page.waitFor(`Boolean(document.querySelector('.chat-scroll-bottom'))`, 'scroll button visible before send');
+    await sendChat(page, 'scroll-reset-check');
+    await waitIdle(page);
+    await sleep(60);
+    const scrollAfterSend = await page.eval(`(() => {
+      const el = document.querySelector('.chat-stream');
+      return {
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+        button: Boolean(document.querySelector('.chat-scroll-bottom')),
+      };
+    })()`);
+    check(
+      'chat-autoscroll-resets-on-send',
+      scrollAfterSend.gap <= 48 && scrollAfterSend.button === false,
+      JSON.stringify(scrollAfterSend),
+    );
   } finally {
     if (chrome) await chrome.stop().catch(() => {});
     if (staticServer) {

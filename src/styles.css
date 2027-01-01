@@ -1682,6 +1682,14 @@ iframe {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent);
 }
 
+.chat-stream-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .chat-stream {
   flex: 1;
   min-height: 0;
@@ -1692,6 +1700,26 @@ iframe {
   gap: 14px;
   background: var(--base);
   font-size: var(--fs-prose);
+}
+
+.chat-scroll-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 5px 12px;
+  font-size: var(--fs-xs);
+  color: var(--text);
+  background: var(--surface1);
+  border: 1px solid var(--surface2);
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.chat-scroll-bottom:hover {
+  background: var(--surface2);
 }
 
 .chat-stream > * {

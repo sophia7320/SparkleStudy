@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri, readSidecarSse, rpc, SidecarRpcError } from '../sidecar-rpc';
@@ -138,6 +138,7 @@ const MUTATING_TOOLS: Record<string, true> = {
 };
 
 const IMAGE_PATH_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+const STICK_THRESHOLD = 48;
 
 interface Props {
   base: string | null;
@@ -281,6 +282,7 @@ export function ChatPage({
   const [approvalBusy, setApprovalBusy] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [stick, setStick] = useState(true);
   const approvalBusyRef = useRef<Record<string, boolean>>({});
 
   const threadsRef = useRef<Record<string, Thread>>({});
@@ -303,6 +305,8 @@ export function ChatPage({
   const renameSeqRef = useRef(0);
   const toolPathsRef = useRef<Record<string, string>>({});
   const imageClearTimerRef = useRef<number | null>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
 
   subjectRef.current = subject;
   workspaceRef.current = workspaceDir;
@@ -359,6 +363,34 @@ export function ChatPage({
   const items = activeThread?.items ?? [];
   const running = Boolean(activeThread?.running);
   const activeRefGrants = conversationId ? (refGrants[conversationId] ?? []) : [];
+
+  const setStickValue = (next: boolean) => {
+    if (stickRef.current === next) return;
+    stickRef.current = next;
+    setStick(next);
+  };
+
+  useLayoutEffect(() => {
+    if (!stickRef.current) return;
+    const el = streamRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activeThread?.items, conversationId, stick]);
+
+  useEffect(() => {
+    setStickValue(true);
+  }, [base, workspaceDir, subject, conversationId]);
+
+  const handleStreamScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    setStickValue(el.scrollHeight - el.clientHeight - el.scrollTop <= STICK_THRESHOLD);
+  };
+
+  const scrollToBottom = () => {
+    setStickValue(true);
+    const el = streamRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
 
   useEffect(() => {
     onRunningChange(running);
@@ -1245,6 +1277,7 @@ export function ChatPage({
     if (!text || !cid || !base || !workspaceDir) return;
     const thread = threadsRef.current[cid];
     if (thread?.running || thread?.pending) return;
+    setStickValue(true);
     const attached = attachOverride ?? pendingAssets;
     setPendingAssets([]);
     if (raw === undefined) setInput('');
@@ -1617,66 +1650,78 @@ export function ChatPage({
         />
       </header>
 
-      <div className="chat-stream" aria-live="polite">
-        {items.length === 0 && (
-          <div className="chat-empty">还没有消息。输入问题开始对话；回复会边生成边显示，工具调用可以点开查看。</div>
-        )}
-        {items.map((item) => {
-          if (item.kind === 'user') {
-            return (
-              <div key={item.key} className="chat-msg chat-user">
-                <div className="chat-bubble">{item.text}</div>
-                {item.assets && item.assets.length > 0 && (
-                  <div className="chat-attachments">
-                    {item.assets.map((a) => (
-                      <span key={a.asset_id} className="chat-asset-chip" title={a.asset_id}>
-                        📎 {a.name}
-                      </span>
-                    ))}
+      <div className="chat-stream-wrap">
+        <div
+          className="chat-stream"
+          aria-live="polite"
+          ref={streamRef}
+          onScroll={handleStreamScroll}
+        >
+          {items.length === 0 && (
+            <div className="chat-empty">还没有消息。输入问题开始对话；回复会边生成边显示，工具调用可以点开查看。</div>
+          )}
+          {items.map((item) => {
+            if (item.kind === 'user') {
+              return (
+                <div key={item.key} className="chat-msg chat-user">
+                  <div className="chat-bubble">{item.text}</div>
+                  {item.assets && item.assets.length > 0 && (
+                    <div className="chat-attachments">
+                      {item.assets.map((a) => (
+                        <span key={a.asset_id} className="chat-asset-chip" title={a.asset_id}>
+                          📎 {a.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            if (item.kind === 'assistant') {
+              return (
+                <div key={item.key} className="chat-msg chat-assistant">
+                  <div className="chat-bubble chat-bubble-md">
+                    <MarkdownText text={item.text} streaming={item.streaming} base={base} />
+                    {item.streaming && <span className="chat-cursor">▍</span>}
                   </div>
+                  {item.cancelled && <span className="chat-cancelled">已取消</span>}
+                </div>
+              );
+            }
+            if (item.kind === 'tool') {
+              return <ToolBlock key={item.key} item={item} base={base} />;
+            }
+            if (item.kind === 'subagent') {
+              return (
+                <div key={item.key} className={`chat-subagent ${item.status}`} title={item.subagentId}>
+                  <span className="chat-subagent-name">{item.name}</span>
+                  <span className="chat-subagent-status">{item.status}</span>
+                  {item.lastEvent && <span className="chat-subagent-last">{item.lastEvent}</span>}
+                </div>
+              );
+            }
+            return (
+              <div key={item.key} className="chat-error" role="alert">
+                <span>{item.text}</span>
+                {item.retryText && (
+                  <button
+                    type="button"
+                    className="ws-secondary shell-small-btn"
+                    onClick={() => void send(item.retryText)}
+                    disabled={running}
+                  >
+                    重试
+                  </button>
                 )}
               </div>
             );
-          }
-          if (item.kind === 'assistant') {
-            return (
-              <div key={item.key} className="chat-msg chat-assistant">
-                <div className="chat-bubble chat-bubble-md">
-                  <MarkdownText text={item.text} streaming={item.streaming} base={base} />
-                  {item.streaming && <span className="chat-cursor">▍</span>}
-                </div>
-                {item.cancelled && <span className="chat-cancelled">已取消</span>}
-              </div>
-            );
-          }
-          if (item.kind === 'tool') {
-            return <ToolBlock key={item.key} item={item} base={base} />;
-          }
-          if (item.kind === 'subagent') {
-            return (
-              <div key={item.key} className={`chat-subagent ${item.status}`} title={item.subagentId}>
-                <span className="chat-subagent-name">{item.name}</span>
-                <span className="chat-subagent-status">{item.status}</span>
-                {item.lastEvent && <span className="chat-subagent-last">{item.lastEvent}</span>}
-              </div>
-            );
-          }
-          return (
-            <div key={item.key} className="chat-error" role="alert">
-              <span>{item.text}</span>
-              {item.retryText && (
-                <button
-                  type="button"
-                  className="ws-secondary shell-small-btn"
-                  onClick={() => void send(item.retryText)}
-                  disabled={running}
-                >
-                  重试
-                </button>
-              )}
-            </div>
-          );
-        })}
+          })}
+        </div>
+        {!stick && items.length > 0 && (
+          <button type="button" className="chat-scroll-bottom" onClick={scrollToBottom}>
+            ↓ 回到最新
+          </button>
+        )}
       </div>
 
       <div className="chat-assets">
