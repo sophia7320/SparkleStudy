@@ -680,6 +680,10 @@ h1{font-size:28px;}
 </style></head>
 <body><h1>SIMPLE_MARKER</h1><p>OLD_FLOW_PANEL</p></body></html>`;
 
+const BLANK_PANEL = `<!doctype html>
+<html><head><meta charset="utf-8"><title>blank</title><style>html,body{margin:0;height:100%;background:#ffffff;}</style></head>
+<body data-blank="1"><!-- BLANK_MARKER --></body></html>`;
+
 const PROBE_PANEL = `<!doctype html>
 <!-- <head> -->
 <html><head><meta charset="utf-8"><title>probe</title></head>
@@ -814,6 +818,7 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\nE2E\n', 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'canvas.html'), CANVAS_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'simple.html'), SIMPLE_PANEL, 'utf8');
+  fs.writeFileSync(path.join(ws, 'math', 'zzblank.html'), BLANK_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'probe.html'), PROBE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'zbridge.html'), BRIDGE_PANEL, 'utf8');
   fs.writeFileSync(path.join(ws, 'math', 'zerr.html'), AUTO_ERROR_PANEL, 'utf8');
@@ -1161,6 +1166,7 @@ async function main() {
     );
 
     await page.iframeEval('window.sparkel.canvas.setView({ x: -80, y: -60, scale: 1 })');
+    const panView = await iframeView(page);
     const capPan = await capture('rasterizer');
     const capPanPixels = await decodeCapture(page, capPan.image, [[50, 70], [130, 130]]);
     check(
@@ -1171,6 +1177,21 @@ async function main() {
         isRed(capPanPixels.samples[0]) &&
         isWhite(capPanPixels.samples[1]),
       `mode=${capPan.mode} samples=${JSON.stringify(capPanPixels.samples)}`,
+    );
+    check(
+      'canvas-capture-view-and-diagnostics',
+      capPan.width === capW &&
+        capPan.height === H &&
+        capPan.view &&
+        near(capPan.view.x, panView.x) &&
+        near(capPan.view.y, panView.y) &&
+        near(capPan.view.scale, panView.scale) &&
+        capPan.diagnostics &&
+        capPan.diagnostics.element_count > 0 &&
+        capPan.diagnostics.text_length > 0 &&
+        capPan.diagnostics.non_background_ratio > 0 &&
+        capPan.diagnostics.non_background_ratio <= 1,
+      `view=${JSON.stringify(capPan.view)} panelView=${JSON.stringify(panView)} diagnostics=${JSON.stringify(capPan.diagnostics)}`,
     );
 
     await page.iframeEval('window.sparkel.canvas.setView({ x: 0, y: 0, scale: 2 })');
@@ -1213,6 +1234,33 @@ async function main() {
     const capNeg = await capture('rasterizer');
     const capNegPixels = await decodeCapture(page, capNeg.image, [farCenter]);
     check('canvas-capture-negative-coordinates', capNeg.mode === 'rasterizer' && isGreen(capNegPixels.samples[0]), `samples=${JSON.stringify(capNegPixels.samples)}`);
+
+    const blankTab = await page.eval(`(() => {
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/zzblank.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('BLANK_MARKER') === true`,
+      'blank panel srcdoc',
+    );
+    await waitBridgeInitialized(page, 'blank');
+    const blankView = await iframeView(page);
+    const capBlank = await capture('rasterizer', 'math/zzblank.html');
+    check(
+      'canvas-capture-blank-diagnostics',
+      blankTab &&
+        capBlank.mode === 'rasterizer' &&
+        capBlank.view &&
+        near(capBlank.view.x, blankView.x) &&
+        near(capBlank.view.y, blankView.y) &&
+        near(capBlank.view.scale, blankView.scale) &&
+        capBlank.diagnostics &&
+        capBlank.diagnostics.element_count > 0 &&
+        capBlank.diagnostics.text_length === 0 &&
+        capBlank.diagnostics.non_background_ratio < 0.01,
+      `view=${JSON.stringify(capBlank.view)} diagnostics=${JSON.stringify(capBlank.diagnostics)}`,
+    );
 
     // ---------- 7) legacy simple flow panel still renders ----------
     await page.eval(`(() => {

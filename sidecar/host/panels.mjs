@@ -23,6 +23,28 @@ function captureTimeout(value) {
   return Math.min(CAPTURE_DEFAULT_TIMEOUT_MS, Math.max(20, Math.floor(n)));
 }
 
+function finiteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function validateCaptureView(view) {
+  if (!view || typeof view !== 'object') return null;
+  const { x, y, scale } = view;
+  if (!finiteNumber(x) || Math.abs(x) > 1e9) return null;
+  if (!finiteNumber(y) || Math.abs(y) > 1e9) return null;
+  if (!finiteNumber(scale) || scale <= 0 || scale > 1000) return null;
+  return { x, y, scale };
+}
+
+function validateCaptureDiagnostics(diagnostics) {
+  if (!diagnostics || typeof diagnostics !== 'object') return null;
+  const { element_count, text_length, non_background_ratio } = diagnostics;
+  if (!finiteNumber(element_count) || element_count < 0 || element_count > 1e6) return null;
+  if (!finiteNumber(text_length) || text_length < 0 || text_length > 1e9) return null;
+  if (!finiteNumber(non_background_ratio) || non_background_ratio < 0 || non_background_ratio > 1) return null;
+  return { element_count, text_length, non_background_ratio };
+}
+
 function validateCaptureReply(reply) {
   if (!reply || typeof reply !== 'object') return { error: 'no_reply' };
   if (reply.ok !== true) return { error: String(reply.error || 'client_error') };
@@ -43,7 +65,12 @@ function validateCaptureReply(reply) {
   const height = buf.readUInt32BE(20);
   if (width < 1 || height < 1) return { error: 'bad_png_size' };
   if (width > CAPTURE_WIDTH) return { error: 'too_wide', width };
-  return { image, width, height, bytes: buf.length };
+  const result = { image, width, height, bytes: buf.length };
+  const view = validateCaptureView(reply.view);
+  if (view) result.view = view;
+  const diagnostics = validateCaptureDiagnostics(reply.diagnostics);
+  if (diagnostics) result.diagnostics = diagnostics;
+  return result;
 }
 
 export class PanelHost {
@@ -425,7 +452,7 @@ export class PanelHost {
       );
       const checked = validateCaptureReply(reply);
       if (!checked.error) {
-        return {
+        const result = {
           image: checked.image,
           width: checked.width,
           height: checked.height,
@@ -435,6 +462,9 @@ export class PanelHost {
           duration_ms: Date.now() - startedAt,
           attempts,
         };
+        if (checked.view) result.view = checked.view;
+        if (checked.diagnostics) result.diagnostics = checked.diagnostics;
+        return result;
       }
       attempts.push({ mode: 'rasterizer', error: checked.error });
     }

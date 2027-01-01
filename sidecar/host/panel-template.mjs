@@ -532,6 +532,38 @@ const BRIDGE_SCRIPT = `(function () {
       child = child.nextSibling;
     }
   }
+  function captureDiagnostics(ctx, canvas, bgPixel) {
+    try {
+      var elements = document.querySelectorAll('*').length;
+      var text = document.body && typeof document.body.innerText === 'string' ? document.body.innerText : '';
+      var img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      var data = img.data;
+      var grid = 32;
+      var diff = 0;
+      var total = 0;
+      for (var gy = 0; gy < grid; gy++) {
+        var py = Math.min(canvas.height - 1, Math.floor(((gy + 0.5) * canvas.height) / grid));
+        for (var gx = 0; gx < grid; gx++) {
+          var px = Math.min(canvas.width - 1, Math.floor(((gx + 0.5) * canvas.width) / grid));
+          var i = (py * canvas.width + px) * 4;
+          total++;
+          if (
+            Math.abs(data[i] - bgPixel[0]) > 8 ||
+            Math.abs(data[i + 1] - bgPixel[1]) > 8 ||
+            Math.abs(data[i + 2] - bgPixel[2]) > 8 ||
+            Math.abs(data[i + 3] - bgPixel[3]) > 8
+          ) diff++;
+        }
+      }
+      return {
+        element_count: Math.min(elements, 100000),
+        text_length: Math.min(text.length, 1000000),
+        non_background_ratio: Math.round((diff / total) * 10000) / 10000
+      };
+    } catch (e) {
+      return null;
+    }
+  }
   function rasterize() {
     return new Promise(function (resolve, reject) {
       var world = worldElement();
@@ -566,6 +598,7 @@ const BRIDGE_SCRIPT = `(function () {
         var bg = visibleColor(bodyStyle.backgroundColor) || visibleColor(rootStyle.backgroundColor) || '#ffffff';
         ctx.fillStyle = bg;
         ctx.fillRect(0, 0, vw, vh);
+        var bgPixel = ctx.getImageData(0, 0, 1, 1).data;
         ctx.save();
         ctx.setTransform(scale, 0, 0, scale, ox, oy);
         var root = world || document.body;
@@ -578,12 +611,16 @@ const BRIDGE_SCRIPT = `(function () {
             if (bodyKids[k].id !== 'sparkel-viewport') drawElement(ctx, bodyKids[k], screenBox);
           }
         }
+        var diagnostics = captureDiagnostics(ctx, canvas, bgPixel);
         var dataUrl = canvas.toDataURL('image/png');
-        resolve({
+        var result = {
           png_base64: dataUrl.slice(dataUrl.indexOf(',') + 1),
           width: vw,
-          height: vh
-        });
+          height: vh,
+          view: { x: ox, y: oy, scale: scale }
+        };
+        if (diagnostics) result.diagnostics = diagnostics;
+        resolve(result);
       } catch (e) {
         reject(e);
       } finally {
@@ -624,7 +661,15 @@ const BRIDGE_SCRIPT = `(function () {
           nonce: NONCE,
           type: 'capture.reply',
           id: id,
-          payload: { id: id, mime: 'image/png', png_base64: r.png_base64, width: r.width, height: r.height }
+          payload: {
+            id: id,
+            mime: 'image/png',
+            png_base64: r.png_base64,
+            width: r.width,
+            height: r.height,
+            view: r.view,
+            diagnostics: r.diagnostics
+          }
         });
       }).catch(function (e) {
         post({ v: 1, ns: 'ss', nonce: NONCE, type: 'capture.reply', id: id, payload: { id: id, error: String(e && e.message || e) } });

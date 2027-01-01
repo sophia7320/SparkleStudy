@@ -107,7 +107,7 @@ function createPanelCaptureTool(host) {
     name: 'panel_capture',
     label: 'Panel Capture',
     description:
-      'Capture a PNG of the panel viewport as currently viewed (in-panel iframe rasterizer applies the current pan/zoom view). Returns the image as a tool image content block plus metadata; when no image is possible returns state JSON with image_unavailable:true.',
+      'Capture a PNG of the panel viewport as currently viewed (in-panel iframe rasterizer applies the current pan/zoom view). Returns the image as a tool image content block plus metadata: view {x,y,scale} is the pan/zoom camera used and diagnostics {element_count,text_length,non_background_ratio} describes the rendered pixels (non_background_ratio near 0 suggests a blank render). When no image is possible returns state JSON with image_unavailable:true.',
     parameters: {
       type: 'object',
       properties: {
@@ -129,6 +129,8 @@ function createPanelCaptureTool(host) {
           meta.base64_bytes = result.base64_bytes;
           meta.duration_ms = result.duration_ms;
           meta.attempts = result.attempts ?? [];
+          if (result.view) meta.view = result.view;
+          if (result.diagnostics) meta.diagnostics = result.diagnostics;
           return {
             output: [
               { type: 'text', text: JSON.stringify(meta) },

@@ -410,6 +410,8 @@ export function PanelWorkspace({
             width: payload.width,
             height: payload.height,
             mode: 'rasterizer',
+            view: payload.view,
+            diagnostics: payload.diagnostics,
           });
         } else {
           logBridge(`capture.rasterizer failed: ${String(payload.error ?? 'unknown')}`);

@@ -395,6 +395,32 @@ async function main() {
         capResult.image === TINY_PNG_B64,
       `keys=${Object.keys(capReq).join(',')} mode=${capResult.mode}`,
     );
+
+    const badCapturePromise = A.ok('panel_capture', { panel_path: 'math/p.html', timeout_ms: 1500 });
+    const badReq = await waitFor(
+      () => sse.events.find((e) => e.type === 'panel.capture.request' && e.request_id !== capReq.request_id),
+      5000,
+      'second panel.capture.request',
+    );
+    await A.ok('panel_capture_reply', {
+      request_id: badReq.request_id,
+      ok: true,
+      image_base64: TINY_PNG_B64,
+      width: 1,
+      height: 1,
+      mode: 'rasterizer',
+      view: { x: 'bad', y: 0, scale: 1 },
+      diagnostics: { element_count: -1, text_length: 0, non_background_ratio: 2 },
+    });
+    const badResult = await badCapturePromise;
+    check(
+      'capture-invalid-metadata-ignored',
+      badResult.mode === 'rasterizer' &&
+        badResult.image === TINY_PNG_B64 &&
+        badResult.view === undefined &&
+        badResult.diagnostics === undefined,
+      `mode=${badResult.mode} view=${JSON.stringify(badResult.view)} diagnostics=${JSON.stringify(badResult.diagnostics)}`,
+    );
   } finally {
     try {
       sse?.close();
