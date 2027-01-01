@@ -781,7 +781,11 @@ async function main() {
       `document.querySelector('.file-path')?.textContent === 'math/notes/derivative.md'`,
       'file view derivative',
     );
-    const detailText = await page.eval(`document.querySelector('.file-editor')?.value ?? ''`);
+    await page.waitFor(
+      `document.querySelector('.file-md .chat-md')?.textContent.includes('DETAIL_MARKER_导数是变化率') === true`,
+      'detail markdown preview',
+    );
+    const detailText = await page.eval(`document.querySelector('.file-md .chat-md')?.textContent ?? ''`);
     check('e2e-open-detail-file', detailText.includes('DETAIL_MARKER_导数是变化率'), `len=${detailText.length}`);
 
     // open panel

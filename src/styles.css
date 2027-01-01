@@ -1319,6 +1319,33 @@ iframe {
   font-size: var(--fs-xs);
 }
 
+.file-actions .file-mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--surface1);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.file-actions .file-mode-toggle button {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 10px;
+  font-size: var(--fs-xs);
+}
+
+.file-actions .file-mode-toggle button:not(:disabled):hover {
+  background: var(--surface0);
+  color: var(--text);
+}
+
+.file-actions .file-mode-toggle button.is-active,
+.file-actions .file-mode-toggle button.is-active:not(:disabled):hover {
+  background: var(--tint-blue);
+  color: var(--blue);
+}
+
 .file-delete {
   background: transparent;
   color: var(--red);
@@ -1368,6 +1395,31 @@ iframe {
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.file-md {
+  flex: 1;
+  min-height: 420px;
+  width: 100%;
+  padding: 14px 16px;
+  background: var(--crust);
+  color: var(--text);
+  border: 1px solid var(--surface0);
+  border-radius: var(--r-md);
+  overflow: auto;
+  font-size: var(--fs-prose);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.file-html-frame {
+  flex: 1;
+  height: auto;
+  min-height: 420px;
+  width: 100%;
+  border: 1px solid var(--surface0);
+  border-radius: var(--r-md);
+  background: var(--crust);
 }
 
 .file-image-wrap {

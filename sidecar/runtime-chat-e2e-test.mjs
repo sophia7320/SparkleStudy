@@ -427,17 +427,17 @@ async function main() {
       `Array.from(document.querySelectorAll('.sidebar-file')).find((b) => b.getAttribute('title') === 'beta.md')`,
     );
     await page.waitFor(
-      `document.querySelector('.file-path')?.textContent === 'beta.md' && document.querySelector('.file-editor')?.value === 'BETA_CONTENT\\n'`,
+      `document.querySelector('.file-path')?.textContent === 'beta.md' && document.querySelector('.file-md .chat-md')?.textContent.trim() === 'BETA_CONTENT'`,
       'beta file loaded',
     );
     await sleep(900);
     const fileRaceState = await page.eval(`({
       path: document.querySelector('.file-path')?.textContent,
-      value: document.querySelector('.file-editor')?.value,
+      value: document.querySelector('.file-md .chat-md')?.textContent,
     })`);
     check(
       'ff3-fileview-stale-read-ignored',
-      fileRaceState.path === 'beta.md' && fileRaceState.value === 'BETA_CONTENT\n',
+      fileRaceState.path === 'beta.md' && fileRaceState.value?.trim() === 'BETA_CONTENT',
       JSON.stringify(fileRaceState),
     );
     await page.eval(`window.fetch = window.__baseFetch; true`);

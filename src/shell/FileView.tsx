@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { rpc, SidecarRpcError } from '../sidecar-rpc';
+import { MarkdownText } from './MarkdownText';
 
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
 
@@ -41,6 +42,23 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const HTML_PREVIEW_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'unsafe-inline'";
+
+function previewKindFor(path: string): 'markdown' | 'html' | null {
+  if (/\.(md|markdown)$/i.test(path)) return 'markdown';
+  if (/\.html?$/i.test(path)) return 'html';
+  return null;
+}
+
+// CSP meta must precede any preview content script; keep doctype first so rendering stays in standards mode.
+function htmlPreviewDocument(content: string): string {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">`;
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(content);
+  const at = doctype ? doctype[0].length : 0;
+  return `${content.slice(0, at)}${meta}${content.slice(at)}`;
+}
+
 export function FileView({ base, path, onBack, onError }: Props) {
   const segments = path.split('/');
   const forbidden = segments.includes('.git');
@@ -60,6 +78,8 @@ export function FileView({ base, path, onBack, onError }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
+  const previewKind = previewKindFor(path);
   const opSeqRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -139,6 +159,7 @@ export function FileView({ base, path, onBack, onError }: Props) {
     setError(null);
     setNotice(null);
     setSaving(false);
+    setViewMode('preview');
     void load();
   }, [load]);
 
@@ -184,6 +205,7 @@ export function FileView({ base, path, onBack, onError }: Props) {
   };
 
   const dirty = content !== original;
+  const canPreview = previewKind !== null && kind === 'text' && !missing && !loading;
   const tagLabel = forbidden
     ? '禁止访问'
     : sparkel
@@ -207,6 +229,26 @@ export function FileView({ base, path, onBack, onError }: Props) {
         {version !== null && <span className="file-version">v{version}</span>}
         {dirty && <span className="file-dirty">● 未保存</span>}
         <div className="file-actions">
+          {canPreview && (
+            <div className="file-mode-toggle" role="group" aria-label="查看模式">
+              <button
+                type="button"
+                className={viewMode === 'preview' ? 'is-active' : undefined}
+                aria-pressed={viewMode === 'preview'}
+                onClick={() => setViewMode('preview')}
+              >
+                预览
+              </button>
+              <button
+                type="button"
+                className={viewMode === 'source' ? 'is-active' : undefined}
+                aria-pressed={viewMode === 'source'}
+                onClick={() => setViewMode('source')}
+              >
+                源码
+              </button>
+            </div>
+          )}
           {(editable || sparkel) && (
             <>
               {editable && kind === 'text' && (
@@ -249,6 +291,19 @@ export function FileView({ base, path, onBack, onError }: Props) {
         </div>
       ) : kind === 'binary' ? (
         <div className="panel-placeholder">二进制文件（{binarySize} 字节），无法以文本显示。</div>
+      ) : previewKind && kind === 'text' && !missing && viewMode === 'preview' ? (
+        previewKind === 'markdown' ? (
+          <div className="file-md">
+            <MarkdownText text={content} base={base} />
+          </div>
+        ) : (
+          <iframe
+            className="file-html-frame"
+            title={`预览 ${path}`}
+            sandbox="allow-scripts"
+            srcDoc={htmlPreviewDocument(content)}
+          />
+        )
       ) : editable ? (
         <textarea
           className="file-editor"
