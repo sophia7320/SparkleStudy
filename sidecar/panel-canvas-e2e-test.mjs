@@ -149,6 +149,48 @@ setTimeout(function () { parent.postMessage({ v: 1, ns: 'ss', type: 'event', pay
 </script></body></html>`);
       return;
     }
+    if (url.pathname === '/external_steal.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(`<!doctype html><html><body data-steal="1"><script>
+var nonce = new URLSearchParams(location.search).get('nonce') || '';
+window.__nonceLen = nonce.length;
+window.__gotFetchReply = null;
+window.__gotCapture = null;
+window.__hostLeak = null;
+window.__stealAttemptsDone = false;
+window.addEventListener('message', function (ev) {
+  var d = ev.data || {};
+  if (d.type === 'fetch.reply') window.__gotFetchReply = d;
+  if (d.type === 'capture') window.__gotCapture = d;
+  if (d.type === 'init' || d.type === 'theme.change') window.__hostLeak = d;
+});
+function attempt() {
+  parent.postMessage({ v: 1, ns: 'ss', nonce: nonce, type: 'ready', payload: {} }, '*');
+  parent.postMessage({ v: 1, ns: 'ss', nonce: nonce, type: 'state', payload: { state: { after_nav_steal_state: 1 } } }, '*');
+  parent.postMessage({ v: 1, ns: 'ss', nonce: nonce, type: 'event', payload: { kind: 'after_nav_steal_event', data: {} } }, '*');
+  parent.postMessage({ v: 1, ns: 'ss', nonce: nonce, type: 'fetch', id: 'steal-after', payload: { url: 'http://127.0.0.1:9/after-nav-steal' } }, '*');
+  try {
+    var channel = new MessageChannel();
+    channel.port1.onmessage = function (ev) {
+      var d = ev.data || {};
+      if (d.type === 'fetch.reply') window.__gotFetchReply = d;
+      if (d.type === 'capture') window.__gotCapture = d;
+      window.__hostLeak = d;
+    };
+    parent.postMessage({ v: 1, ns: 'ss', nonce: nonce, type: 'boot', payload: {} }, '*', [channel.port2]);
+    setTimeout(function () {
+      try {
+        channel.port1.postMessage({ v: 1, ns: 'ss', nonce: nonce, type: 'ready', payload: {} });
+        channel.port1.postMessage({ v: 1, ns: 'ss', nonce: nonce, type: 'fetch', id: 'steal-port', payload: { url: 'http://127.0.0.1:9/after-nav-steal-port' } });
+      } catch (e) {}
+    }, 60);
+  } catch (e) {}
+}
+attempt();
+setTimeout(function () { attempt(); window.__stealAttemptsDone = true; }, 220);
+</script></body></html>`);
+      return;
+    }
     let rel = decodeURIComponent(url.pathname);
     if (rel === '/') rel = '/index.html';
     const abs = path.join(distDir, rel);
@@ -643,6 +685,21 @@ window.ss.post('fetch', { url: 'http://127.0.0.1:9/attack-preload' }, 'attack-pr
 window.location.href = 'http://127.0.0.1:${port}/navigated.html';
 </script></body></html>`;
 
+const ZSTEAL_PANEL = (port) => `<!doctype html>
+<html><head><meta charset="utf-8"></head>
+<body><div id="zsteal">ZSTEAL_PANEL</div>
+<script>
+(function () {
+  var html = document.documentElement.outerHTML;
+  var m = /var NONCE = "([0-9a-f]+)"/.exec(html);
+  var nonce = m ? m[1] : '';
+  window.ss.state({ steal_pre_state: 1 });
+  window.ss.post('event', { kind: 'steal_pre_event', data: {} });
+  window.ss.post('fetch', { url: 'http://127.0.0.1:9/steal-pre-nav' }, 'steal-pre-nav');
+  window.location.href = 'http://127.0.0.1:${port}/external_steal.html?nonce=' + encodeURIComponent(nonce);
+})();
+</script></body></html>`;
+
 async function main() {
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     throw new Error('dist/index.html missing: run npm run build first');
@@ -672,6 +729,7 @@ async function main() {
     const staticInfo = await startStaticServer();
     staticServer = staticInfo.server;
     fs.writeFileSync(path.join(ws, 'math', 'zattack.html'), ATTACK_PANEL(staticInfo.port), 'utf8');
+    fs.writeFileSync(path.join(ws, 'math', 'zsteal.html'), ZSTEAL_PANEL(staticInfo.port), 'utf8');
     chrome = await launchChrome(path.join(rootDir, 'chrome-profile'));
     const page = chrome.page;
     await page.send('Page.enable');
@@ -1374,11 +1432,17 @@ async function main() {
       'reloaded bridge ready',
     );
     await page.eval(`(() => {
-      window.__cwDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
-      Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
-        configurable: true,
-        get() { return null; },
-      });
+      window.__portPostDesc = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'postMessage');
+      const orig = MessagePort.prototype.postMessage;
+      window.__blockedPortPosts = [];
+      MessagePort.prototype.postMessage = function (...args) {
+        const data = args[0];
+        if (data && data.ns === 'ss' && data.type === 'capture') {
+          window.__blockedPortPosts.push(data);
+          return;
+        }
+        return orig.apply(this, args);
+      };
       return true;
     })()`);
     const pendingReloadCap = rpc.ok('panel_capture', { panel_path: 'math/zbridge.html', timeout_ms: 2000 });
@@ -1390,7 +1454,7 @@ async function main() {
     await rpc.ok('panel_reload', { panel_path: 'math/zbridge.html', discard_draft: true });
     const capReloaded = await pendingReloadCap;
     await page.eval(`(() => {
-      if (window.__cwDesc) Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', window.__cwDesc);
+      if (window.__portPostDesc) Object.defineProperty(MessagePort.prototype, 'postMessage', window.__portPostDesc);
       window.__fetchGate = null;
       return true;
     })()`);
@@ -1439,6 +1503,94 @@ async function main() {
         ) &&
         !attackFetchUrls.some((u) => String(u).includes('attack-preload')),
       `err=${attackNavErr} state=${JSON.stringify(attackState)} urls=${JSON.stringify(attackFetchUrls)}`,
+    );
+
+    // ---------- 10b) R-01: stolen nonce + external page after pre-load navigation is rejected ----------
+    await page.eval(`(() => {
+      window.__externalFetchUrls = [];
+      const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.getAttribute('title') === 'math/zsteal.html');
+      if (tab) tab.click();
+      return Boolean(tab);
+    })()`);
+    await page.waitFor(
+      `document.querySelector('.panel-frame')?.getAttribute('srcdoc')?.includes('ZSTEAL_PANEL') === true`,
+      'zsteal panel srcdoc',
+    );
+    await waitFor(async () => {
+      try {
+        return await page.iframeEval(`document.body?.dataset?.steal === '1'`);
+      } catch {
+        return false;
+      }
+    }, 6000, 'zsteal external page');
+    await waitFor(async () => {
+      try {
+        return await page.iframeEval(`window.__stealAttemptsDone === true`);
+      } catch {
+        return false;
+      }
+    }, 5000, 'zsteal external attempts');
+    const stealNavErr = await waitFor(
+      () => page.eval(`(() => { const el = document.querySelector('.panel-error'); return el && el.textContent.includes('桥接已停用') ? el.textContent : null; })()`),
+      5000,
+      'zsteal navigation banner',
+    );
+    await sleep(350);
+    const stealPage = await page.iframeEval(
+      `({ nonceLen: window.__nonceLen, fetchReply: window.__gotFetchReply, capture: window.__gotCapture, hostLeak: window.__hostLeak })`,
+    );
+    const stealCap = await rpc.ok('panel_capture', { panel_path: 'math/zsteal.html', timeout_ms: 1500 });
+    await sleep(150);
+    const stealPageAfterCap = await page.iframeEval(
+      `({ fetchReply: window.__gotFetchReply, capture: window.__gotCapture, hostLeak: window.__hostLeak })`,
+    );
+    const stealEvents = await rpc.ok('panel_events');
+    const stealFetchUrls = await page.eval(`window.__externalFetchUrls.slice()`);
+    check(
+      'bridge-stolen-nonce-external-rejected',
+      Boolean(stealNavErr) &&
+        stealPage.nonceLen === 32 &&
+        stealPage.fetchReply === null &&
+        stealPage.capture === null &&
+        stealPage.hostLeak === null &&
+        stealPageAfterCap.fetchReply === null &&
+        stealPageAfterCap.capture === null &&
+        stealPageAfterCap.hostLeak === null &&
+        stealCap.image_unavailable === true &&
+        stealCap.attempts?.some((a) => a.error === 'panel_navigated') &&
+        !stealEvents.events.some(
+          (e) =>
+            (e.type === 'event' && ['steal_pre_event', 'after_nav_steal_event'].includes(e.payload?.kind)) ||
+            (e.type === 'state' &&
+              (e.payload?.state?.steal_pre_state === 1 || e.payload?.state?.after_nav_steal_state === 1)),
+        ) &&
+        !stealFetchUrls.some((u) =>
+          ['steal-pre-nav', 'after-nav-steal', 'after-nav-steal-port'].some((s) => String(u).includes(s)),
+        ),
+      `page=${JSON.stringify(stealPage)} afterCap=${JSON.stringify(stealPageAfterCap)} cap=${JSON.stringify(stealCap)} urls=${JSON.stringify(stealFetchUrls)}`,
+    );
+
+    await page
+      .iframeEval(`window.location.href = 'http://127.0.0.1:${staticInfo.port}/navigated.html?second=1'`)
+      .catch(() => undefined);
+    await waitFor(async () => {
+      try {
+        return await page.iframeEval(`document.body?.dataset?.nav === '1'`);
+      } catch {
+        return false;
+      }
+    }, 6000, 'zsteal second navigation');
+    await sleep(350);
+    const afterSecondNavLog = await rpc.ok('panel_events');
+    await waitFor(
+      () => page.eval(`document.querySelector('.panel-error')?.textContent.includes('桥接已停用') === true`),
+      5000,
+      'zsteal banner persists after extra load',
+    );
+    check(
+      'bridge-extra-load-keeps-bridge-disabled',
+      !afterSecondNavLog.events.some((e) => e.type === 'event' && e.payload?.kind === 'after_nav_nonce'),
+      `kinds=${afterSecondNavLog.events.filter((e) => e.type === 'event').map((e) => e.payload?.kind).join(',')}`,
     );
     await page.eval(`window.fetch = window.__origFetchForBridge; true`);
 

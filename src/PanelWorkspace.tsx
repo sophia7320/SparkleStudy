@@ -71,6 +71,9 @@ export function PanelWorkspace({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const initSentRef = useRef(false);
   const bridgeNonceRef = useRef<string | null>(null);
+  const bridgePortRef = useRef<MessagePort | null>(null);
+  const bridgeBootRef = useRef(false);
+  const loadSeenRef = useRef(false);
   const bridgeReadyRef = useRef(false);
   const bridgeGenRef = useRef(0);
   const navigatedRef = useRef(false);
@@ -108,11 +111,26 @@ export function PanelWorkspace({
     [postCaptureReply],
   );
 
+  const closeBridgePort = useCallback(() => {
+    const port = bridgePortRef.current;
+    bridgePortRef.current = null;
+    if (!port) return;
+    port.onmessage = null;
+    try {
+      port.close();
+    } catch {
+      // already closed
+    }
+  }, []);
+
   const resetBridge = useCallback(
     (pendingError = 'panel_reloaded') => {
       bridgeGenRef.current += 1;
       replyPendingRaster(pendingError);
+      closeBridgePort();
       bridgeNonceRef.current = null;
+      bridgeBootRef.current = false;
+      loadSeenRef.current = false;
       bridgeReadyRef.current = false;
       navigatedRef.current = false;
       loadedOnceRef.current = false;
@@ -120,13 +138,66 @@ export function PanelWorkspace({
       pendingBridgeRef.current = [];
       initSentRef.current = false;
     },
-    [replyPendingRaster],
+    [replyPendingRaster, closeBridgePort],
   );
 
-  const sendToPanel = useCallback((msg: Record<string, unknown>) => {
-    if (navigatedRef.current || !loadedOnceRef.current || !bridgeNonceRef.current) return;
-    iframeRef.current?.contentWindow?.postMessage(msg, '*');
+  // Immediate capability: R-01 navigation invalidates the private port and every pending reply.
+  const markNavigated = useCallback(() => {
+    if (navigatedRef.current) return;
+    navigatedRef.current = true;
+    bridgeGenRef.current += 1;
+    bridgeReadyRef.current = false;
+    initSentRef.current = false;
+    pendingBridgeRef.current = [];
+    bridgeNonceRef.current = null;
+    closeBridgePort();
+    replyPendingRaster('panel_navigated');
+    logBridge('iframe navigated; bridge disabled');
+    setError('面板已导航到其他页面或意外重载，桥接已停用；请点击「重载」恢复面板。');
+  }, [closeBridgePort, replyPendingRaster, logBridge]);
+
+  const sendToPanel = useCallback((msg: Record<string, unknown>, requireReady = false) => {
+    if (
+      navigatedRef.current ||
+      !loadedOnceRef.current ||
+      !bridgeBootRef.current ||
+      !bridgeNonceRef.current ||
+      (requireReady && !bridgeReadyRef.current)
+    ) {
+      return false;
+    }
+    const port = bridgePortRef.current;
+    if (!port) return false;
+    try {
+      port.postMessage(msg);
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
+
+  const armLoaded = useCallback(() => {
+    if (
+      navigatedRef.current ||
+      loadedOnceRef.current ||
+      !loadSeenRef.current ||
+      !bridgeBootRef.current ||
+      preLoadReadyRef.current
+    ) {
+      return;
+    }
+    loadedOnceRef.current = true;
+    if (!initSentRef.current) {
+      initSentRef.current = true;
+      sendToPanel({
+        v: 1,
+        ns: 'ss',
+        type: 'init',
+        payload: { panelId: activePathRef.current, theme: themeRef.current, data: null },
+      });
+    }
+    sendToPanel({ v: 1, ns: 'ss', type: 'theme.change', payload: { theme: themeRef.current } });
+  }, [sendToPanel]);
 
   const refreshList = useCallback(async () => {
     const b = baseRef.current;
@@ -297,7 +368,10 @@ export function PanelWorkspace({
       }
       pendingRasterRef.current.add(requestId);
       logBridge(`capture.rasterizer request ${requestId.slice(0, 12)}`);
-      sendToPanel({ v: 1, ns: 'ss', type: 'capture', id: requestId, payload: { id: requestId } });
+      if (!sendToPanel({ v: 1, ns: 'ss', type: 'capture', id: requestId, payload: { id: requestId } }, true)) {
+        pendingRasterRef.current.delete(requestId);
+        await postCaptureReply({ request_id: requestId, ok: false, error: 'panel_navigated' });
+      }
     },
     [logBridge, postCaptureReply, sendToPanel],
   );
@@ -356,7 +430,7 @@ export function PanelWorkspace({
             ) {
               return;
             }
-            sendToPanel({ v: 1, ns: 'ss', type: 'fetch.reply', id, payload: { id, ...body } });
+            sendToPanel({ v: 1, ns: 'ss', type: 'fetch.reply', id, payload: { id, ...body } }, true);
           };
           if (!b || !path) {
             reply({ ok: false, error: { code: 'E_FETCH', message: 'sidecar not ready' } });
@@ -425,7 +499,8 @@ export function PanelWorkspace({
     [logBridge, postCaptureReply, sendToPanel],
   );
 
-  // Bridge: listen for iframe postMessage. Only messages from the current iframe with the per-render nonce are accepted.
+  // Bridge: window messages only carry the one-time boot (which transfers the private port) and a
+  // navigating notice; all privileged bridge traffic must arrive on the port bound at boot.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current;
@@ -435,11 +510,35 @@ export function PanelWorkspace({
       if (!nonce) return;
       const data = event.data as BridgeMessage | null;
       if (!data || typeof data !== 'object' || data.nonce !== nonce) return;
-      handleBridgeMessage(data);
+      if (data.v !== 1 || data.ns !== 'ss' || typeof data.type !== 'string') return;
+      if (data.type === 'navigating') {
+        markNavigated();
+        return;
+      }
+      if (data.type !== 'boot' || bridgeBootRef.current) return;
+      const port = event.ports?.[0];
+      if (!port) return;
+      const gen = bridgeGenRef.current;
+      bridgeBootRef.current = true;
+      bridgePortRef.current = port;
+      port.onmessage = (ev: MessageEvent) => {
+        if (bridgeGenRef.current !== gen || navigatedRef.current || bridgePortRef.current !== port) return;
+        const msg = ev.data as BridgeMessage | null;
+        if (!msg || typeof msg !== 'object' || msg.v !== 1 || msg.ns !== 'ss' || typeof msg.type !== 'string') {
+          return;
+        }
+        if (msg.nonce !== nonce) return;
+        if (msg.type === 'navigating') {
+          markNavigated();
+          return;
+        }
+        handleBridgeMessage(msg);
+      };
+      armLoaded();
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [handleBridgeMessage]);
+  }, [handleBridgeMessage, markNavigated, armLoaded]);
 
   // Sidecar SSE: panel events + capture requests.
   useEffect(() => {
@@ -489,29 +588,13 @@ export function PanelWorkspace({
 
   const iframeLoaded = () => {
     if (navigatedRef.current) return;
-    if (loadedOnceRef.current || preLoadReadyRef.current) {
-      navigatedRef.current = true;
-      bridgeGenRef.current += 1;
-      bridgeNonceRef.current = null;
-      bridgeReadyRef.current = false;
-      initSentRef.current = false;
-      pendingBridgeRef.current = [];
-      replyPendingRaster('panel_navigated');
-      logBridge('iframe navigated; bridge disabled');
-      setError('面板已导航到其他页面或意外重载，桥接已停用；请点击「重载」恢复面板。');
+    // Any second load, or a load after a pre-load ready/forged state, means the original document was replaced.
+    if (loadSeenRef.current || loadedOnceRef.current || preLoadReadyRef.current) {
+      markNavigated();
       return;
     }
-    loadedOnceRef.current = true;
-    if (!initSentRef.current) {
-      initSentRef.current = true;
-      sendToPanel({
-        v: 1,
-        ns: 'ss',
-        type: 'init',
-        payload: { panelId: activePathRef.current, theme: themeRef.current, data: null },
-      });
-    }
-    sendToPanel({ v: 1, ns: 'ss', type: 'theme.change', payload: { theme: themeRef.current } });
+    loadSeenRef.current = true;
+    armLoaded();
   };
 
   const save = async () => {
