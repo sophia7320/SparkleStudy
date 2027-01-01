@@ -286,7 +286,7 @@ async function main() {
       qSince.length === 1 &&
       qSince[0].id === fe2.id &&
       qLimit.length === 1 &&
-      qLimit[0].id === fe1.id &&
+      qLimit[0].id === fe2.id &&
       qFrom.length >= 1 &&
       qFrom.every((e) => Date.parse(e.ts) >= Date.parse(e2Ts)) &&
       qTo.length === 1 &&
@@ -296,6 +296,156 @@ async function main() {
     `all=${qAll.length} root=${qRoot.length} kind=${qKind.length} since=${qSince.length} limit=${qLimit.length} from=${qFrom.length} to=${qTo.length}`,
   );
   filterHost.shutdown();
+
+  // ---------- system prompt file cap checks (in-process) ----------
+  const capAppdata = path.join(rootDir, 'cap-appdata');
+  const capWs = path.join(rootDir, 'cap-ws');
+  const capHost = new Host({ configDir: capAppdata });
+  await capHost.init();
+  await capHost.workspaceUse({ path: capWs });
+  fs.mkdirSync(path.join(capWs, 'math'), { recursive: true });
+  fs.writeFileSync(path.join(capWs, 'AGENTS.md'), '# AGENTS\nCAP_SMALL_AGENTS\n', 'utf8');
+  fs.writeFileSync(path.join(capWs, 'SOUL.md'), '# SOUL\nCAP_SMALL_SOUL\n', 'utf8');
+  fs.writeFileSync(path.join(capWs, 'preferences.md'), '# PREF\nCAP_SMALL_PREFS\n', 'utf8');
+  fs.writeFileSync(path.join(capWs, 'math', 'STRUCTURE.md'), '# layout\nCAP_SMALL_STRUCTURE\n', 'utf8');
+  const capCfg0 = capHost.configGet();
+  const promptSmall = capHost.buildSystemPrompt('math');
+  check(
+    'prompt-cap-under-limit',
+    capCfg0.prompt_max_file_chars === 16000 &&
+      promptSmall.includes('CAP_SMALL_AGENTS') &&
+      promptSmall.includes('CAP_SMALL_SOUL') &&
+      promptSmall.includes('CAP_SMALL_PREFS') &&
+      promptSmall.includes('CAP_SMALL_STRUCTURE') &&
+      !promptSmall.includes('内容已截断'),
+    `cap=${capCfg0.prompt_max_file_chars} len=${promptSmall.length}`,
+  );
+  const bigAgents = `AGENTS_HEAD_MARKER\n${'x'.repeat(17000)}\nAGENTS_TAIL_MARKER\n`;
+  fs.writeFileSync(path.join(capWs, 'AGENTS.md'), bigAgents, 'utf8');
+  const promptDefaultCap = capHost.buildSystemPrompt('math');
+  check(
+    'prompt-cap-truncate-marker',
+    promptDefaultCap.includes('AGENTS_HEAD_MARKER') &&
+      !promptDefaultCap.includes('AGENTS_TAIL_MARKER') &&
+      promptDefaultCap.includes('内容已截断') &&
+      promptDefaultCap.includes('16000') &&
+      promptDefaultCap.includes('fs_read') &&
+      promptDefaultCap.includes('CAP_SMALL_SOUL') &&
+      promptDefaultCap.includes('CAP_SMALL_STRUCTURE'),
+    `len=${promptDefaultCap.length}`,
+  );
+  const capCfgUpdated = await capHost.configUpdate({ prompt_max_file_chars: 2000 });
+  const promptCustomCap = capHost.buildSystemPrompt('math');
+  const promptBadLow = await rpcErrorCode(
+    (async () => capHost.configUpdate({ prompt_max_file_chars: 999 }))(),
+  );
+  const promptBadHigh = await rpcErrorCode(
+    (async () => capHost.configUpdate({ prompt_max_file_chars: 200001 }))(),
+  );
+  const promptBadType = await rpcErrorCode(
+    (async () => capHost.configUpdate({ prompt_max_file_chars: '2000' }))(),
+  );
+  check(
+    'prompt-cap-config',
+    capCfgUpdated.prompt_max_file_chars === 2000 &&
+      promptCustomCap.includes('AGENTS_HEAD_MARKER') &&
+      !promptCustomCap.includes('AGENTS_TAIL_MARKER') &&
+      promptCustomCap.includes('2000') &&
+      promptCustomCap.includes('内容已截断') &&
+      promptBadLow === 'E_INVALID_ARG' &&
+      promptBadHigh === 'E_INVALID_ARG' &&
+      promptBadType === 'E_INVALID_ARG',
+    `cap=${capCfgUpdated.prompt_max_file_chars} low=${promptBadLow} high=${promptBadHigh} type=${promptBadType}`,
+  );
+  capHost.shutdown();
+
+  // ---------- event log rotation + cross-archive paginated query (in-process) ----------
+  const rotAppdata = path.join(rootDir, 'rot-appdata');
+  const rotWs = path.join(rootDir, 'rot-ws');
+  const rotHost = new Host({ configDir: rotAppdata });
+  await rotHost.init();
+  await rotHost.workspaceUse({ path: rotWs });
+  const rotCfg0 = rotHost.configGet();
+  const rotCfgSet = await rotHost.configUpdate({ events_max_bytes: 400 });
+  const badEventsLow = await rpcErrorCode((async () => rotHost.configUpdate({ events_max_bytes: 0 }))());
+  const badEventsType = await rpcErrorCode((async () => rotHost.configUpdate({ events_max_bytes: '400' }))());
+  const totalRot = 30;
+  const appendedIds = [];
+  for (let i = 0; i < totalRot; i += 1) {
+    appendedIds.push(
+      rotHost.eventAppend({ subject: 'math', kind: 'k', payload: { i, pad: 'x'.repeat(60) } }).id,
+    );
+  }
+  const rotSparkel = path.join(rotWs, 'math', '.sparkel');
+  const rotArchiveDir = path.join(rotSparkel, 'events');
+  const archiveNames = fs.existsSync(rotArchiveDir)
+    ? fs.readdirSync(rotArchiveDir).filter((name) => name.endsWith('.jsonl'))
+    : [];
+  const currentEvents = readEvents(rotWs, 'math');
+  const archiveIds = [];
+  let archiveValid = true;
+  for (const name of archiveNames) {
+    const lines = fs
+      .readFileSync(path.join(rotArchiveDir, name), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim());
+    try {
+      for (const line of lines) archiveIds.push(JSON.parse(line).id);
+    } catch {
+      archiveValid = false;
+    }
+  }
+  check(
+    'events-rotation-files',
+    rotCfg0.events_max_bytes === 2000000 &&
+      rotCfgSet.events_max_bytes === 400 &&
+      badEventsLow === 'E_INVALID_ARG' &&
+      badEventsType === 'E_INVALID_ARG' &&
+      archiveNames.length >= 2 &&
+      archiveNames.every((name) => /^archive-.+-\d+\.jsonl$/.test(name)) &&
+      archiveValid &&
+      archiveIds.length + currentEvents.length === totalRot &&
+      archiveIds.length > 0 &&
+      currentEvents.length > 0 &&
+      currentEvents.length < totalRot &&
+      fs.existsSync(path.join(rotSparkel, 'events.jsonl')),
+    `archives=${archiveNames.length} archived=${archiveIds.length} current=${currentEvents.length}`,
+  );
+  const rotAll = rotHost.eventQuery({ subject: 'math', limit: 1000 }).events;
+  const expectedNewestFirst = [...appendedIds].reverse();
+  check(
+    'events-query-cross-archive-order',
+    rotAll.length === totalRot &&
+      rotAll.map((e) => e.id).join(',') === expectedNewestFirst.join(',') &&
+      rotAll[0].payload.i === totalRot - 1 &&
+      rotAll[totalRot - 1].payload.i === 0 &&
+      archiveIds.includes(rotAll[0].id) === false &&
+      rotAll.some((e) => archiveIds.includes(e.id)),
+    `len=${rotAll.length} first=${rotAll[0]?.payload?.i} last=${rotAll[totalRot - 1]?.payload?.i}`,
+  );
+  const pageSize = 7;
+  const pages = [];
+  for (let offset = 0; offset < totalRot; offset += pageSize) {
+    pages.push(rotHost.eventQuery({ subject: 'math', limit: pageSize, offset }).events);
+  }
+  const pagedIds = pages.flat().map((e) => e.id);
+  const emptyRes = rotHost.eventQuery({ subject: 'empty' }).events;
+  const emptyRoot = rotHost.eventQuery({}).events;
+  check(
+    'events-query-pagination',
+    pages.length === Math.ceil(totalRot / pageSize) &&
+      pages.every((page, idx) => page.length === (idx === pages.length - 1 ? totalRot % pageSize : pageSize)) &&
+      pagedIds.length === totalRot &&
+      new Set(pagedIds).size === totalRot &&
+      pagedIds.join(',') === expectedNewestFirst.join(',') &&
+      rotHost.eventQuery({ subject: 'math', limit: pageSize, offset: totalRot }).events.length === 0 &&
+      Array.isArray(emptyRes) &&
+      emptyRes.length === 0 &&
+      Array.isArray(emptyRoot) &&
+      emptyRoot.length === 0,
+    `pages=${pages.length} paged=${pagedIds.length} empty=${emptyRes.length}/${emptyRoot.length}`,
+  );
+  rotHost.shutdown();
 
   let sidecarA = null;
   let sidecarB = null;
@@ -326,6 +476,8 @@ async function main() {
         cfg0.workspace_dir === wsUsed.workspace_dir &&
         cfg0.theme === 'mocha' &&
         cfg0.font_size === 16 &&
+        cfg0.prompt_max_file_chars === 16000 &&
+        cfg0.events_max_bytes === 2000000 &&
         cfg0.limits?.upload_max_mb === 50 &&
         cfg0.providers &&
         typeof cfg0.providers === 'object',
@@ -354,6 +506,23 @@ async function main() {
         fontOutOfRange === 'E_INVALID_ARG' &&
         fontNotNumber === 'E_INVALID_ARG',
       `font_size=${cfgFont.font_size} outOfRange=${fontOutOfRange} notNumber=${fontNotNumber}`,
+    );
+    const cfgCaps = await A.ok('config.update', { prompt_max_file_chars: 12000, events_max_bytes: 500000 });
+    const cfgCapsRestored = await A.ok('config.update', {
+      prompt_max_file_chars: 16000,
+      events_max_bytes: 2000000,
+    });
+    const badPromptCap = await rpcErrorCode(A.ok('config.update', { prompt_max_file_chars: 500 }));
+    const badEventsMax = await rpcErrorCode(A.ok('config.update', { events_max_bytes: 0 }));
+    check(
+      'config-prompt-events-fields',
+      cfgCaps.prompt_max_file_chars === 12000 &&
+        cfgCaps.events_max_bytes === 500000 &&
+        cfgCapsRestored.prompt_max_file_chars === 16000 &&
+        cfgCapsRestored.events_max_bytes === 2000000 &&
+        badPromptCap === 'E_INVALID_ARG' &&
+        badEventsMax === 'E_INVALID_ARG',
+      `prompt=${cfgCaps.prompt_max_file_chars} events=${cfgCaps.events_max_bytes} badPrompt=${badPromptCap} badEvents=${badEventsMax}`,
     );
     check(
       'config-update-merge',

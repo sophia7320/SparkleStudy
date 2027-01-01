@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSubject } from './events.mjs';
 
+export const DEFAULT_PROMPT_MAX_FILE_CHARS = 16000;
+
 const ROOT_FILES = ['AGENTS.md', 'SOUL.md', 'preferences.md'];
 
 function readIfFile(abs) {
@@ -13,11 +15,19 @@ function readIfFile(abs) {
   return null;
 }
 
+function injectContent(abs, rel, maxFileChars) {
+  const content = readIfFile(abs);
+  if (content === null) return null;
+  if (content.length <= maxFileChars) return content.replace(/\s+$/, '');
+  return `${content.slice(0, maxFileChars)}\n\n[内容已截断：超过 ${maxFileChars} 字符上限，完整内容可用 fs_read 读取 ${rel}]`;
+}
+
 /**
  * Assemble the chat system prompt at run start: base instructions + optional root files
  * (AGENTS.md, SOUL.md, preferences.md) + optional <subject>/STRUCTURE.md.
+ * Each injected file is capped at maxFileChars; longer files get a truncation marker.
  */
-export function buildSystemPrompt(root, rawSubject) {
+export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PROMPT_MAX_FILE_CHARS } = {}) {
   const subject = resolveSubject(root, rawSubject);
   const lines = [
     '# SparkelStudy 学习助手',
@@ -34,12 +44,13 @@ export function buildSystemPrompt(root, rawSubject) {
     '- 其余工具（资源锁、面板、子代理、素材、git）按其说明使用。',
   ];
   for (const name of ROOT_FILES) {
-    const content = readIfFile(path.join(root, name));
-    if (content !== null) lines.push('', `## ${name}`, '', content.replace(/\s+$/, ''));
+    const content = injectContent(path.join(root, name), name, maxFileChars);
+    if (content !== null) lines.push('', `## ${name}`, '', content);
   }
   if (subject) {
-    const structure = readIfFile(path.join(root, subject, 'STRUCTURE.md'));
-    if (structure !== null) lines.push('', `## ${subject}/STRUCTURE.md`, '', structure.replace(/\s+$/, ''));
+    const rel = `${subject}/STRUCTURE.md`;
+    const structure = injectContent(path.join(root, subject, 'STRUCTURE.md'), rel, maxFileChars);
+    if (structure !== null) lines.push('', `## ${rel}`, '', structure);
   }
   return lines.join('\n');
 }

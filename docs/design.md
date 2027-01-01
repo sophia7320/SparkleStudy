@@ -58,13 +58,14 @@ logs/sidecar.log
     ...                                # 其余全部由 AI 组织：笔记/题目/掌握度/panel 代码等
     .sparkel/                          # 宿主保留的本机数据（固定内部结构）
       events.jsonl                     # 宿主 + AI append-only 事件日志（git 忽略）
+      events/archive-<ts>-<seq>.jsonl  # 轮转归档事件日志（git 忽略）
       meta/<relpath_hash>.json         # 资源元数据（writing/version/updated_at/writer）（git 忽略）
       uploads/<asset_id>.<ext>         # 上传原始素材（git 跟踪）
       extracts/<asset_id>/meta.json    # 抽取缓存：kind/page_count/status（git 忽略）
       extracts/<asset_id>/p<NNN>.txt
 ```
 - 资源元数据按顶层路径归属：根文件写 `<workspace>/.sparkel/meta/<sha256(relpath)>.json`，科目内文件写 `<subject>/.sparkel/meta/<sha256(relpath)>.json`。
-- 默认 `.gitignore`：`**/.sparkel/events.jsonl`、`**/.sparkel/meta/`、`**/.sparkel/extracts/`（带 `**/` 前缀，匹配根及各级科目目录下的 `.sparkel/`）；跟踪所有 AI/用户文件与 `.sparkel/uploads/`。
+- 默认 `.gitignore`：忽略 `**/.sparkel/events.jsonl`、`**/.sparkel/events*.jsonl`、`**/.sparkel/events/`、`**/.sparkel/meta/`、`**/.sparkel/extracts/`（带 `**/` 前缀，匹配根及各级科目目录下的 `.sparkel/`；gitignore 不支持花括号展开，故逐条列出）；跟踪所有 AI/用户文件与 `.sparkel/uploads/`。
 - 张力解决：**宿主硬编码的保留目录仅为根及科目目录下的 `.sparkel/`**（系统产生的事实数据：自动事件、上传原件、抽取缓存、资源元数据）；其余一律 AI 自组织，并在每个科目 `STRUCTURE.md` 中说明（含 `.sparkel/` 用途、panel 代码路径、掌握度判断文件位置）。
 - 可见性：用户界面可列出并读取工作区全部文件（含根及科目目录下的 `.sparkel/`）；`.sparkel/` 内容在 UI 中只读，`.git/` 始终隐藏且不可读。AI 文件工具（`fs_*`）仍禁止访问 `.sparkel/`、`.git/`（§4）。
 - 面板代码存放在工作区内 AI 选定路径（STRUCTURE.md 说明布局；清单以工作区 `*.html` 扫描为准），不走 `.sparkel/`。
@@ -99,7 +100,7 @@ logs/sidecar.log
 | `task` | `prompt`, `name?`, `context_files?:[path]`, `grants?:[lease_id]`, `wait?: true` | `subagent_id`, `status`, `result?`, `events?` |
 | `task_status` / `task_wait` / `task_cancel` | `subagent_id` / `ids, timeout_ms` | `status`, `result`, `error?` |
 | `event_append` | `subject`, `kind`, `payload` | `id`, `ts`（actor 固定 `"ai"`） |
-| `event_query` | `subject`, `since_id?`, `kind?`, `from_ts?`, `to_ts?`, `limit?: 100` | `events:[...]` |
+| `event_query` | `subject`, `since_id?`, `kind?`, `from_ts?`, `to_ts?`, `limit?: 100`, `offset?: 0` | `events:[...]`（读取当前日志 + `.sparkel/events/` 归档，最新在前） |
 | `asset_list` | `subject?` | `assets:[{asset_id, name, mime, kind, size, extract_status, page_count?, subject?}]`（`extract_status`：`ok\|partial\|no_text\|missing\|none`） |
 | `asset_read` | `asset_id`, `page?: n`, `page_range?:[a,b]` | 文本/图片内容块 + 引用标记 `[asset:<id>#pN]`；`kind:"pdf"` 返回对应页文本 |
 | `git_status` | 无 | `staged:[path]`, `modified:[path]`, `untracked:[path]` |
@@ -117,7 +118,7 @@ logs/sidecar.log
 - 面板：`panel_list`、`panel_get`、`panel_edit`、`panel_save`、`panel_reload`、`panel_render`、`panel_theme`、`panel_bridge`、`panel_events`、`panel_capture`、`panel_capture_reply`。
 - 素材：`asset.upload`、`asset_list`、`asset_read`。
 - git：`git_status`、`git_diff`、`git_log`、`git_commit`。
-- 事件：`events.query`（复用 `event_query` 逻辑，参数 `subject?`、`kind?`、`limit?` 默认 100、`since_id?`、`from_ts?`、`to_ts?`）→ `{events:[{id,ts,subject,kind,actor,source,payload}]}`；`subject` 缺省查根事件日志。
+- 事件：`events.query`（复用 `event_query` 逻辑，参数 `subject?`、`kind?`、`limit?` 默认 100、`offset?` 默认 0、`since_id?`、`from_ts?`、`to_ts?`）→ `{events:[{id,ts,subject,kind,actor,source,payload}]}`，读取当前日志 + 归档日志并统一最新在前分页；`subject` 缺省查根事件日志。
 
 **资源语义**：
 - 写独占：租约带心跳（宿主每 10s 续期），**60s 无续期自动释放**；持有者崩溃/取消时租约随 run 结束释放。`writer` 取值：主 run 为 `run-<task_id>`（run 级），子代理为 `subagent_id`。
@@ -136,7 +137,8 @@ logs/sidecar.log
 ```
 - 宿主自动记录范围与 kind：`panel.state`、`panel.event`、`panel.error`（面板桥 `state`/`event`/`error` 消息，payload 含 panel_path/type/payload，actor=`user`、source=`panel`，写入面板所属 subject 的 `events.jsonl`，根级面板写根 `.sparkel/events.jsonl`）、`chat.message`（用户/助手消息落盘后摘要，payload 含 role/summary/message_id/run_id/conversation_id）、`system.upload`（上传；subject 缺省写根 `.sparkel/events.jsonl`）、`system.save`（文件写入/删除，payload 含 path/version/actor，删除附 `deleted:true`；写入对应 subject 或根日志）、`system.preference_edit`、`system.root_file_edit`、`system.panel_saved`（`panel_save` 成功，payload 含 panel_path/version/actor；写面板所属 subject 或根日志）、`system.event_deleted`。
 - AI 补记：`event_append`（actor=`ai`）。同一日志，追加锁由单进程内存串行保证。
-- 查询：`event_query`（返回上述结构）；日志轮转不做（v1 追加即可），单文件达到 64MB 后提示。
+- 轮转：每次追加前检查当前 `events.jsonl` 大小；若超过配置 `events_max_bytes`（默认 2,000,000 字节），将其改名为 `.sparkel/events/archive-<ts>-<seq>.jsonl`（新建 `events/` 目录，`<ts>` 为 ISO 时间戳的文件名安全形式，`<seq>` 自 1 递增避免同名），随后新建 `events.jsonl` 继续写入。宿主与 AI 的全部事件写入共用同一轮转逻辑。
+- 查询：`event_query` 与 RPC `events.query` 行为一致：读取当前日志与 `.sparkel/events/` 下全部归档，按追加顺序聚合后以最新在前返回；支持 `kind`、`since_id`、`from_ts`、`to_ts` 过滤与 `limit`（默认 100，上限 1000）+ `offset` 分页；无事件时返回空数组。日志不清空旧事件。
 - 用户查看/修改/删除：UI 事件浏览（只读列表）仅提供查看；单条删除写 `system.event_deleted` 墓碑行（删除语义与分页见 §14）。判断层文件在文件导航中可直接编辑/删除（因是普通文件）。
 
 **判断层**：AI 自组织文件（位置写入 STRUCTURE.md；默认建议 `<subject>/mastery.json`，仅为默认示例非固定约定）。结构由 AI 自定；宿主仅约定读取工具的通用能力就是 `fs_read/fs_write`。建议字段（非强制）：`{ "knowledge_points": [{ "id", "path":["函数","导数"], "level":0-100, "confidence":0-1, "label?", "notes?", "evidence":["evt_..."], "updated_at" }] }`。覆盖写 = 仅最新状态；git 历史自然保留旧版本文件，但掌握度接口与读取只看最新状态（无历史查询）。用户删除/修改直接改文件；宿主不解释其语义，仅在下一次 AI `fs_read` 时可见。
@@ -177,7 +179,7 @@ logs/sidecar.log
 - **pi-durable 约定**：存储用 `openNodeJsonlStorage(appdata/sessions, BACKGROUND_CONTEXT, { fsync: true })`（JSONL + fsync）；Harness 与子代理 API 统一传 `BACKGROUND_CONTEXT`。启动调用 `harness.resume()` 恢复未完成 run；run 每步 commit 仅作会话恢复用；工具结果记录在 durable 条目中，恢复时跳过已完成步骤（只读工具标记 `replay: 'safe'`；`task` 非 replay-safe，见 §7）。审批门：pi 无内建权限引擎，宿主实现唯一审批门 = 工具中间件（路径边界/租约/上限），默认拒绝工作区外一切操作；高危确认（如 `fs_delete`、覆盖 `AGENTS.md/SOUL.md/preferences.md`）是否启用见 §14（v1 默认不弹窗，靠事件日志可追溯）。
 - **子代理持久化**：单次 `api.commit` 事务内 `tx.createTask(SubagentAnchorTask, { subagent_id }, { ownership: { kind: "conversation" }, conversationId: parentConversationId, background: true })` → `tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } })` → `configure(tx, child.id, { maxTurns: max_steps, model? })`；取消经 `harness.abortTask(anchorTaskId, BACKGROUND_CONTEXT)` 级联；usage 读 `harness.snapshot(UsageDoc, conversationId, BACKGROUND_CONTEXT)`。
 - **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
-- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。提示词每次运行前重建。
+- **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
 - **会话模型**：每个科目（根用 `.`）可拥有多个会话（科目 1:N 会话），每个会话是一个独立的 pi-durable conversation（根科目首个会话复用 durable root conversation 以兼容旧数据，其余经 `harness.createConversation({ownership:{kind:"ownerless"}})` 创建，agent 配置含 chat 扩展/工具/模型/maxTurns）。科目 ↔ conversation 列表及 `active_conversation_id` 存 appdata `chat-sessions.json`，重启后保留；首次访问某科目时懒创建默认会话。run/history/reset 以 conversation_id 为准，system prompt 仍按该会话所属科目（或请求传入的 subject 校验）重建。每个会话独立 watch 归一化、独立 run 状态与待发队列；不同会话的 run 可并行，cancel 按 run_id 只中止所属会话及其子代理。
 - **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`、`conversation_id`、`subject?`）：
   - `run.started {run_id, subject, model}`
@@ -214,7 +216,7 @@ logs/sidecar.log
 
 ## 11. 配置与密钥
 
-- `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", font_size:16, limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`font_size` 为界面字号（px，数值 12–22，默认 16），由设置弹窗经 `config.update` 修改；缺省或越界值读取时回落默认 16，`config.update` 传入范围外值返回 `E_INVALID_ARG`。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入 config（固定默认 50，§7）。`asset.upload` RPC 的 HTTP body 上限 72MB。
+- `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", font_size:16, prompt_max_file_chars:16000, events_max_bytes:2000000, limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`font_size` 为界面字号（px，数值 12–22，默认 16），由设置弹窗经 `config.update` 修改；缺省或越界值读取时回落默认 16，`config.update` 传入范围外值返回 `E_INVALID_ARG`。`prompt_max_file_chars` 为系统提示词单文件字符上限（整数 1000–200000，默认 16000；`config.get` 可见，`config.update` 可改，越界/非整数返回 `E_INVALID_ARG`，读取到非法持久化值时回落默认）。`events_max_bytes` 为事件日志轮转阈值（整数 1–1,000,000,000 字节，默认 2,000,000；`config.get`/`config.update` 同上校验）。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入 config（固定默认 50，§7）。`asset.upload` RPC 的 HTTP body 上限 72MB。
 - 密钥：v1 默认 `secrets.json`（0600，不入手工 git，工作区外）；`api_key_env` 支持从环境变量读取优先。OS keyring 作为增强候选（细节见 §14）。
 - 主题：Catppuccin Mocha（深）/ Latte（浅）CSS 变量，`<html data-theme>` 切换，iframe `theme.change` 同步；面板模板注入 `--ctp-*` 变量。
 - `providers.list` RPC 返回 `[{ id, name, models: [{ id, name }] }]`（pi-ai 内置 provider/model 目录，过滤无模型的 provider）。
@@ -225,7 +227,7 @@ logs/sidecar.log
 - git：所有 git 操作在宿主进程内单队列串行；无仓库/命令失败返回 `E_GIT`（`data.stderr` 摘要）；git 工具受路径边界约束，仅操作工作区仓库。
 - 租约心跳 10s，TTL 60s；进程崩溃后 meta 中残留 `writing` 在下次启动清理为 `null`，`.tmp` 转 orphan。
 - 取消：run 取消信号经 Harness abort（`harness.abortTask` / `root.abort`）→ 中断工具、释放租约（未保存面板草稿保留）；已完成的原子提交不回滚。
-- 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；事件单文件 64MB。
+- 上限：单工具结果 64KB 截断；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；系统提示词单文件 `prompt_max_file_chars`（默认 16000）；事件日志按 `events_max_bytes`（默认 2,000,000 字节）轮转归档。
 - 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 工具只能访问工作区（`.sparkel`/`.git` 对 AI 工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB。
 - 无系统级沙箱执行 AI 代码：面板只跑在 iframe 内；其他代码执行留待后置工具箱。
 
@@ -241,13 +243,13 @@ POC 1–6 已跑通。
 3. **面板读写与截图**（已通过）：AI 写 HTML→iframe 实时渲染；`panel_edit` 热重载；`state`/`event` 桥接消息与 `events.jsonl` 落盘；CSP 确认阻断外网；保存→版本+1、重载回 committed；面板清单扫描工作区 `*.html`；`panel_capture`：Linux WebKitGTK 隐藏窗口快照不可用（已验证），回落注入式 rasterizer 出图（含 canvas/表单/滚动），超限重试 1280→960→720、base64 <2MB，失败回落 state JSON + `image_unavailable`。
 4. **子代理**（已通过）：`task` 并行 2 个子代理、嵌套 1 层；取消父级联取消；租约授予后子代理写、归还；结果回收为父工具结果；子会话仅推 `subagent.status`。
 5. **摄入**（已通过）：上传 PDF 用 pdfjs-dist legacy build 抽取分页文本（`p001` 起，状态 `ok|partial|no_text`）；上传图片作为 image tool result（含 `model_no_vision` 分支）；文本直读；引用标记显示；`asset_list` 含 `extract_status`/`page_count`；subject 缺省落根 `.sparkel`。
-6. **工作区与 git**（已通过）：首次启动选/建工作区 → `config.workspace_dir` 写入；非空目录返回 `E_CONFIRM_REQUIRED` 需确认；宿主 `git init` + 默认 `.gitignore`（`**/.sparkel/{events.jsonl,meta/,extracts/}` 被忽略，`.sparkel/uploads/` 与内容文件被跟踪）；已有仓库复用；AI 调 `git_commit` 成功、`git_status`/`git_diff`（指定 `commit` 返回该提交 patch）/`git_log` 可见；无 identity 时兜底生效；路径越界/无仓库返回 `E_GIT`；appdata 位于 `~/.local/share/com.sparkelstudy.app/`。
+6. **工作区与 git**（已通过）：首次启动选/建工作区 → `config.workspace_dir` 写入；非空目录返回 `E_CONFIRM_REQUIRED` 需确认；宿主 `git init` + 默认 `.gitignore`（`.sparkel/` 下 `events*.jsonl`、`events/`、`meta/`、`extracts/` 被忽略，`.sparkel/uploads/` 与内容文件被跟踪）；已有仓库复用；AI 调 `git_commit` 成功、`git_status`/`git_diff`（指定 `commit` 返回该提交 patch）/`git_log` 可见；无 identity 时兜底生效；路径越界/无仓库返回 `E_GIT`；appdata 位于 `~/.local/share/com.sparkelstudy.app/`。
 - **未验证风险**：Linux 隐藏 WebView 路径（WebKitGTK 隐藏窗口快照不可用，rasterizer 回落已验证）；macOS WKWebView / Windows WebView2 平台原生截图；真实 provider 的视觉与子代理（POC 以 faux provider 覆盖）；Tauri 文件选择器真实点选；`externalBin` 打包 Node sidecar。
 
 ## 14. 待定 / 需用户确认（开放问题；POC 验证项见 §13）
 
 1. 默认 `provider`/模型与密钥细节（文件 vs keyring vs 纯环境变量）。
-2. 单条事件删除语义（墓碑行 vs 禁止删除）与 `event_query` 是否需要分页游标。
+2. 单条事件删除语义（墓碑行 vs 禁止删除）。
 3. 扫描版 PDF 是否需要 OCR（v1 后置，依赖本机工具属“缺依赖”风险）。
 4. 面板外部资源代理白名单是否进入 v1 之后第一个版本。
 5. git 远端与推送是否需要（v1 仅本地仓库、由 AI 决定提交）。

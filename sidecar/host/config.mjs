@@ -2,6 +2,31 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fail } from './errors.mjs';
+import { DEFAULT_EVENTS_MAX_BYTES } from './events.mjs';
+import { DEFAULT_PROMPT_MAX_FILE_CHARS } from './prompt.mjs';
+
+const PROMPT_MAX_FILE_CHARS_MIN = 1000;
+const PROMPT_MAX_FILE_CHARS_MAX = 200000;
+const EVENTS_MAX_BYTES_MIN = 1;
+const EVENTS_MAX_BYTES_MAX = 1_000_000_000;
+
+function validPromptMaxFileChars(value) {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= PROMPT_MAX_FILE_CHARS_MIN &&
+    value <= PROMPT_MAX_FILE_CHARS_MAX
+  );
+}
+
+function validEventsMaxBytes(value) {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= EVENTS_MAX_BYTES_MIN &&
+    value <= EVENTS_MAX_BYTES_MAX
+  );
+}
 
 export function appDataDir(env = process.env) {
   if (env.SPARKEL_APPDATA) return path.resolve(env.SPARKEL_APPDATA);
@@ -17,6 +42,8 @@ export function defaultConfig() {
     workspace_dir: null,
     theme: 'mocha',
     font_size: 16,
+    prompt_max_file_chars: DEFAULT_PROMPT_MAX_FILE_CHARS,
+    events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
     limits: {
       max_subagents: 4,
       max_depth: 3,
@@ -82,6 +109,12 @@ export class ConfigStore {
       this.data.font_size >= 12 &&
       this.data.font_size <= 22;
     if (!fontOk) this.data.font_size = base.font_size;
+    if (!validPromptMaxFileChars(this.data.prompt_max_file_chars)) {
+      this.data.prompt_max_file_chars = base.prompt_max_file_chars;
+    }
+    if (!validEventsMaxBytes(this.data.events_max_bytes)) {
+      this.data.events_max_bytes = base.events_max_bytes;
+    }
     return this.data;
   }
 
@@ -140,6 +173,24 @@ export class ConfigStore {
         fail('E_INVALID_ARG', 'font_size must be a number between 12 and 22');
       }
       next.font_size = size;
+    }
+    if (patch.prompt_max_file_chars !== undefined) {
+      if (!validPromptMaxFileChars(patch.prompt_max_file_chars)) {
+        fail(
+          'E_INVALID_ARG',
+          `prompt_max_file_chars must be an integer between ${PROMPT_MAX_FILE_CHARS_MIN} and ${PROMPT_MAX_FILE_CHARS_MAX}`,
+        );
+      }
+      next.prompt_max_file_chars = patch.prompt_max_file_chars;
+    }
+    if (patch.events_max_bytes !== undefined) {
+      if (!validEventsMaxBytes(patch.events_max_bytes)) {
+        fail(
+          'E_INVALID_ARG',
+          `events_max_bytes must be an integer between ${EVENTS_MAX_BYTES_MIN} and ${EVENTS_MAX_BYTES_MAX}`,
+        );
+      }
+      next.events_max_bytes = patch.events_max_bytes;
     }
     if (patch.limits !== undefined) {
       if (typeof patch.limits !== 'object' || patch.limits === null || Array.isArray(patch.limits)) {
