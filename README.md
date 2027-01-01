@@ -59,6 +59,10 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 
 设置弹窗的「思考等级」下拉控制模型思考深度，可选 `off`（关）/ `minimal`（最低）/ `low`（低）/ `medium`（中，默认）/ `high`（高）/ `xhigh`（超高）/ `max`（最高），对应 `config.json` 的 `thinking_level`；非法值 `config.update` 返回 `E_INVALID_ARG`，缺省或非法持久化值读取时回落 `medium`。保存后从下一次 `chat.run` 起生效（根会话、已有会话、新建会话都会重新下发），子代理创建时继承当前配置值；模型不支持该等级时由 pi-ai 按模型能力降级或忽略（无推理能力的模型回落 `off`）。
 
+### 会话命名
+
+每个科目 1:N 会话的标题带来源 `title_source`（`default` / `auto` / `agent` / `user`），持久化在 appdata `chat-sessions.json`，`chat.sessions.list/create/rename` 返回 `title_source`，旧数据缺失或非法时读取为 `default`。新建会话为默认标题（根首个「默认会话」、其余「会话 N」，`default`）；用户可随时在聊天页顶部会话下拉旁点「重命名」内联编辑（预填当前标题，Enter 保存、Esc 取消，trim 后 1–80 字，非法输入内联报错，保存中禁用；成功后更新下拉并持久化，不切换当前会话、不打断流式输出），改名置 `user`；AI 可用 `chat_rename {title}` 为当前主聊天会话命名（`agent`，子代理会话调用返回 `E_INVALID_ARG`）。`user` 与 `agent` 标题不会被自动命名覆盖。自动命名：当默认标题会话（`default` 且标题形如默认标题）首个 completed run 结束并已有用户与助手消息时，在 run 结束后异步使用当前配置的 provider/model 单次调用生成简短标题（提示词要求不超过 20 字、只输出标题、不要引号/标点；结果清理引号与首尾标点、trim、超过 80 字截断），写回 `auto` 并推 SSE `chat.session.renamed`；调用失败或结果为空时静默保留默认标题，不阻塞 run；每个会话至多自动尝试一次（`title_attempted` 持久化）。
+
 ### 聊天 Markdown 渲染
 
 聊天助手消息支持 GFM（表格、任务列表、删除线、自动链接、脚注）、KaTeX 数学（`$...$`、`$$...$$`、`\(...\)`、`\[...\]`）、`rehype-highlight` 代码高亮与代码块复制/换行（`highlight.js` common 语言集），以及按需加载的 Mermaid（`securityLevel: strict`，失败回退源码）。原始 HTML 不渲染为标签；外链在独立新窗口打开（Tauri `onNewWindow` 白名单仅允许 HTTP/HTTPS，不导航主页面）；Markdown 图片仅支持工作区相对路径（经 `user_read` 读取为 data URL），远程图片默认不加载。`mermaid` 通过动态 import 拆为独立懒加载 chunk，不进入主包。
@@ -69,13 +73,14 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs` 与 `node sidecar/session-names-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
 - 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
 - 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
 - `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载。
 - `thinking-test.mjs` 覆盖 `thinking_level` 的默认/允许值/非法值/持久化与加载回落，以及 faux 请求实际携带的思考等级（根会话、已有会话、新建会话、子代理继承、改配置后下一次运行生效）；`thinking-e2e-test.mjs` 用 headless Chromium 验证设置弹窗控件、保存持久化与下一次运行生效。
 - `panel-canvas-e2e-test.mjs` 用 headless Chromium 驱动构建后的前端与真实 sidecar：在面板空白背景左键拖拽平移（无边界、负坐标内容可见）、交互元素上点击/拖拽不误平移、滚轮以鼠标位置为锚缩放并钳制 10%–800%、`window.sparkel.canvas` helper、平移/缩放后 `panel_capture` 像素与当前视口一致、旧简单流式面板仍渲染。
+- `session-names-test.mjs` 覆盖会话标题来源与默认规则、RPC 改名校验与用户来源保护、首轮后自动命名（faux 命名调用、仅一次、失败/空静默规则与清理截断）、`chat_rename` 工具（主会话成功、子代理拒绝、空/超长校验、`agent` 来源不被覆盖）、旧数据缺 `title_source` 兼容与重启持久化、`chat.session.renamed` SSE；`session-names-e2e-test.mjs` 用 headless Chromium 验证「重命名」按钮、内联输入（预填/Enter 保存/Esc 取消/空与超长报错）、刷新与切会话保留、主题切换下可见与自动命名实时更新下拉。
 - 聊天 Markdown 渲染的 headless Chromium（mock sidecar）检查结果与截图见 `verification/markdown-results.json` 与 `verification/markdown-*.png`。
 
 ## 发布构建
@@ -101,6 +106,7 @@ sidecar/
   bash-test.mjs                                   bash 工具测试脚本
   skill-test.mjs                                  内置技能机制测试脚本
   thinking-test.mjs, thinking-e2e-test.mjs        思考等级 sidecar 与 headless Chromium 端到端测试脚本
+  session-names-test.mjs, session-names-e2e-test.mjs  会话命名 sidecar 与 headless Chromium 端到端测试脚本
   knowledge-test.mjs, knowledge-e2e-test.mjs     知识点 sidecar 与 headless Chromium 端到端测试
   panel-canvas-e2e-test.mjs                      面板无限画布 headless Chromium 端到端测试
 src-tauri/                Tauri 2 Rust 壳（启动 sidecar、截图命令、打包配置与 Cargo.lock）

@@ -83,6 +83,37 @@ export function installChatFauxScript(faux) {
       reasoning: options?.reasoning ?? null,
     });
 
+    if (userText.startsWith('你是会话标题生成器')) {
+      if (userText.includes('AUTO_NAMING_EMPTY_TITLE')) return stop('「」。');
+      return stop('「自动标题测试」。');
+    }
+
+    if (userText.startsWith('RENAME_AGENT_EMPTY')) {
+      if (results.length === 0) return toolUse(fauxToolCall('chat_rename', { title: '   ' }));
+      return stop(`RENAME_RESULT:${results[0]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('RENAME_AGENT_LONG')) {
+      if (results.length === 0) return toolUse(fauxToolCall('chat_rename', { title: 'X'.repeat(81) }));
+      return stop(`RENAME_RESULT:${results[0]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('RENAME_AGENT|')) {
+      const title = userText.slice('RENAME_AGENT|'.length).trim();
+      if (results.length === 0) return toolUse(fauxToolCall('chat_rename', { title }));
+      return stop(`RENAME_RESULT:${results[0]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('RENAME_SUBAGENT')) {
+      if (results.length === 0) return toolUse(fauxToolCall('task', { prompt: 'RENAME_CHILD', name: 'rename-child' }));
+      return stop(`RENAME_SUBAGENT_RESULT:${results[0]?.text ?? ''}`);
+    }
+
+    if (userText.startsWith('RENAME_CHILD')) {
+      if (results.length === 0) return toolUse(fauxToolCall('chat_rename', { title: '子代理标题' }));
+      return stop(`RENAME_CHILD_RESULT:${results[0]?.text ?? ''}`);
+    }
+
     if (userText.startsWith('RISK_DELETE:')) {
       const target = userText.slice('RISK_DELETE:'.length).trim();
       if (results.length === 0) {

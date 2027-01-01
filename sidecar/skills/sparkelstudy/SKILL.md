@@ -20,7 +20,7 @@ description: SparkelStudy 软件介绍（界面、工作区数据、能力与工
 - 左侧栏：根文件入口（AGENTS.md / SOUL.md / preferences.md）、「事件（只读）」、科目列表、文件树（按 `/` 构造嵌套树，目录可展开；列出工作区文件，含根与各科目 `.sparkel/` 子树；`.git/` 隐藏且不可读；`.sparkel/` 与 `STRUCTURE.md` 在界面中只读）。
 - 主区三个标签页：「面板」「聊天」「知识点」，三个页面保持挂载、切换不丢状态。
   - 面板页：按当前科目列出该科目 `*.html` 面板（根级面板归「根（无科目）」）；面板标签显示版本号与未保存标记；工具栏有保存、重载、全屏；无面板时显示欢迎提示。每个面板是无限画布：在空白背景按住左键拖拽平移（无边界），滚轮以鼠标位置为锚缩放（10%–800%），交互元素（链接、按钮、输入、label、summary、`[contenteditable]`、`[role=button]` 等，以及带 `data-sparkel-interactive` 的元素）上正常点击/输入、不触发平移；平移/缩放只在当前 iframe 内存中，重载、保存或切换面板/科目后回到初始视图。
-  - 聊天页：顶部显示当前科目、会话下拉与「新建会话」（每个科目 1:N 会话，持久化上次选中项；会话带知识点元数据时显示知识点标记）；消息渲染 Markdown（GFM、KaTeX 数学公式）、可折叠工具调用块（名称、参数摘要、状态、结果摘要、图片结果）；支持附件上传与素材列表；输入区有发送/停止、「附件」和「引用文件夹」按钮（已引用文件夹以 chip 显示，可撤销）；AI 发起的高危操作会弹出确认对话框（批准/拒绝）。
+  - 聊天页：顶部显示当前科目、会话下拉、「重命名」与「新建会话」（每个科目 1:N 会话，持久化上次选中项；会话带知识点元数据时显示知识点标记）；「重命名」在头部内联编辑当前会话名（预填当前标题，Enter 保存、Esc 取消，trim 后 1–80 字）；消息渲染 Markdown（GFM、KaTeX 数学公式）、可折叠工具调用块（名称、参数摘要、状态、结果摘要、图片结果）；支持附件上传与素材列表；输入区有发送/停止、「附件」和「引用文件夹」按钮（已引用文件夹以 chip 显示，可撤销）；AI 发起的高危操作会弹出确认对话框（批准/拒绝）。
   - 知识点页：树（默认）/ 列表 / 图三种视图、搜索（statement / id / 标签）、标签过滤、「全部科目」开关、刷新按钮；状态行显示条数与跳过/无效路径/无效链接/层级降级计数；树视图以可展开/折叠的层级展示：分类路径目录节点与 `parent` 知识点嵌套子节点，分类/带子节点的知识点带箭头与 `aria-expanded`（点击或 Enter/Space 切换），搜索或标签过滤时保留命中项祖先并自动展开、未命中隐藏；每条知识点有三个操作：查看解释（`detail` 文件存在时）、打开展示页（`panel` 文件存在时）、问 AI（在该科目新建带知识点的会话并自动发送解释请求）；知识点显示出链/入链并标注悬空链接，图视图画节点、有向边与悬空节点。
 - 文件视图：根文件与普通文本文件可编辑保存（「保存」按钮）；`STRUCTURE.md`、`.sparkel/` 只读；允许删除的普通文件有「删除」按钮（UI 二次确认）；图片预览，其他二进制提示不可文本显示。
 - 设置弹窗：提供商、模型、API Key（留空保持现有密钥）、可选 Base URL、界面字号 12–22 px、思考等级（关 off / 最低 minimal / 低 low / 中 medium / 高 high / 超高 xhigh / 最高 max）、外部资源白名单（主机名或 `*.example.com`）。主题在顶栏切换；`confirm_high_risk` 在 `config.json` 中配置。
@@ -58,6 +58,7 @@ description: SparkelStudy 软件介绍（界面、工作区数据、能力与工
 - 子代理（`task` / `task_status` / `task_wait` / `task_cancel`）：通用子代理，不继承父对话；上下文只经 `prompt`、`context_files`（工作区文件）与 `grants`（转移父租约）传入；`wait:false` 可并行后用 `task_wait` 汇聚，最终结果作为父工具结果返回；允许嵌套，默认并发上限 `limits.max_subagents` 4、深度上限 `limits.max_depth` 3、单次 `max_steps` 默认 50。子代理不自动继承父的资源租约，写文件需显式授予租约或自行 `res_lock`；取消父 run 会级联取消；子代理状态只以 `subagent.status` 事件通知界面。
 - git（`git_status` / `git_diff` / `git_log` / `git_commit`）：仅操作工作区仓库，宿主内单队列串行；无仓库或失败返回 `E_GIT`；未配置 identity 时以 `SparkelStudy <sparkel@localhost>` 兜底；`git_commit` 默认提交全部变更，可用 `paths` 限定。
 - 内置技能（`skill_list` / `skill_read`）：只读列出与读取随软件打包的内置技能，包括本文件；`skill_read` 返回含 frontmatter 的完整 `SKILL.md` 文本；不存在任何创建、写入或修改技能的工具。
+- 会话命名（`chat_rename {title}`）：将当前主聊天会话标题设为 trim 后 1–80 字的 `title` 并标记 `title_source:"agent"`；仅主聊天会话可用，子代理调用返回 `E_INVALID_ARG`。可在合适时（如明确当前对话主题后）为当前会话取一个简短名字（建议不超过 20 字）。用户可随时在聊天页顶部「重命名」自行改名（`title_source:"user"`）；用户与 AI 命名的标题不会被自动命名覆盖。会话仍是默认标题（`default`）时，首个 completed run 结束后宿主会用当前配置的模型自动生成一次简短标题（`title_source:"auto"`，失败静默），无需你干预。
 - 外部资源代理：面板不能直连网络，只能经 `window.sparkel.fetch(url)` / `fetchDataUrl(url)` 请求宿主代理。仅 http/https GET；主机必须在 `external_allowlist`（精确主机或 `*.example.com` 通配子域，默认空即全部拒绝）；loopback/私网地址永久拒绝（即使写入白名单）；逐跳重定向校验、最多 5 跳；总超时 10s、响应体上限 5MB；错误码 `E_NOT_ALLOWED`、`E_BAD_URL`、`E_TOO_LARGE`、`E_TIMEOUT`、`E_FETCH`。
 - 高危确认：`confirm_high_risk`（默认 `true`）开启时，AI 调用 `fs_delete` 前需用户在界面确认（默认 120s 无回应自动拒绝，返回 `E_DENIED`；run 取消、会话重置/删除或 sidecar 关闭也会拒绝）；界面直接删除只走 UI 二次确认；`bash` 不走审批门。
 

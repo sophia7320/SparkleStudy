@@ -12,7 +12,7 @@ import { fail } from '../host/errors.mjs';
 import { resolveSubject } from '../host/events.mjs';
 import { resolveChatSetup } from './chat-provider.mjs';
 import { EventNormalizer, messageBlocks } from './poc-session.mjs';
-import { createWorkspaceTools } from './tools.mjs';
+import { createWorkspaceTools, createChatRenameTool } from './tools.mjs';
 import { createApprovalGate, DEFAULT_APPROVAL_TIMEOUT_MS } from './approvals.mjs';
 import {
   SubagentAnchorTask,
@@ -21,6 +21,33 @@ import {
 } from './subagents.mjs';
 
 const RUN_START_TIMEOUT_MS = 15000;
+const TITLE_MAX_CHARS = 80;
+const AUTO_NAME_PROMPT_PREFIX = '你是会话标题生成器。';
+const DEFAULT_TITLE_PATTERN = /^(?:默认会话|会话 \d+)$/;
+const TITLE_SOURCES = new Set(['default', 'auto', 'agent', 'user']);
+
+export function cleanAutoTitle(raw) {
+  if (typeof raw !== 'string') return '';
+  let text = raw.replace(/\r?\n+/g, ' ').trim();
+  text = text.replace(/^(?:会话标题|标题|title)\s*[:：]\s*/i, '');
+  for (let i = 0; i < 4; i += 1) {
+    const before = text;
+    text = text.trim();
+    text = text.replace(/^[\s"'\u0060“”‘’「」『』《》【】\[\]()<>]+|[\s"'\u0060“”‘’「」『』《》【】\[\]()<>]+$/g, '');
+    text = text.replace(/[。.!！?？；;，,、]+$/g, '').trim();
+    if (text === before) break;
+  }
+  return Array.from(text).slice(0, TITLE_MAX_CHARS).join('').trim();
+}
+
+function titleSourceOf(record) {
+  const source = record?.title_source;
+  return TITLE_SOURCES.has(source) ? source : 'default';
+}
+
+function isDefaultTitle(title) {
+  return DEFAULT_TITLE_PATTERN.test(String(title ?? '').trim());
+}
 
 function summarizeText(blocks) {
   if (!Array.isArray(blocks)) return '';
@@ -93,6 +120,16 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       if (parsed && typeof parsed === 'object' && parsed.subjects && typeof parsed.subjects === 'object') {
         meta = { schema_version: 1, subjects: parsed.subjects };
       }
+      if (meta && meta.subjects && typeof meta.subjects === 'object') {
+        for (const bucket of Object.values(meta.subjects)) {
+          if (!bucket || !Array.isArray(bucket.conversations)) continue;
+          for (const record of bucket.conversations) {
+            if (record && typeof record === 'object' && !TITLE_SOURCES.has(record.title_source)) {
+              record.title_source = 'default';
+            }
+          }
+        }
+      }
     } catch {
       meta = defaultMeta();
     }
@@ -150,6 +187,104 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     return resolveSubject(workspaceRoot, raw);
   }
 
+  function emitSessionRenamed(found, source) {
+    onEvent?.({
+      type: 'chat.session.renamed',
+      ts: Date.now(),
+      conversation_id: found.record.conversation_id,
+      subject: found.subject ?? null,
+      title: found.record.title,
+      title_source: source,
+    });
+  }
+
+  function validateTitle(raw) {
+    const title = typeof raw === 'string' ? raw.trim() : '';
+    if (!title) fail('E_INVALID_ARG', 'title must be a non-empty string');
+    if (title.length > TITLE_MAX_CHARS) fail('E_INVALID_ARG', `title must be at most ${TITLE_MAX_CHARS} characters`);
+    return title;
+  }
+
+  function applyRename(conversationId, rawTitle, source) {
+    const found = findRecord(conversationId);
+    if (!found) fail('E_NOT_FOUND', 'conversation not found', { conversation_id: conversationId ?? null });
+    const title = validateTitle(rawTitle);
+    found.record.title = title;
+    found.record.title_source = source;
+    found.record.updated_at = nowIso();
+    metaDirty = true;
+    saveMeta();
+    emitSessionRenamed(found, source);
+    return { found, title };
+  }
+
+  function conversationExcerpt(st) {
+    const entries = [...(st.latestView?.entries ?? [])].sort((a, b) => a.id - b.id);
+    let startIndex = 0;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (entries[i]?.kind === 'pi.reset') {
+        startIndex = i + 1;
+        break;
+      }
+    }
+    const parts = [];
+    let hasUser = false;
+    let hasAssistant = false;
+    for (const entry of entries.slice(startIndex)) {
+      const msg = entry?.model?.[0];
+      if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) continue;
+      const text = summarizeText(messageBlocks(msg));
+      if (!text) continue;
+      if (msg.role === 'user') hasUser = true;
+      else hasAssistant = true;
+      const label = msg.role === 'user' ? '用户' : '助手';
+      parts.push(`${label}：${text.slice(0, 800)}`);
+    }
+    if (!hasUser || !hasAssistant) return null;
+    return { text: parts.slice(-4).join('\n'), hasUser, hasAssistant };
+  }
+
+  async function maybeAutoName(st) {
+    if (closed.value) return;
+    const found = findRecord(st.id);
+    if (!found) return;
+    const record = found.record;
+    if (titleSourceOf(record) !== 'default' || !isDefaultTitle(record.title)) return;
+    if (record.title_attempted === true) return;
+    const excerpt = conversationExcerpt(st);
+    if (!excerpt) return;
+    if (!currentModel || !currentModels) return;
+    record.title_attempted = true;
+    metaDirty = true;
+    saveMeta();
+    let raw;
+    try {
+      const response = await currentModels.completeSimple(currentModel, {
+        messages: [
+          {
+            role: 'user',
+            content: `${AUTO_NAME_PROMPT_PREFIX}\n根据下面的对话生成一个简短标题：不超过 20 字，只输出标题本身，不要引号、书名号、标点、前缀或解释。\n\n${excerpt.text}`,
+            timestamp: Date.now(),
+          },
+        ],
+      });
+      raw = summarizeText(response?.content);
+    } catch {
+      return;
+    }
+    const title = cleanAutoTitle(raw);
+    if (!title || closed.value) return;
+    const again = findRecord(st.id);
+    if (!again) return;
+    if (titleSourceOf(again.record) !== 'default' || !isDefaultTitle(again.record.title)) return;
+    again.record.title = title;
+    again.record.title_source = 'auto';
+    again.record.updated_at = nowIso();
+    metaDirty = true;
+    saveMeta();
+    emitSessionRenamed(again, 'auto');
+  }
+
   function appendChatMessage(subject, role, summary, messageId, runId, conversationId) {
     try {
       host.appendHostEvent(
@@ -204,6 +339,15 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   });
   const tools = createWorkspaceTools(host, { subagents, model: () => currentModel, approvals });
   tools.push(...createSubagentTools(subagents));
+  tools.push(
+    createChatRenameTool({
+      subagents,
+      renameConversation: async ({ conversation_id, title }) => {
+        const { title: saved } = applyRename(conversation_id, title, 'agent');
+        return { conversation_id, title: saved, title_source: 'agent' };
+      },
+    }),
+  );
   const chatExtension = defineExtension({
     name: 'sparkel-chat-tools',
     tools,
@@ -263,6 +407,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     bucket.conversations.push({
       conversation_id: root.id,
       title: '默认会话',
+      title_source: 'default',
       created_at: now,
       updated_at: now,
     });
@@ -329,6 +474,9 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
       const waiter = st.startWaiter;
       st.startWaiter = null;
       if (waiter) waiter(base);
+      if ((event.status ?? 'completed') === 'completed') {
+        void maybeAutoName(st).catch(() => {});
+      }
       return;
     }
     onEvent?.(base);
@@ -402,6 +550,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
     const record = {
       conversation_id: created.id,
       title: `会话 ${bucket.conversations.length + 1}`,
+      title_source: 'default',
       created_at: now,
       updated_at: now,
       ...(knowledge ? { knowledge } : {}),
@@ -462,6 +611,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
         return {
           conversation_id: c.conversation_id,
           title: c.title,
+          title_source: titleSourceOf(c),
           created_at: c.created_at,
           updated_at: c.updated_at,
           ...(knowledge ? { knowledge } : {}),
@@ -651,15 +801,7 @@ export async function openChatSession({ dataDir, host, onEvent, onReport } = {})
   };
 
   const sessionsRename = async (args = {}) => {
-    const found = findRecord(args.conversation_id);
-    if (!found) fail('E_NOT_FOUND', 'conversation not found', { conversation_id: args.conversation_id ?? null });
-    const title = typeof args.title === 'string' ? args.title.trim() : '';
-    if (!title) fail('E_INVALID_ARG', 'title must be a non-empty string');
-    if (title.length > 80) fail('E_INVALID_ARG', 'title must be at most 80 characters');
-    found.record.title = title;
-    found.record.updated_at = nowIso();
-    metaDirty = true;
-    saveMeta();
+    const { found } = applyRename(args.conversation_id, args.title, 'user');
     return listView(found.subject, found.bucket);
   };
 

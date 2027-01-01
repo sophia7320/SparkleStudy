@@ -74,6 +74,10 @@ export function buildSystemPrompt(root, rawSubject, { maxFileChars = DEFAULT_PRO
     '- 可用可选的 path 与 parent 组织知识点的层级：path 把知识点归入分类路径，parent 把知识点挂到同科目另一个知识点下；两者可同时使用或省略（省略即顶层）。',
     '- 无效行、缺必填字段的行与重复 id 的行会被宿主跳过；指向不存在 id 的 links 保留并标记为 unresolved；越出工作区或无效的路径字段会被忽略；非法 path/parent 字段被忽略，parent 悬空、自引用或成环时知识点保留并降级为顶层（界面标注警告）。',
     '- 可在合适的时机把高信息密度知识点写入对应科目的 KNOWLEDGE.jsonl；是否记录与何时记录由你判断。',
+    '',
+    '会话命名：',
+    '- 可在合适时（如明确当前对话主题后）调用 chat_rename {title} 为当前会话取一个简短名字（建议不超过 20 字）；仅主聊天会话可用。',
+    '- 用户可以随时自行改会话名；用户改名后请尊重用户的选择。',
   ];
   const missingRoot = ROOT_FILES.filter((name) => readIfFile(path.join(root, name)) === null);
   const subjectDirs = listSubjectDirs(root);
