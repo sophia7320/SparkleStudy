@@ -1,7 +1,7 @@
 [package]
 name = "sparkelstudy"
 version = "0.1.0"
-description = "SparkelStudy minimal Tauri verification shell"
+description = "SparkelStudy desktop application shell"
 edition = "2021"
 
 [build-dependencies]

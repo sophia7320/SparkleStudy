@@ -53,7 +53,7 @@ export function VerifyApp() {
     <main>
       <header className="topbar">
         <div>
-          <h1>SparkelStudy · Tauri 2 minimal verification</h1>
+          <h1>SparkelStudy · 自检</h1>
           <p>React 19 + Vite + TS host · sandboxed iframe panel · Node sidecar</p>
         </div>
         <div className="topbar-actions">

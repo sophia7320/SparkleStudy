@@ -63,7 +63,7 @@ flowchart LR
 **启动与打包**
 - dev（`tauri dev`）：`beforeDevCommand` 为 `node scripts/stage-sidecar.mjs && npm run dev`，Vite 监听 `localhost:1420`。Rust debug 模式用系统 `node`、`cwd=<项目根>` 启动 `<项目根>/sidecar/server.mjs`；`sidecar_info()` 返回 `{port, token, pid}`。浏览器/dev 模式可用 `VITE_SIDECAR_PORT` + `VITE_SIDECAR_TOKEN`。
 - release（`tauri build`）：`beforeBuildCommand` 为 `npm run build && node scripts/stage-sidecar.mjs`。Rust release 模式使用可执行文件同目录的 `sparkelstudy-node` 与 `<resource_dir>/sidecar/server.mjs`（cwd `<resource_dir>/sidecar`）。`bundle.externalBin=["binaries/sparkelstudy-node"]`，`resources.sidecar-runtime → sidecar`。
-- `scripts/stage-sidecar.mjs`：仅识别 `linux-x64 → x86_64-unknown-linux-gnu`、`linux-arm64 → aarch64-unknown-linux-gnu`；复制当前 `process.execPath` 为 `src-tauri/binaries/sparkelstudy-node-<triple>`；复制 `server.mjs`、`host/`、`pi-adapter/`、`skills/` 到 `src-tauri/sidecar-runtime/`；从 `package-lock.json` 解析 `pi-ai`、`pi-durable`、`pi-agent-core`、`chord`、`pdfjs-dist` 的生产依赖闭包一并复制。`src-tauri/binaries/`、`src-tauri/sidecar-runtime/` 被仓库 `.gitignore` 忽略，由 staging 重新生成。
+- `scripts/stage-sidecar.mjs`：仅识别 `linux-x64 → x86_64-unknown-linux-gnu`、`linux-arm64 → aarch64-unknown-linux-gnu`；复制当前 `process.execPath` 为 `src-tauri/binaries/sparkelstudy-node-<triple>`；复制 `server.mjs`、`external.mjs`、`host/`、`pi-adapter/`、`skills/` 到 `src-tauri/sidecar-runtime/`，并校验 staged `.mjs` 的相对 import 闭包（缺失或逃出目录即失败）；从 `package-lock.json` 解析 `pi-ai`、`pi-durable`、`pi-agent-core`、`chord`、`pdfjs-dist` 的生产依赖闭包一并复制。`src-tauri/binaries/`、`src-tauri/sidecar-runtime/` 被仓库 `.gitignore` 忽略，由 staging 重新生成。
 - Rust `spawn_sidecar` 从 stdout 读取首个含 `PORT=`/`TOKEN=` 的行（token 为 ≥32 字符偶数长度十六进制），超时 10s；stdin 置空、stderr 继承；`RunEvent::Exit` 时 kill 并 wait 子进程。token 为 `crypto.randomBytes(32).toString('hex')`。
 - 主窗口（`tauri.conf.json`）：label `main`，1240×860；`app.security.csp = null`；`onNewWindow = {action:"allowDefault", urls:["https://*","http://*"]}`；capability `default` 授予 `core:default`、`dialog:default`。
 
@@ -71,7 +71,7 @@ flowchart LR
 
 | 路径 | 职责与关键符号 |
 |---|---|
-| `src-tauri/src/main.rs` | Tauri 命令 `sidecar_info`、`capture_panel`（隐藏 WebView + WebKitGTK `snapshot`，默认 1280×800，宽 100–1280、高 100–4000，`settle_ms` 350、`timeout_ms` 3000ms）、`write_results`、`save_screenshot`、`close_app`；`spawn_sidecar` / `parse_sidecar_line` / `SidecarState`；`verification/` 输出目录取自 `CARGO_MANIFEST_DIR` 上级 |
+| `src-tauri/src/main.rs` | Tauri 命令 `sidecar_info`、`capture_panel`（隐藏 WebView + WebKitGTK `snapshot`，默认 1280×800，宽 100–1280、高 100–4000，`settle_ms` 350、`timeout_ms` 3000ms）、`write_results`、`save_screenshot`、`close_app`；`spawn_sidecar` / `parse_sidecar_line` / `SidecarState`；`verification/` 输出目录取自 `CARGO_MANIFEST_DIR` 上级（已被 `.gitignore` 忽略，不入版本库） |
 | `src/App.tsx`、`src/main.tsx`、`src/VerifyApp.tsx`、`src/verify.ts`、`src/panel.html` | 入口按 `?verify=1` 或 `VITE_AUTOCLOSE=1` 切换自检页；`verify.ts` 三项检查（iframe 沙箱/CSP/无 Tauri 访问、截图读回、sidecar `/health`+`/echo`+`/events` hello）；`main.tsx` 按 `prefers-color-scheme` 设初始主题 |
 | `src/sidecar-rpc.ts` | `resolveSidecarBase()`（Tauri `invoke('sidecar_info')` 或 `VITE_SIDECAR_*`）、`rpc<T>(base, method, params)`（`POST /rpc/<method>`，解析 `{ok,result,error}`，抛 `SidecarRpcError{code,data}`）、`sidecarSseUrl`、`sidecarFetch`、`isTauri` |
 | `src/shell/Shell.tsx` | 固定外壳：顶栏（工作区、科目、模型、设置、运行状态/停止、主题）、侧栏、主区三标签 `panel/chat/knowledge`、文件/事件视图切换、引导卡片（缺根文件或科目时写 localStorage `sparkel.onboarding.dismissed:<dir>` 并发送固定消息）、设置弹窗、工作区选择器；从 `config.get`/`workspace.get`/`fs_list .` 读取状态 |
@@ -95,7 +95,7 @@ flowchart LR
 | `sidecar/host/panels.mjs`、`panel-template.mjs` | `PanelHost`：`list/get/edit/save/reload/render/setTheme/bridge/events/capture/captureReply/captureDocument`；内存草稿 `drafts`、最近状态 `states`、`pendingCaptures`、`captureDocs`、`bridgeLog`（保留 200 条）；`buildPanelDocument` 生成 srcdoc（CSP、主题、`ACTION` 桥脚本、无限画布包装） |
 | `sidecar/host/ingest.mjs` | `assetUpload/assetList/assetRead`、`loadPdfjs`、`pageTextFromContent`、`kindForExt`；上传存 `<subject?>/.sparkel/uploads/<asset_id>.<ext>`；PDF 抽取到 `.sparkel/extracts/<asset_id>/`（`meta.json` + `pNNN.txt`，状态 `ok|partial|no_text`）；引用标记 `[asset:<id>#pNNN]` |
 | `sidecar/host/refs.mjs` | `RefStore`：会话内存授权 `grant/listGrants/revoke/clearConversation/promptGrants/read/listDir`；realpath 边界校验、目录列表（≤500，目录优先）、文本 200KB 分页续读（NUL 视为二进制）、图片 ≤10MB、PDF 按页抽取缓存到 `appdata/ref-extracts/<sha256(realpath)>/` |
-| `sidecar/host/knowledge.mjs` | `readKnowledgeSubject` / `listKnowledge`：只读解析 `KNOWLEDGE.jsonl`，容错计数 `skipped/invalid_paths/invalid_links`，派生 `backlinks` 与 `unresolved` |
+| `sidecar/host/knowledge.mjs` | `readKnowledgeSubject` / `listKnowledge`：只读解析 `KNOWLEDGE.jsonl`，容错计数 `skipped/invalid_paths/invalid_links/invalid_hierarchy`，归一化 `path`/`parent` 并降级悬空/自引用/成环父链（`hierarchy_warnings`），派生 `backlinks` 与 `unresolved` |
 | `sidecar/host/bash.mjs` | `BashRunner.run`：`/bin/bash -c`、`detached` 进程组、stdin ignore、环境继承、工作区 cwd 校验、超时/取消 SIGTERM→500ms→SIGKILL、输出头尾各保留约 100KB（总 200KB/流）；常量 `DEFAULT/MIN/MAX_BASH_TIMEOUT_MS` |
 | `sidecar/host/git.mjs` | `GitService`（单队列 `enqueue` 串行）：`initRepo`（默认 `.gitignore` 不覆盖已有）、`status/diff/log/commit`；无 identity 兜底 `SparkelStudy <sparkel@localhost>`；diff 截断 64KB；`DEFAULT_GITIGNORE` |
 | `sidecar/host/skills.mjs` | `listSkills`/`readSkill`：解析 `sidecar/skills/<name>/SKILL.md` frontmatter（`name` 匹配 `[a-z0-9][a-z0-9-]*` 等于目录名、`description` 非空）；只读，无写入口 |
@@ -104,7 +104,7 @@ flowchart LR
 | `sidecar/pi-adapter/` | 唯一导入 `@earendil-works/*` 的位置：`provider.mjs`（POC provider 解析/faux）、`providers.mjs`（`listProviders` 内置目录）、`chat-provider.mjs`（`resolveChatSetup`）、`chat-session.mjs`（`openChatSession`：Harness/root/watch/run/history/reset/sessions/approvals/subagents）、`tools.mjs`（`createWorkspaceTools`）、`subagents.mjs`（`createSubagentManager`/`createSubagentTools`/`SubagentAnchorTask`）、`approvals.mjs`（`createApprovalGate`）、`poc-session.mjs`（`EventNormalizer`、`openPocSession`、`replayEventsFromEntries`）、`chat-faux-script.mjs`/`poc4-script.mjs`（faux 脚本）、`index.mjs` |
 | `sidecar/skills/sparkelstudy/SKILL.md` | 内置软件介绍技能（渐进披露：提示词仅列名称+简介，正文经 `skill_read` 读取） |
 | `scripts/stage-sidecar.mjs` | release 运行时 staging（见 §2） |
-| `sidecar/*-test.mjs` | 测试脚本：`poc1..5`、`mvp1`、`external`、`risk-confirm`、`knowledge`(+`knowledge-e2e`)、`ref-read`、`bash`、`skill`、`thinking`(+`thinking-e2e`)、`panel-canvas-e2e` |
+| `sidecar/*-test.mjs` | 测试脚本：`poc1..5`、`mvp1`、`external`、`risk-confirm`、`knowledge`(+`knowledge-e2e`)、`ref-read`、`bash`、`skill`、`thinking`(+`thinking-e2e`)、`panel-canvas-e2e`、`session-names`(+`session-names-e2e`) |
 
 **RPC 方法（`POST /rpc/<method>`）**：`config.get/update`、`secrets.set`、`providers.list`；`workspace.get/inspect/use`；`chat.run/reset/history`、`chat.sessions.list/create/select/rename/delete`、`approval.respond`、`run.cancel`；`fs_read/write/edit/grep/list/delete`、`user_list/user_read`、`res_lock/renew/release/status`；`git_status/diff/log/commit`；`panel_list/get/edit/save/reload/render/theme/bridge/events/capture/capture_reply`；`events.query`；`asset.upload/asset_list/asset_read`；`ref.grant/list/revoke`；`knowledge.list`；`external.fetch`。错误信封 `{ok:false,error:{code,message,data?}}`（`AppError` 映射；未知方法 HTTP 404，非法 JSON HTTP 400，其余业务错误 HTTP 200）。
 
@@ -226,16 +226,16 @@ sequenceDiagram
 flowchart LR
   AI["AI 经 fs_write/fs_edit 维护<br/>KNOWLEDGE.jsonl（根 / 科目各一）"] --> KL["knowledge.list {subject?} | {all:true}"]
   KL --> RD["readKnowledgeSubject(root, subject)<br/>只读逐行解析"]
-  RD --> OK["合法项: id, statement, detail, panel,<br/>tags, links, backlinks, detail_exists, panel_exists, created_at, updated_at"]
-  RD --> BAD["计数: skipped（坏行/缺必填/重复 id）<br/>invalid_paths（越界/非 .html） invalid_links"]
+  RD --> OK["合法项: id, statement, detail, panel,<br/>tags, links, backlinks, path, parent, hierarchy_warnings,<br/>detail_exists, panel_exists, created_at, updated_at"]
+  RD --> BAD["计数: skipped（坏行/缺必填/重复 id）<br/>invalid_paths（越界/非 .html） invalid_links<br/>invalid_hierarchy（非法 path/parent、悬空/自引用/成环父链）"]
   OK --> PAGE["KnowledgePage: 清单 / 图（原生布局）<br/>搜索 / 标签过滤 / 跨科目全览"]
   PAGE --> ACT["打开 detail 文件 / 打开 panel / 新建带 knowledge 的会话提问"]
 ```
 
 - 文件：根 `<workspace>/KNOWLEDGE.jsonl`，科目 `<subject>/KNOWLEDGE.jsonl`；宿主只读解析，无写 RPC；AI 用通用文件工具维护。
-- 行格式（宿主实际读取字段）：必填 `id`（同科目唯一非空字符串）、`statement`（非空）；可选 `detail`（工作区相对文件路径）、`panel`（工作区相对 `.html` 路径）、`tags`（字符串数组，去重）、`links`（数组，元素 `{to, type?, label?}`，`to` 为同科目知识点 id）、`created_at`、`updated_at`。当前代码不识别 `path`/`parent` 字段。
-- 容错：非法 JSON/非对象/缺必填/重复 id 计入 `skipped` 并跳过；越界或非法 `detail`/`panel` 字段置 `null` 并计入 `invalid_paths`（记录保留）；`links` 中非对象或缺 `to` 计入 `invalid_links`；`to` 指向未知 id 的链接保留并标 `unresolved:true`；已解析链接为目标的 `backlinks` 追加 `{from,type?,label?}`。
-- `knowledge.list`：无 `all` 时 `subject` 缺省为根（返回 `{subject,file,exists,items,skipped,invalid_paths,invalid_links}`）；`all:true` 返回根（若存在）在前、其余含 `KNOWLEDGE.jsonl` 的科目按名称升序分组，附总计。无效 `subject` 走路径校验返回错误；名称合法但不存在返回 `exists:false` 空列表。
+- 行格式（宿主实际读取字段）：必填 `id`（同科目唯一非空字符串）、`statement`（非空）；可选 `detail`（工作区相对文件路径）、`panel`（工作区相对 `.html` 路径）、`tags`（字符串数组，去重）、`links`（数组，元素 `{to, type?, label?}`，`to` 为同科目知识点 id）、`path`（分类路径，最多 8 段、每段 ≤64 字符）、`parent`（同科目父知识点 id）、`created_at`、`updated_at`。
+- 容错：非法 JSON/非对象/缺必填/重复 id 计入 `skipped` 并跳过；越界或非法 `detail`/`panel` 字段置 `null` 并计入 `invalid_paths`（记录保留）；`links` 中非对象或缺 `to` 计入 `invalid_links`；`to` 指向未知 id 的链接保留并标 `unresolved:true`；已解析链接为目标的 `backlinks` 追加 `{from,type?,label?}`；非法 `path`/`parent` 忽略并计入 `invalid_hierarchy`，`parent` 悬空/自引用/成环降级为顶层（`parent:null`）并在条目 `hierarchy_warnings` 标注、计入 `invalid_hierarchy`。
+- `knowledge.list`：无 `all` 时 `subject` 缺省为根（返回 `{subject,file,exists,items,skipped,invalid_paths,invalid_links,invalid_hierarchy}`）；`all:true` 返回根（若存在）在前、其余含 `KNOWLEDGE.jsonl` 的科目按名称升序分组，附总计。无效 `subject` 走路径校验返回错误；名称合法但不存在返回 `exists:false` 空列表。
 - 前端（`KnowledgePage`）：每项操作由存在性决定——`detail_exists` 打开文件视图、`panel_exists` 切科目打开面板、`onAskAi` 创建带 `knowledge:{id,statement}` 的会话并发送 `请解释这个知识点（id=...）：...`；图视图用确定性斥力布局（`KnowledgeGraph.layoutGraph`），悬空链接为 ghost 节点。
 
 ### 4.5 子代理
@@ -329,7 +329,7 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 | 面 | 当前实现（事实） | 已知限制/风险（当前状态） |
 |---|---|---|
 | sidecar HTTP | 监听 `127.0.0.1` 随机端口；32 字节随机 token；除 `OPTIONS` 外所有路由（含 `/health`、`/capture/*`、`/events`、`/poc/*`）校验 token（Bearer / `x-sparkel-token` / query `token`），SHA-256 + `timingSafeEqual`；`OPTIONS` 返回 204 | 所有响应带 `Access-Control-Allow-Origin: *`，`OPTIONS` 无鉴权；token 出现在 SSE 与捕获 URL 的 query 中；本机拿到 token 的任何页面可调用全部 RPC；`/poc/*` 开发路由始终注册 |
-| 主窗口 WebView | `tauri.conf.json` 中 `security.csp = null`；`onNewWindow` 仅放行 `http://*`/`https://*`（`allowDefault`）；capability 仅 `core:default`、`dialog:default` | 主窗口无 CSP；Tauri 命令 `write_results`/`save_screenshot` 固定写入编译期项目根的 `verification/`（`CARGO_MANIFEST_DIR` 上级） |
+| 主窗口 WebView | `tauri.conf.json` 中 `security.csp = null`；`onNewWindow` 仅放行 `http://*`/`https://*`（`allowDefault`）；capability 仅 `core:default`、`dialog:default` | 主窗口无 CSP；Tauri 命令 `write_results`/`save_screenshot` 固定写入编译期项目根的 `verification/`（`CARGO_MANIFEST_DIR` 上级；该目录被 `.gitignore` 忽略） |
 | 面板 iframe | `sandbox="allow-scripts"`（无 same-origin、无 top-navigation、无表单等）；注入 CSP `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'`；不能直接访问 sidecar 或 Tauri；网络仅经 `fetch` 桥 → RPC `external.fetch`；前端校验 `event.source`；iframe→前端 `postMessage` 用 `'*'` | 桥消息仅校验 `source` 与 `v/ns`，无 origin 绑定（srcdoc 为 opaque origin）；`panel.state/event/error` 的 payload 原样落事件日志（不裁剪大小）；rasterizer 可读取渲染 DOM 内容 |
 | 路径边界 | `resolveWorkspacePath` 拒绝绝对路径/NUL/`..` 逃出/`.git`/默认 `.sparkel`；realpath 校验目标或最近存在祖先；`fs_delete` 用 `lstat` 拒符号链接；`git`、`bash.cwd` 复用校验 | `fs_grep`/`fs_list` 遍历遇到符号链接时用 `stat` 跟随读取/列出，未逐条再做 realpath 校验；`panel_list` 仅按目录扫描不做 realpath；`user_read` 不做图片大小上限（前端 Markdown 图片检查 12MB，但 `user_read` 已读入内存） |
 | 资源租约 | 按路径独占写租约 + 心跳 + 60s TTL + FIFO；主 run/用户写入自动 acquire/release；子代理写入要求已持租约（`E_CONFLICT`）；`transferGrant` 压栈归还 | 租约接口按 `lease_id` 操作：`res_renew` 不校验持有者；`res_release` 仅当 `caller.kind==='subagent'` 校验 `writer`；`res_lock` RPC 接受调用方传入的 `writer`（默认 `ai`）；子代理 `grants` 只校验 lease 活跃、不校验父持有；RPC 直调 `fs_write` 等可传 `writer` 影响事件 actor |
@@ -356,12 +356,12 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 **开发与构建命令**
 - 环境：Node ≥22.19、Rust 1.95 + cargo（不要删 `src-tauri/Cargo.lock`）、Linux 需 webkit2gtk 4.1、libsoup 3、GTK 3、Cairo、pkg-config、C 编译工具；可选 `/bin/bash`、`uv` + Python 3（供 AI 使用）。
 - `npm ci`；`npm run tauri dev`（先 `scripts/stage-sidecar.mjs`，再 Vite 1420 + Rust 启动 sidecar）；`npm run build`（`tsc --noEmit && vite build`）；`npm run tauri build`（先 `npm run build && node scripts/stage-sidecar.mjs`）；产物在 `src-tauri/target/release/bundle/`。
-- 自检：`VITE_AUTOCLOSE=1 npm run tauri dev` 或 URL `?verify=1` 进入 `VerifyApp`，写 `verification/results.json` 与 `verification/panel-screenshot.png`（仅 Tauri 内写入），完成后自动 `close_app`。
+- 自检：`VITE_AUTOCLOSE=1 npm run tauri dev` 或 URL `?verify=1` 进入 `VerifyApp`，写 `verification/results.json` 与 `verification/panel-screenshot.png`（仅 Tauri 内写入；`verification/` 已加入 `.gitignore`，本地生成不进版本库），完成后自动 `close_app`。
 
 **测试结构（`npm test`）**
-- 顺序：`npm run build` → `node sidecar/poc1-test.mjs` … `poc5-test.mjs` → `mvp1-test.mjs` → `external-test.mjs` → `risk-confirm-test.mjs` → `knowledge-test.mjs` → `knowledge-e2e-test.mjs` → `ref-read-test.mjs` → `bash-test.mjs` → `skill-test.mjs` → `thinking-test.mjs` → `thinking-e2e-test.mjs` → `panel-canvas-e2e-test.mjs`；任一步失败非零退出。
-- 全部默认使用 `faux`/mock provider；`mvp1-test.mjs` 在设置 `DEEPSEEK_API_KEY` 时追加真实 DeepSeek 对话，未设置则输出 SKIP 且不计为通过。测试以 `SPARKEL_APPDATA` 指向临时目录启动 sidecar（部分测试用 `SPARKEL_LEASE_TTL_MS`/`SPARKEL_LEASE_HEARTBEAT_MS`/`SPARKEL_WRITE_DELAY_MS` 缩短时序）。
-- 端到端脚本（`knowledge-e2e`、`thinking-e2e`、`panel-canvas-e2e`）需要 headless Chromium：默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖；驱动 `dist/` 构建产物与真实 sidecar。`verify.ts` 的 headless 检查结果见 `verification/` 下静态文件（非 `npm test` 的一部分）。
+- 顺序：`npm run build` → `node sidecar/poc1-test.mjs` … `poc5-test.mjs` → `mvp1-test.mjs` → `external-test.mjs` → `risk-confirm-test.mjs` → `knowledge-test.mjs` → `knowledge-e2e-test.mjs` → `ref-read-test.mjs` → `bash-test.mjs` → `skill-test.mjs` → `thinking-test.mjs` → `thinking-e2e-test.mjs` → `panel-canvas-e2e-test.mjs` → `session-names-test.mjs` → `session-names-e2e-test.mjs`；任一步失败非零退出。
+- 全部默认使用 `faux`/mock provider，不依赖外部 API；`mvp1-test.mjs` 的真实 DeepSeek 对话需显式 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY`，否则输出 SKIP 且不计为通过。测试以 `SPARKEL_APPDATA` 指向临时目录启动 sidecar（部分测试用 `SPARKEL_LEASE_TTL_MS`/`SPARKEL_LEASE_HEARTBEAT_MS`/`SPARKEL_WRITE_DELAY_MS` 缩短时序）；`bash-test.mjs` 缺 `uv` 时将该两项输出 SKIP 并计入汇总 skipped（不失败），进程残留检查优先扫描 `/proc`（无 `/proc` 才回退 `pgrep`，二者不可用时报错而非静默通过）；`bash-test`/`mvp1-test`/`knowledge-e2e` 等测试的临时目录在 finally 清理（`BASH_KEEP=1`/`MVP1_KEEP=1`/`KNOWLEDGE_E2E_KEEP=1` 可保留调试）。
+- 端到端脚本（`knowledge-e2e`、`thinking-e2e`、`panel-canvas-e2e`、`session-names-e2e`）需要 headless Chromium：默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖；驱动 `dist/` 构建产物与真实 sidecar。`verify.ts` 自检输出写入本地 `verification/`（非 `npm test` 的一部分；`.gitignore` 忽略，不入版本库）。
 
 ## 9. 配置与容量限制
 
@@ -417,8 +417,8 @@ ref-extracts/<sha256(realpath)>/{meta.json,pNNN.txt}   # 外部引用 PDF 抽取
 - **审批门范围**：仅 AI `fs_delete`；覆盖/写入/编辑/提交/bash 均无交互确认；RPC 直调 `fs_delete` 仅 UI 确认。
 - **持久化与内存态**：面板草稿、面板最近 state、外部引用授权、审批待决项、子代理 `subagent_id` 映射、租约均只在 sidecar 内存；sidecar 退出/崩溃即失（子会话仍保留在 durable 存储中）。SSE 无事件重放/断线补偿；`/events` 无心跳注释。
 - **审批/引用/租约已知边界**：`res_renew` 按 lease_id 不校验持有者；`res_release` 仅子代理路径校验 writer；`res_lock` RPC 接受调用方 `writer`；子代理 `grants` 不校验父持有；`ref.grant` 可被任意持 token 客户端为任意 conversation_id 授权；`fs_grep`/`fs_list` 对符号链接条目按 `stat` 跟随，未逐条 realpath 校验；`panel_bridge` 直接追加事件不走轮转、payload 无大小限制。
-- **配置缺口**：`limits.lease_wait_ms`、`limits.tool_output_max` 仅存在于默认配置，代码未读取；`limits` 浅合并不校验；`schema_version` 无迁移逻辑；前端未提供会话重命名/删除/`chat.reset` 的界面入口（RPC 已存在）；`config.update` 不校验 provider/model 是否存在。
+- **配置缺口**：`limits.lease_wait_ms`、`limits.tool_output_max` 仅存在于默认配置，代码未读取；`limits` 浅合并不校验；`schema_version` 无迁移逻辑；前端未提供会话删除/`chat.reset` 的界面入口（重命名界面与 RPC 已存在）；`config.update` 不校验 provider/model 是否存在。
 - **能力范围**：无 OCR（扫描版 PDF 不抽取文本，状态 `no_text`）；无多用户/多租户/登录/家长教师角色；无定时/提醒/时间触发；无自动保存（面板仅显式保存）；git 仅本地（不 push、无远端同步），宿主不自动提交；无掌握度历史快照/专用接口（由 AI 以普通文件维护）。
 - **依赖风险**：`@earendil-works/pi-durable` 等为精确锁版的 Experimental 依赖，升级需改 `sidecar/pi-adapter/`；当前未调用 `Conversation.compact`，无自动上下文压缩；`@earendil-works/chord` 经 `pi-durable` 传递安装并被适配层直接导入，staging 显式作为闭包根，未在 `package.json` 声明。
 - **UI/行为细节**：面板无限画布无触屏手势；`<body>` 的 margin/padding/flex 不再作用于内容（需移入 `#sparkel-world` 或内容）；脚本须把节点 append 到 `#sparkel-world` 或既有元素内，整体替换 `body` 会退化为屏幕固定内容；系统提示词把 `bash、uv、python3` 写为“可用（事实）”但不探测本机是否安装；`MarkdownText` 外链依赖 Tauri `onNewWindow` 配置；主窗口 `csp: null`；本地 `/poc/*` 开发路由随服务启用；应用不写 `logs/sidecar.log`。
-- **测试相关**：端到端测试依赖本机 headless Chromium；`mvp1-test.mjs` 的真实 DeepSeek 步骤在无 `DEEPSEEK_API_KEY` 时跳过且不计通过；`verify.ts` 自检页仅用于开发核验（`verification/` 产物为历史静态文件）。
+- **测试相关**：端到端测试依赖本机 headless Chromium（`/usr/bin/google-chrome-stable` 或 `CHROME_BIN`）；`mvp1-test.mjs` 的真实 DeepSeek 步骤需显式 `MVP1_REAL_DEEPSEEK=1` 且有 `DEEPSEEK_API_KEY`，否则跳过且不计通过；`bash-test.mjs` 缺 `uv` 时跳过两项并计入 skipped；`verify.ts` 自检页仅用于开发核验，输出写入本地 `verification/`（`.gitignore` 忽略，不进版本库）。

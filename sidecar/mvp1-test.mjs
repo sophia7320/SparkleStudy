@@ -204,6 +204,7 @@ async function rpcErrorCode(promise) {
 async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sparkelstudy-mvp1-test-'));
   const appdata = path.join(rootDir, 'appdata');
+  try {
   const ws = path.join(rootDir, 'ws');
   const tracePath = path.join(rootDir, 'chat-trace.jsonl');
   const sidecarEnv = { SPARKEL_APPDATA: appdata, MVP1_TRACE: tracePath, ...GIT_OFF };
@@ -1152,8 +1153,11 @@ async function main() {
     await sidecarD.stop();
     sidecarD = null;
 
-    // ---------- real deepseek small chat.run when key is available ----------
-    if (typeof process.env.DEEPSEEK_API_KEY === 'string' && process.env.DEEPSEEK_API_KEY.length > 0) {
+    // ---------- real deepseek small chat.run only when explicitly opted in ----------
+    const realOptIn = process.env.MVP1_REAL_DEEPSEEK === '1';
+    const hasDeepseekKey =
+      typeof process.env.DEEPSEEK_API_KEY === 'string' && process.env.DEEPSEEK_API_KEY.length > 0;
+    if (realOptIn && hasDeepseekKey) {
       const realAppdata = path.join(rootDir, 'real-appdata');
       const realWs = path.join(rootDir, 'real-ws');
       sidecarC = await startSidecar({ SPARKEL_APPDATA: realAppdata, ...GIT_OFF });
@@ -1215,8 +1219,11 @@ async function main() {
       await sidecarC.stop();
       sidecarC = null;
     } else {
-      skip('chat-run-real-deepseek', 'DEEPSEEK_API_KEY not set; real provider call skipped');
-      evidence.realCall = { skipped: true, reason: 'DEEPSEEK_API_KEY not set' };
+      const reason = !realOptIn
+        ? 'MVP1_REAL_DEEPSEEK=1 not set; real provider call skipped (opt-in)'
+        : 'MVP1_REAL_DEEPSEEK=1 but DEEPSEEK_API_KEY not set; real provider call skipped';
+      skip('chat-run-real-deepseek', reason);
+      evidence.realCall = { skipped: true, reason };
     }
 
     // ---------- empty workspace onboarding: root chat.run + factual prompt + AI-created files ----------
@@ -1335,6 +1342,10 @@ async function main() {
         // ignore
       }
     }
+  }
+  } finally {
+    if (process.env.MVP1_KEEP === '1') console.log(`INFO kept mvp1-test temp dir: ${rootDir}`);
+    else fs.rmSync(rootDir, { recursive: true, force: true });
   }
 }
 

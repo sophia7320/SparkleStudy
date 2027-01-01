@@ -10,6 +10,7 @@ import { createWorkspaceTools } from './pi-adapter/tools.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const failures = [];
+const skipped = [];
 const children = new Set();
 
 function check(name, pass, detail = '') {
@@ -18,6 +19,11 @@ function check(name, pass, detail = '') {
     failures.push(`${name}${detail ? `: ${detail}` : ''}`);
     console.log(`FAIL ${name}${detail ? ` — ${detail}` : ''}`);
   }
+}
+
+function skip(name, detail = '') {
+  skipped.push({ name, detail });
+  console.log(`SKIP ${name}${detail ? ` — ${detail}` : ''}`);
 }
 
 function sleep(ms) {
@@ -44,7 +50,23 @@ async function errorCode(promise) {
 }
 
 function procExists(pattern) {
+  if (fs.existsSync('/proc')) {
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      let cmd = '';
+      try {
+        cmd = fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').replace(/\0/g, ' ');
+      } catch {
+        continue;
+      }
+      if (cmd.includes(pattern)) return true;
+    }
+    return false;
+  }
   const res = spawnSync('pgrep', ['-f', pattern], { encoding: 'utf8' });
+  if (res.error || (res.status !== 0 && res.status !== 1)) {
+    throw new Error(`cannot inspect processes: no /proc and pgrep failed (${res.error?.message ?? `status=${res.status}`})`);
+  }
   return res.status === 0 && res.stdout.trim().length > 0;
 }
 
@@ -171,16 +193,17 @@ async function main() {
   const appdata = path.join(rootDir, 'appdata');
   const ws = path.join(rootDir, 'ws');
   const host = new Host({ configDir: appdata });
-  await host.init();
-  await host.workspaceUse({ path: ws });
-  const root = fs.realpathSync(ws);
-  fs.mkdirSync(path.join(root, 'math'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'math', 'data.json'), JSON.stringify({ answer: 42, name: 'sparkel' }), 'utf8');
-  fs.writeFileSync(path.join(root, 'math', 'data.csv'), 'name,score\nalice,7\nbob,9\n', 'utf8');
-
   let sidecar = null;
   let sse = null;
+  const uvAvailable = spawnSync('uv', ['--version'], { encoding: 'utf8' }).status === 0;
   try {
+    await host.init();
+    await host.workspaceUse({ path: ws });
+    const root = fs.realpathSync(ws);
+    fs.mkdirSync(path.join(root, 'math'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'math', 'data.json'), JSON.stringify({ answer: 42, name: 'sparkel' }), 'utf8');
+    fs.writeFileSync(path.join(root, 'math', 'data.csv'), 'name,score\nalice,7\nbob,9\n', 'utf8');
+
     // ---------- basic execution ----------
     const rEcho = await host.bash({ command: "printf 'OUT_OK\\n'; printf 'ERR_OK\\n' >&2" });
     check(
@@ -354,19 +377,24 @@ async function main() {
     );
 
     // ---------- uv + python stdlib parsing ----------
-    const rUv = await host.bash({ command: "uv run python -c 'print(1+1)'", timeout_ms: 30000 });
-    check('bash-uv-python', rUv.exit_code === 0 && rUv.stdout.trim() === '2', `exit=${rUv.exit_code} out=${JSON.stringify(rUv.stdout)} err=${rUv.stderr.slice(0, 120)}`);
+    if (!uvAvailable) {
+      skip('bash-uv-python', 'uv not available');
+      skip('bash-python-parse-json-csv', 'uv not available');
+    } else {
+      const rUv = await host.bash({ command: "uv run python -c 'print(1+1)'", timeout_ms: 30000 });
+      check('bash-uv-python', rUv.exit_code === 0 && rUv.stdout.trim() === '2', `exit=${rUv.exit_code} out=${JSON.stringify(rUv.stdout)} err=${rUv.stderr.slice(0, 120)}`);
 
-    const rPyParse = await host.bash({
-      command:
-        "uv run python -c \"import csv,json; d=json.load(open('math/data.json')); rows=list(csv.DictReader(open('math/data.csv'))); print(d['name'], d['answer'], rows[0]['name'], rows[1]['score'])\"",
-      timeout_ms: 30000,
-    });
-    check(
-      'bash-python-parse-json-csv',
-      rPyParse.exit_code === 0 && rPyParse.stdout.trim() === 'sparkel 42 alice 9',
-      `exit=${rPyParse.exit_code} out=${JSON.stringify(rPyParse.stdout)} err=${rPyParse.stderr.slice(0, 120)}`,
-    );
+      const rPyParse = await host.bash({
+        command:
+          "uv run python -c \"import csv,json; d=json.load(open('math/data.json')); rows=list(csv.DictReader(open('math/data.csv'))); print(d['name'], d['answer'], rows[0]['name'], rows[1]['score'])\"",
+        timeout_ms: 30000,
+      });
+      check(
+        'bash-python-parse-json-csv',
+        rPyParse.exit_code === 0 && rPyParse.stdout.trim() === 'sparkel 42 alice 9',
+        `exit=${rPyParse.exit_code} out=${JSON.stringify(rPyParse.stdout)} err=${rPyParse.stderr.slice(0, 120)}`,
+      );
+    }
 
     // ---------- tool definition ----------
     const tools = createWorkspaceTools(host);
@@ -473,9 +501,14 @@ async function main() {
         // ignore
       }
     }
+    if (process.env.BASH_KEEP === '1') console.log(`INFO kept bash-test temp dir: ${rootDir}`);
+    else fs.rmSync(rootDir, { recursive: true, force: true });
   }
 
-  console.log(`\n${failures.length === 0 ? 'BASH TEST OK' : 'BASH TEST FAILED'} — failures=${failures.length}`);
+  const skipSummary = skipped.length
+    ? ` skipped=${skipped.length} (${skipped.map((entry) => entry.name).join(', ')})`
+    : '';
+  console.log(`\n${failures.length === 0 ? 'BASH TEST OK' : 'BASH TEST FAILED'} — failures=${failures.length}${skipSummary}`);
   if (failures.length > 0) {
     for (const failure of failures) console.log(`  - ${failure}`);
     process.exitCode = 1;

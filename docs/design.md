@@ -13,11 +13,11 @@
 │  spawn node sidecar → 读 stdout: PORT=<n> TOKEN=<hex>                    │
 │  command: sidecar_info() → { port, token, pid }                          │
 │  ┌──────────────────────── WebView (React 19 + Vite) ────────────────┐  │
-│  │  固定外壳：顶栏 / 文件窄栏 / 根文件查看编辑 / 面板 tabs / 聊天抽屉  │  │
+│  │  固定外壳：顶栏 / 文件窄栏 / 根文件查看编辑 / 面板 tabs / 聊天页    │  │
 │  │  iframe sandbox="allow-scripts" srcdoc ← postMessage ↔ 宿主前端    │  │
 │  └─────────────────────────────┬──────────────────────────────────────┘  │
 └────────────────────────────────┼─────────────────────────────────────────┘
-                 HTTP RPC (127.0.0.1:<port>) + WS /ws?token=<hex>
+          HTTP RPC (127.0.0.1:<port>) + SSE GET /events?token=<hex>
                                  │
 ┌───────────────────────────────▼── sidecar (Node, 单进程) ────────────────┐
 │  pi 适配层：pi-ai（provider 可换）· pi-durable Harness（GenerationTask/   │
@@ -26,13 +26,13 @@
 │           PanelHost（草稿/热重载/保存闸门/截图协调）· Ingest（上传/抽取）  │
 │           EventLog（append-only）· SubagentManager（task 子会话包装）      │
 │           Git（init/.gitignore/提交，串行）· Config（provider/模型/路径）  │
-│           EventBus（归一化事件 → WS）                                     │
+│           EventBus（归一化事件 → SSE）                                    │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
 - 单 sidecar 进程是唯一写入者（pi 为单进程单 writer）。所有工具调用经适配层中间件：路径边界检查 → 资源锁（git 工具走宿主串行队列）→ 审计事件 → 执行。
-- 前端 ↔ sidecar：`POST /rpc/<method>`（JSON，返回 `{ok:true,result}` 或 `{ok:false,error:{code,message,data?}}`）；`GET /ws?token=` 单向推送 agent 归一化事件、面板指令、子代理状态。
-- iframe 不直接接触 sidecar；所有面板消息由前端 `PanelBridge` 经 WS 转发。
+- 前端 ↔ sidecar：`POST /rpc/<method>`（JSON，返回 `{ok:true,result}` 或 `{ok:false,error:{code,message,data?}}`）；`GET /events?token=<hex>` 为 SSE 单向事件流，推送 agent 归一化事件、面板指令、子代理状态（连接建立只发 `hello`，无历史重放）。
+- iframe 不直接接触 sidecar；所有面板消息由前端 `PanelBridge` 经 RPC（`panel_bridge`/`external.fetch` 等）转发。
 
 ## 3. 目录与数据位置
 
@@ -43,7 +43,6 @@ secrets.json                # API key，chmod 0600（默认方案；细节见 §
 sessions/                   # pi-durable JSONL 会话存储（openNodeJsonlStorage + fsync）
 chat-sessions.json          # 聊天会话元数据：按科目（根用 "."）记录会话列表、标题与标题来源 title_source（default|auto|agent|user）、自动命名尝试标记、时间、当前 conversation_id 与可选 knowledge 字段
 ref-extracts/               # 外部只读引用的 PDF 抽取缓存（按授权文件 realpath 的 sha256 分目录；记录 source/size/mtime，变化时重建；授权本身只存 sidecar 内存，不持久化）
-logs/sidecar.log
 ```
 
 **工作区 (workspace_dir)**：无默认位置。`config.json` 未设置 `workspace_dir` 时，首次启动进入工作区选择界面（选择已有文件夹或新建文件夹，指定路径）；选定后写入 `config.json`，未选定前不创建任何工作区。以后可在顶栏“切换工作区”更改（最小实现）。选定/创建时宿主执行 `git init`（已是 git 仓库则复用；非空目录允许使用但需确认），并在工作区根写入默认 `.gitignore`（已存在则不覆盖）。
@@ -76,7 +75,7 @@ logs/sidecar.log
 - 知识点固定文件 `KNOWLEDGE.jsonl`：根科目为 `<workspace>/KNOWLEDGE.jsonl`，科目为 `<subject>/KNOWLEDGE.jsonl`；由 AI 通过现有 `fs_*` 工具写/追加，**宿主只读解析，不提供写 RPC**。JSONL 每行一个知识点对象：必填 `id`（科目内唯一字符串）、`statement`（高信息密度的语句）；可选 `detail`（工作区相对路径的详细解释文件）、`panel`（工作区相对路径的 `.html` 展示页）、`tags`（字符串数组）、`links`（同科目知识点引用数组，元素 `{to, type?, label?}`，`to` 为同科目知识点 `id`；跨科目引用不支持）、`path`（字符串数组，分类路径，如 `["函数","二次函数"]`；最多 8 段，每段 `trim` 后非空且不超过 64 字符；分类节点不必是知识点）、`parent`（同科目父知识点 `id`）、`created_at`、`updated_at`。容错：无效 JSON 行、非对象行、缺必填字段或字段为空的行、重复 `id` 的行（首个有效记录生效）跳过并计入 `skipped`（不报错）；`detail`/`panel` 越出工作区、含 `.git`/`.sparkel`、为绝对路径或 `panel` 非 `.html` 时忽略该字段并计入 `invalid_paths`（记录保留）；结构非法的 `links` 元素丢弃并计入 `invalid_links`；指向同科目不存在 `id` 的链接保留并标记 `unresolved:true`（不视为解析失败）；`backlinks` 由已解析链接派生为 `{from, type?, label?}`。层级字段容错：`path` 非数组、含非字符串段、任一 `trim` 后为空、段超 64 字符或超过 8 段时忽略该字段（`path: []`）并计入 `invalid_hierarchy`；`parent` 非字符串或 `trim` 后为空时忽略（`parent: null`）并计入 `invalid_hierarchy`；`parent` 自引用、指向同科目不存在 `id` 或成环时保留条目并降级为顶层（`parent: null`），环上每个知识点各计一次 `invalid_hierarchy`；上述情况在条目 `hierarchy_warnings` 记录 `path_invalid`/`parent_invalid`/`parent_missing`/`parent_self`/`parent_cycle`。`path: []`（含空数组）与无 `parent` 的旧条目均视为顶层。`detail_exists`/`panel_exists` 按读取时工作区内是否为普通文件计算。
 - 端口发现：Rust `spawn node` 后读取 stdout 首行 `PORT=<n> TOKEN=<hex>`，存入 `SidecarState`，前端启动时 `invoke("sidecar_info")` 取得；开发模式可用 `VITE_SIDECAR_PORT/TOKEN`。sidecar 异常退出时 Rust 回报 `error` 给顶栏。
 
-- 鉴权传递：sidecar 全部 HTTP 业务路由（CORS 预检 OPTIONS 除外）校验启动 token（定时安全比较）：请求头 `Authorization: Bearer <hex>` 或 `x-sparkel-token`；SSE 与隐藏截图页面用 query `?token=<hex>`；缺失或错误返回 401 JSON。
+- 鉴权传递：sidecar 全部 HTTP 业务路由（CORS 预检 OPTIONS 除外）校验启动 token（定时安全比较）：接受请求头 `Authorization: Bearer <hex>`、`x-sparkel-token` 或 query `?token=<hex>`；SSE `/events` 与隐藏截图页面使用 query `?token=<hex>`；缺失或错误返回 401 JSON。
 
 ## 4. 工具面（AI 可用工具，全部经适配层）
 
@@ -163,7 +162,7 @@ logs/sidecar.log
 - **无限画布**：每个面板是无限画布。模板把面板 `<body>` 内的原始内容整体包进根视口容器 `#sparkel-viewport`（`position:fixed; left/top/right/bottom:0; overflow:hidden`）与世界容器 `#sparkel-world`（`position:absolute; left:0; top:0; width:100vw; transform-origin:0 0; overflow:visible`）；世界无固定尺寸/不裁剪，内容可位于任意坐标（含负坐标与很大/很小坐标），`position:absolute` 的任意 `left/top` 直接生效。内容需留在 `#sparkel-world` 内（模板已把原有 body 内容包入 world；脚本动态添加节点 append 到 world 或已有元素内，不要整体替换 body；整体替换 body 时退化为屏幕固定内容，不随平移/缩放）；世界坐标之外的 body 直接子节点（world 之外）在 rasterizer 截图中按屏幕坐标绘制，但不随画布变换。视口状态 `{x, y, scale}` 表示世界原点在视口的位置与缩放：世界点 `(wx, wy)` 映射到视口坐标 `(wx*scale + x, wy*scale + y)`。初始视图 `{x:0, y:0, scale:1}`（世界原点在视口左上），旧流式面板照常从视口左上开始排布，世界宽度取视口宽度（`100vw`）作为默认流式宽度；`body` 的 `margin`/`padding`/flex 等盒布局属性不再作用于内容（继承属性如字体/颜色与 `body` 背景仍生效），需要内边距时在内容或 `#sparkel-world` 上设置。视口状态仅存于 iframe 文档内存：面板重载/保存/切换面板或科目/重渲染后回到初始视图。缩放范围固定 `[0.1, 8]`（10%–800%），平移无边界钳制。
 - **画布交互**：平移 = 在非交互背景上按下鼠标左键并拖拽（`pointerdown`，`button===0`，`preventDefault`，`setPointerCapture`）；拖动中视口加 `.sparkel-panning`（禁止文本选中，`cursor:grabbing`）并屏蔽 `contextmenu`；`pointerup`/`pointercancel`/`lostpointercapture`/`pointerleave`/窗口 `blur` 或按下状态消失（`buttons` 无左键）时结束平移，拖动后的那次 `click` 被抑制，未拖动则 `click` 照常。不触发平移的交互元素选择器：`a,button,input,select,textarea,label,summary,option,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[data-sparkel-interactive]`；其他元素上加 `data-sparkel-interactive` 可强制为交互元素。缩放 = 视口上非被动 `wheel` 监听并 `preventDefault()`（不滚动外层页面）；`deltaY` 按 `deltaMode` 归一后以 `scale * exp(-dy * 0.0015)` 计算新缩放并钳制到 `[0.1, 8]`，以鼠标位置为锚（缩放前后光标下世界点不变：`x' = sx - wx*scale'`，`y' = sy - wy*scale'`）；触控板 pinch（`ctrlKey` wheel）走同一路径。不做触屏手势。
 - **面板辅助 API**：面板模板注入 `window.sparkel.fetch(url)`（返回 `Promise<{status, mime, base64, final_url}>`，被拒时 reject 的 `Error` 带 `code`）、`window.sparkel.fetchDataUrl(url)`（返回 `Promise<data: URL>`）与 `window.sparkel.canvas`：`getView() → {x,y,scale}`、`setView({x?,y?,scale?})`（忽略非有限数值，`scale` 钳制到 `[0.1,8]`，返回新视图）、`resetView()`（回到 `{0,0,1}`）、`centerOn(wx, wy)`（保持当前 `scale`，把世界点移到视口中心）、`screenToWorld(sx, sy)`、`worldToScreen(wx, wy)`（视口客户端坐标 ↔ 世界坐标）、常量 `MIN_SCALE=0.1`、`MAX_SCALE=8`。
-- **桥消息**（postMessage，统一 `{ "v":1, "ns":"ss", "type":"...", "id?":"...", "payload":{...} }`，iframe↔前端；前端再经 WS 转发给 sidecar）：
+- **桥消息**（postMessage，统一 `{ "v":1, "ns":"ss", "type":"...", "id?":"...", "payload":{...} }`，iframe↔前端；前端再经 RPC 转发给 sidecar）：
   - iframe→宿主：`ready`、`state`（`{state:{...}}` 任意 JSON，宿主落事件）、`event`（`{kind,data}` 用户操作，落 `panel.event`）、`error`（`{message,stack?}`）、`capture.reply`（`{id,mime,png_base64?}` 或 `{error}`）、`fetch`（`{id,payload:{url}}` 由前端转 `external.fetch`）。
   - 宿主→iframe：`init`（`{panelId, theme, data:{}|null}`，仅代码初始状态，不注入上次界面状态）、`state.request`、`capture`（`{id}`）、`theme.change`（`{theme}`）、`fetch.reply`（`{id,payload:{ok:true,status,mime,base64,final_url}}` 或 `{id,payload:{ok:false,error:{code,message}}}`）。
 - **截图方案（选定：platform_native）**：主路线 `platform_native` 使用平台原生 WebView 截图 API：macOS WKWebView、Windows WebView2，返回 PNG base64；不改变侧栏 iframe 状态。Linux WebKitGTK 下隐藏窗口快照不可用，直接进入回落 1。
@@ -182,7 +181,7 @@ logs/sidecar.log
   - `task({prompt, name?, context_files?, grants?, wait?=true, model?, max_steps?})`：`wait=true` 时阻塞至完成并把结果作为工具结果返回父（`{subagent_id,status:"completed",result,usage}`）；`wait=false` 立即返回 `subagent_id`，父随后用 `task_wait({ids,timeout_ms})` 汇聚，可并发多个实现并行生成。
   - `task_status({subagent_id})`：`{status:"queued|running|completed|failed|cancelled",progress?}`。
   - `task_cancel({subagent_id})`：取消 run、中止工具、释放其全部租约；面板草稿保留；状态 `cancelled`。
-- 嵌套：允许，最大深度 3；全局并发上限 4（排队）；单子代理 `max_steps` 固定默认 50（`limits.max_subagent_steps` 未写入 config；单次 `task` 可传 `max_steps` 覆盖）。
+- 嵌套：允许，最大深度 3；全局并发上限 4（排队）；单子代理 `max_steps` 默认 50（`limits.max_subagent_steps` 未写入默认 config，显式写入正整数时覆盖默认值；单次 `task` 可传 `max_steps` 覆盖并作为子会话 `maxTurns`）。
 - 结果回收：子代理最终输出作为父 tool result（纯文本/Markdown）；子会话只推 `subagent.status` 给 UI（`{subagent_id, parent_run_id, name, status, last_event?}`），不推送子会话的 run/message/tool 事件流。子代理失败把 `{error}` 作为工具结果返回父，不废掉父 run。
 - 资源授予：子代理启动时**不持有**任何父租约。读 committed 文件无需授权（工作区路径边界内均可读）。写入需要 `grants`：父传入 `lease_id` 列表；宿主只校验 lease 活跃即把 `writer` 转给子代理（不校验父是否持有）；子代理结束后未归还租约自动回滚给父（取消时释放）。父工具写入使用 run 级 writer `run-<task_id>`，子代理写入使用 `subagent_id`。直接写未授予的路径 → `E_CONFLICT`（提示先 `res_lock` 或由父授予）。
 - 取消/回收：父取消或退出 → 级联 `task_cancel`（`harness.abortTask` 中止锚任务及其子 run）；租约释放、面板草稿保留、子会话保留（可查不续跑）。`task` 工具非 replay-safe；`subagent_id → 子会话` 映射仅在 sidecar 内存，重启后旧 `subagent_id` 不可查（子会话仍在 durable 会话存储中）。
@@ -198,7 +197,7 @@ logs/sidecar.log
 - **接入点**：工作区工具用 `defineTool({ name, parameters, execute(args, api, context) })` 定义，经 `defineExtension({ name, tools, tasks })` 注册进 Harness registry；路径边界/租约/错误封装/结果截断在 `execute` 与宿主方法内完成；运行事件由 Harness 根会话 watch 视图归一化后经 `onEvent` → EventBus → UI；子代理状态由 SubagentManager 回调推送 `subagent.status`。
 - **系统提示词组装**：每次 `chat.run` 开始时由 `buildSystemPrompt(root, subject)` 组装并作为会话 `instructions` 下发：基础说明（助手身份、工作区路径、当前科目、工具使用约定（含面板无限画布与 `window.sparkel.canvas` 事实行）、事实性「知识点记录」约定：`KNOWLEDGE.jsonl` 位置/字段/容错、`links` 约定与 `path`/`parent` 层级字段及“可用它们组织层级”的事实、可在适当时机写入高信息密度知识点，不包含教学流程或教学法要求）+ 事实性工作区现状（宿主检测：缺少哪些根文件或三项均存在、科目目录列表或“暂无”、当前知识点文件路径及是否存在）+ 工作区根存在的 `AGENTS.md`、`SOUL.md`、`preferences.md` 原文（各自带 `## <文件名>` 标题）+ 当前科目存在的 `<subject>/STRUCTURE.md` 原文；缺失的文件跳过，无当前科目时不加载 `STRUCTURE.md`。基础说明包含事实行：本机 `bash`、`uv`、`python3` 可用；复杂文件解析、读取与理解（如 PDF、表格、编码、大文件）推荐用 `uv run python ...`，需要临时依赖时可用 `uv run --with <pkg> python ...`；同时说明 `bash` 非沙箱与返回结构。另含内置技能事实行：列出内置技能名称与截断至 120 字符的 `description`，并提示用 `skill_read {name}` 读取完整正文（`skill_list` 可列出），默认不注入技能正文（§15）。这些是事实与推荐用法，不构成强制规则或教学流程。若当前会话有外部只读引用授权，追加事实性段落列出每个授权的 `ref_id`、名称与绝对路径并说明只读（仅 `ref_list`/`ref_read`，路径相对授权根）；无授权时不输出该段落。每次 `chat.run` 按该会话当前授权重新组装（pi-durable 以 system section 更新形式下发）。宿主不写入任何模板内容或教学规则，现状信息仅供 AI 自行决定是否创建文件。每个注入文件受配置 `prompt_max_file_chars`（默认 16000）限制：超限时只注入前 `prompt_max_file_chars` 字符并在末尾附一行截断标记（说明已截断、完整内容可用 `fs_read` 读取该路径）；未超限文件原样注入。提示词每次运行前重建。
 - **会话模型**：每个科目（根用 `.`）可拥有多个会话（科目 1:N 会话），每个会话是一个独立的 pi-durable conversation（根科目首个会话复用 durable root conversation 以兼容旧数据，其余经 `harness.createConversation({ownership:{kind:"ownerless"}})` 创建，agent 配置含 chat 扩展/工具/模型/思考等级/maxTurns）。科目 ↔ conversation 列表及 `active_conversation_id` 存 appdata `chat-sessions.json`，重启后保留；首次访问某科目时懒创建默认会话。run/history/reset 以 conversation_id 为准，system prompt 仍按该会话所属科目（或请求传入的 subject 校验）重建。每个会话独立 watch 归一化、独立 run 状态与待发队列；不同会话的 run 可并行，cancel 按 run_id 只中止所属会话及其子代理。会话标题来源 `title_source: "default"|"auto"|"agent"|"user"` 随记录持久化，旧数据缺省或非法值读取时视为 `default`：新建会话标题为 `default`（根首个为「默认会话」，其余为「会话 N」）；用户经 `chat.sessions.rename` 改名置 `user`，AI 经 `chat_rename` 改名置 `agent`；`user` 与 `agent` 标题永不被自动命名覆盖。自动命名：会话标题为 `default` 且形如默认标题、尚未尝试过（`title_attempted` 持久化，每会话至多尝试一次）、且首个 completed run 结束并已同时存在用户与助手消息时，在 run 结束后异步用当前配置的 provider/model 单次 `completeSimple` 生成标题（提示词要求不超过 20 字、只输出标题、不要引号/标点/解释）；结果经清理引号与首尾标点、压缩换行、trim、超过 80 字截断后，若标题仍是默认标题则写回并置 `title_source:"auto"`、推 `chat.session.renamed`；模型调用失败或结果为空时静默保留默认标题，不阻塞 run 结束与事件流。
-- **事件归一化到前端形状**（WS JSON，均有 `run_id`、`seq`、`ts`、`conversation_id`、`subject?`）：
+- **事件归一化到前端形状**（SSE JSON，均有 `run_id`、`seq`、`ts`、`conversation_id`、`subject?`）：
   - `run.started {run_id, subject, model}`
   - `message.delta {role, text_delta}` / `message.completed {message_id, role, blocks:[...]}`
   - `reasoning.delta {text}`（可选折叠）
@@ -249,7 +248,8 @@ logs/sidecar.log
 
 ## 11. 配置与密钥
 
-- `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", font_size:16, thinking_level:"medium", confirm_high_risk:true, prompt_max_file_chars:16000, events_max_bytes:2000000, bash_timeout_ms:60000, limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`font_size` 为界面字号（px，数值 12–22，默认 16），由设置弹窗经 `config.update` 修改；缺省或越界值读取时回落默认 16，`config.update` 传入范围外值返回 `E_INVALID_ARG`。`prompt_max_file_chars` 为系统提示词单文件字符上限（整数 1000–200000，默认 16000；`config.get` 可见，`config.update` 可改，越界/非整数返回 `E_INVALID_ARG`，读取到非法持久化值时回落默认）。`events_max_bytes` 为事件日志轮转阈值（整数 1–1,000,000,000 字节，默认 2,000,000；`config.get`/`config.update` 同上校验）。`bash_timeout_ms` 为 bash 工具默认超时毫秒数（整数 1000–600000，默认 60000；`config.get`/`config.update` 同上校验，非法持久化值读取时回落默认）。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入 config（固定默认 50，§7）。`asset.upload` RPC 的 HTTP body 上限 72MB。
+- `config.json`（位于 `~/.local/share/com.sparkelstudy.app/`，§3）：`{ schema_version:1, provider, model, providers:{ [id]: { base_url?, api_key_env? } }, workspace_dir, theme:"mocha"|"latte", font_size:16, thinking_level:"medium", confirm_high_risk:true, prompt_max_file_chars:16000, events_max_bytes:2000000, bash_timeout_ms:60000, limits:{ max_subagents:4, max_depth:3, lease_wait_ms:30000, tool_output_max:65536, upload_max_mb:50 } }`。`font_size` 为界面字号（px，数值 12–22，默认 16），由设置弹窗经 `config.update` 修改；缺省或越界值读取时回落默认 16，`config.update` 传入范围外值返回 `E_INVALID_ARG`。`prompt_max_file_chars` 为系统提示词单文件字符上限（整数 1000–200000，默认 16000；`config.get` 可见，`config.update` 可改，越界/非整数返回 `E_INVALID_ARG`，读取到非法持久化值时回落默认）。`events_max_bytes` 为事件日志轮转阈值（整数 1–1,000,000,000 字节，默认 2,000,000；`config.get`/`config.update` 同上校验）。`bash_timeout_ms` 为 bash 工具默认超时毫秒数（整数 1000–600000，默认 60000；`config.get`/`config.update` 同上校验，非法持久化值读取时回落默认）。`workspace_dir` 初始未设置（`null`），无默认值，由首次启动选择写入（§10）；首次启动生成其余默认值（provider/model 让用户选，见 §14）。`max_subagent_steps` 未入默认 config（显式写入正整数可覆盖默认步数 50，§7/§11）。`asset.upload` RPC 的 HTTP body 上限 72MB。
+- `limits.max_subagent_steps`：未写入默认配置；显式写入正整数时作为子代理默认 `maxTurns`（否则 50），单次 `task.max_steps` 覆盖。
 - `external_allowlist`：`string[]`，默认 `[]`（空列表拒绝对外代理全部请求）；条目为主机名（如 `api.example.com`，精确匹配）或 `*.example.com`（仅匹配子域，不匹配 `example.com` 本身）；`config.update` 校验格式（去空白、转小写、去重，非法项返回 `E_INVALID_ARG`），非法/损坏值读取时回落 `[]`；设置弹窗提供列表、添加与删除。
 - `confirm_high_risk`：布尔值，默认 `true`；为 `true` 时 AI 发起的 `fs_delete` 执行前需用户经确认弹窗批准（§4）；`config.update` 传入非布尔返回 `E_INVALID_ARG`，读取到非法持久化值时回落 `true`。
 - `thinking_level`：思考等级，允许值 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`（与 pi-durable `AgentState.thinkingLevel` 一致），默认 `medium`；设置弹窗经 `config.update` 修改，非法值返回 `E_INVALID_ARG`，读取到缺省或非法持久化值时回落默认 `medium`；改动从下一次 `chat.run` 起生效，子代理创建时继承当前配置值。
@@ -265,7 +265,7 @@ logs/sidecar.log
 - 租约心跳 10s，TTL 60s；进程崩溃后 meta 中残留 `writing` 在下次启动清理为 `null`，`.tmp` 转 orphan。
 - 取消：run 取消信号经 Harness abort（`harness.abortTask` / `root.abort`）→ 中断工具、释放租约（未保存面板草稿保留）；已完成的原子提交不回滚；bash 工具在取消信号或会话/sidecar 关闭时杀掉其独立进程组（先 SIGTERM，500ms 后 SIGKILL；关闭时直接 SIGKILL）；bash 超时同样先 SIGTERM 进程组、500ms 后 SIGKILL。
 - 上限：单工具结果 64KB 截断（bash 工具结果声明 1MB 上限以容纳结构化 stdout/stderr）；上传素材 50MB（config `upload_max_mb`）；子代理并发 4 / 深度 3 / `max_steps` 50；单次 `fs_read` 默认 256KB（超出需 range）；bash stdout/stderr 各 200KB（保留头尾并插入截断标记），`timeout_ms` 1000–600000；系统提示词单文件 `prompt_max_file_chars`（默认 16000）；事件日志按 `events_max_bytes`（默认 2,000,000 字节）轮转归档；外部代理单次 GET 超时 10s、响应体 5MB、重定向最多 5 跳；外部只读引用：`ref_list` 单目录 500 条、`ref_read` 文本单次 200KB、图片 ≤10MB，PDF 抽取缓存在 appdata `ref-extracts/`（授权目录永不写入）。
-- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 的文件/资源/git/面板工具限制在工作区路径边界内（`.sparkel`/`.git` 对 AI 文件工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（WS 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB；外部资源代理只能访问 `external_allowlist` 中的 http/https 主机，loopback/私网地址永久拒绝（SSRF 防护），重定向逐跳校验且 DNS 解析地址同样校验；外部只读引用按会话授权仅存 sidecar 内存，授权根与每次访问目标均 realpath 校验在根内（拒绝 symlink/`..` 越界与绝对路径），`ref_*` 仅 `ref_list`/`ref_read` 只读工具，`fs_*` 仍只允许工作区路径。
+- 安全隔离：面板 iframe 无 same-origin、无网络、无宿主导入；AI 的文件/资源/git/面板工具限制在工作区路径边界内（`.sparkel`/`.git` 对 AI 文件工具拒绝；UI 可只读查看 `.sparkel`，`.git` 对 UI 与工具均隐藏/拒绝）；sidecar 仅监听 `127.0.0.1` 随机端口 + 启动随机 token（SSE 与 RPC 校验）；HTTP body 上限默认 60MB，`asset.upload` 为 72MB；外部资源代理只能访问 `external_allowlist` 中的 http/https 主机，loopback/私网地址永久拒绝（SSRF 防护），重定向逐跳校验且 DNS 解析地址同样校验；外部只读引用按会话授权仅存 sidecar 内存，授权根与每次访问目标均 realpath 校验在根内（拒绝 symlink/`..` 越界与绝对路径），`ref_*` 仅 `ref_list`/`ref_read` 只读工具，`fs_*` 仍只允许工作区路径。
 - 高危确认：仅 AI 工具调用（当前规则：`fs_delete`，`confirm_high_risk=true`）走审批门；待处理审批只存 sidecar 内存、不持久化，进程退出即丢失并视为拒绝。默认 120s 无回应自动拒绝（工具返回 `E_DENIED`）；run 取消、会话重置/删除或 sidecar 关闭时挂起审批自动拒绝；前端用户直接 `fs_delete` RPC 不走此门。
 - bash 非沙箱：bash 是强能力，风险高于 `fs_*`。命令以当前用户身份运行、继承宿主环境变量，可读写该用户可访问的一切路径（与工作区路径边界无关）；`cwd` 仅约束工作目录（默认工作区根，解析后须在工作区内），命令可通过 `cd` 或绝对路径访问工作区外。stdin 关闭（立即 EOF）；不注入 sidecar token 到子进程环境（token 仅存在于 sidecar 进程内存与启动 stdout，不写入 `process.env`）。无审批门（本分支不依赖 `approvals` 模块），命令风险由用户控制；面板仍只跑在无 same-origin、无网络的 iframe 内；无系统级沙箱/容器隔离。
 
@@ -273,9 +273,9 @@ logs/sidecar.log
 
 POC 1–9 已跑通。
 
-- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs`、`node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs`、`node sidecar/thinking-e2e-test.mjs`、`node sidecar/session-names-test.mjs` 与 `node sidecar/session-names-e2e-test.mjs`，任一失败非零退出。测试使用 faux/mock provider；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在 `DEEPSEEK_API_KEY` 存在时执行并断言结果，缺失时输出 `SKIP` 并在汇总标注跳过（不计为通过）。
-- **测试接口与自检页**：`/poc/run`、`/poc/events` 与 `POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS` 环境变量仅用于 poc1/poc3/poc4 测试（faux provider）；不存在 POC 演示 UI、`/poc/info` 与 `/poc/client-report` 路由。开发自检页 `VerifyApp`（`src/VerifyApp.tsx`、`src/verify.ts` 三项自检）仅在 `?verify=1` 或 `VITE_AUTOCLOSE=1` 时挂载。
-- **聊天 Markdown 验证**：headless Chromium + mock sidecar 检查代码高亮/复制/换行、表格对齐/换行/窄屏横向滚动、任务列表、脚注跳转、`$`/`$$`/`\(...\)`/`\[...\]` 数学与代码内排除、Mermaid 渲染/失败回退/注入拦截、外链属性与危险链接拦截、工作区图片与远程/缺失/越界图片占位、原始 HTML 不执行、流式半截 Markdown 与未闭合公式稳定、Mocha/Latte 截图与 12–22 px 字号；结果见 `verification/markdown-results.json` 与 `verification/markdown-*.png`。
+- **测试入口**：`npm test` 依次执行 `npm run build`、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs`、`node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs`、`node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs`、`node sidecar/session-names-e2e-test.mjs`，任一失败非零退出。测试默认使用 faux/mock provider，不依赖外部 API；`mvp1-test.mjs` 的真实 DeepSeek 小对话仅在显式 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY` 时执行并断言结果，否则输出 `SKIP` 并在汇总标注跳过（不计为通过）。`bash-test.mjs` 在本机无 `uv` 时跳过两项 uv/python 检查并在汇总标注 skipped、进程残留检查优先扫描 `/proc`（无 `/proc` 才回退 `pgrep`，二者不可用则报错）；端到端脚本需要 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）；`bash-test`/`mvp1-test`/`knowledge-e2e` 的临时目录在 finally 清理（`BASH_KEEP=1`/`MVP1_KEEP=1`/`KNOWLEDGE_E2E_KEEP=1` 可保留调试）。
+- **测试接口与自检页**：`/poc/run`、`/poc/events` 与 `POC_PROVIDER`/`POC_MODEL`/`POC_CONFIG`/`POC_DATA_DIR`/`POC_MOCK_TPS` 环境变量仅用于 poc1/poc3/poc4 测试（faux provider）；不存在 POC 演示 UI、`/poc/info` 与 `/poc/client-report` 路由。开发自检页 `VerifyApp`（`src/VerifyApp.tsx`、`src/verify.ts` 三项自检）仅在 `?verify=1` 或 `VITE_AUTOCLOSE=1` 时挂载，输出写入本地 `verification/`（`.gitignore` 忽略，不进版本库）。
+- **聊天 Markdown 验证**：headless Chromium + mock sidecar 检查代码高亮/复制/换行、表格对齐/换行/窄屏横向滚动、任务列表、脚注跳转、`$`/`$$`/`\(...\)`/`\[...\]` 数学与代码内排除、Mermaid 渲染/失败回退/注入拦截、外链属性与危险链接拦截、工作区图片与远程/缺失/越界图片占位、原始 HTML 不执行、流式半截 Markdown 与未闭合公式稳定、Mocha/Latte 截图与 12–22 px 字号；结果与截图写入本地 `verification/`（已加入 `.gitignore`，不进版本库）。
 
 1. **pi 接入**（已通过）：三包精确锁版跑通带工具调用的对话；provider 切换（mock/faux 与至少一个真实 provider）成功；pi-durable 重启后恢复会话并跳过已完成工具；`openNodeJsonlStorage`（JSONL + fsync）与 `harness.resume()` 生效。
 2. **资源模型**（已通过）：两 writer 争同一路径 → 第二者排队超时 `E_LOCK_TIMEOUT`；租约心跳超 60s 自动释放；`fs_read(mode:"live")` 在写入中读到临时内容；崩溃后 orphan 处理；版本号递增正确。

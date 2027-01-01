@@ -10,6 +10,7 @@ SparkelStudy 是一个面向单个学习者的 agent-native 学习桌面应用�
  - Rust 1.95 及 cargo；**不要删除 `src-tauri/Cargo.lock`**。
  - Linux 桌面开发依赖：webkit2gtk 4.1、libsoup 3、GTK 3、Cairo 及 `pkg-config`、C 编译工具（Arch：`webkit2gtk-4.1`、`libsoup3`、`gtk3`、`cairo`、`pkgconf`、`base-devel`；Debian/Ubuntu 对应 `libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`libgtk-3-dev`、`libcairo2-dev` 等）。
  - 可选但推荐：`/bin/bash`（AI 的 `bash` 工具使用；缺失时命令启动返回 `E_BASH`）与 `uv` + Python 3（推荐安装 uv 管理的 Python 环境；系统提示词与工具描述推荐用 `uv run python ...` 做 PDF/表格/编码/大文件等复杂文件解析，临时依赖可用 `uv run --with <pkg> python ...`，需要时从网络取包）。缺失 uv/python 不影响文件、面板、git 等其余功能。
+ - 测试额外前置（`npm test`）：Node ≥22.19；headless Chromium（默认 `/usr/bin/google-chrome-stable`，或用 `CHROME_BIN` 指定）用于 `knowledge-e2e`、`thinking-e2e`、`panel-canvas-e2e`、`session-names-e2e`；`uv` 可选（缺失时 `bash-test` 跳过两项 uv/python 检查并在汇总标 skipped）；无需 `pgrep`（进程残留检查扫描 `/proc`，`/proc` 不可用才回退 `pgrep`，两者都没有则报错而非静默通过）。真实 DeepSeek 调用是显式 opt-in（`MVP1_REAL_DEEPSEEK=1` 且设置 `DEEPSEEK_API_KEY`），默认测试不访问外部 API/网络。
 
 ## 运行
 
@@ -26,7 +27,7 @@ npm run tauri dev
 - 选定后宿主写入 `config.json`，对尚无 git 仓库的目录执行 `git init`，并在根目录写默认 `.gitignore`（已有 `.gitignore` 不覆盖）。非空目录需要确认。
 - 之后可在顶栏“切换工作区”更换。工作区内可创建多个科目目录；根级文件与科目文件在左侧栏查看/编辑。
 
-应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600）、pi-durable 会话、外部引用 PDF 抽取缓存（`ref-extracts/`）与日志。
+应用数据目录默认为 `~/.local/share/com.sparkelstudy.app/`（可用 `SPARKEL_APPDATA` 覆盖），保存 `config.json`、`secrets.json`（权限 0600）、pi-durable 会话、外部引用 PDF 抽取缓存（`ref-extracts/`）；不创建 `logs/` 目录（sidecar stderr 继承到 Rust 进程终端）。
 
 ### 外部文件夹引用（只读）
 
@@ -75,15 +76,15 @@ AI 可调用 `bash` 工具（`/bin/bash -c`，默认超时由 `bash_timeout_ms` 
 npm test
 ```
 
-`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs` 与 `node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs` 与 `node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs` 与 `node sidecar/session-names-e2e-test.mjs`；任一步失败即以非零状态退出。测试使用 mock/faux provider，不依赖外部 API。`knowledge-e2e-test.mjs` 用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
+`npm test` 依次执行 `npm run build`（tsc + vite build）、`node sidecar/poc1-test.mjs` … `poc5-test.mjs`、`node sidecar/mvp1-test.mjs`、`node sidecar/external-test.mjs`、`node sidecar/risk-confirm-test.mjs`、`node sidecar/knowledge-test.mjs`、`node sidecar/knowledge-e2e-test.mjs`、`node sidecar/ref-read-test.mjs`、`node sidecar/bash-test.mjs`、`node sidecar/skill-test.mjs`、`node sidecar/thinking-test.mjs`、`node sidecar/thinking-e2e-test.mjs`、`node sidecar/panel-canvas-e2e-test.mjs`、`node sidecar/session-names-test.mjs`、`node sidecar/session-names-e2e-test.mjs`；任一步失败即以非零状态退出。默认测试使用 mock/faux provider，不依赖外部 API；端到端脚本用 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）驱动构建后的 `dist/` 与真实 sidecar。真实 DeepSeek 调用需显式 opt-in：`MVP1_REAL_DEEPSEEK=1 DEEPSEEK_API_KEY=... node sidecar/mvp1-test.mjs`（或对 `npm test` 带同名环境变量）。`knowledge-e2e-test.mjs` 驱动构建后的前端与真实 sidecar，验证知识点默认树视图（分类/父子嵌套、展开折叠、键盘与过滤保留祖先）、列表/图视图、搜索过滤、详情与面板跳转、问 AI 新建会话并自动发送、刷新。
 
-- 若 `DEEPSEEK_API_KEY` 已设置，`mvp1-test.mjs` 会追加一次真实 DeepSeek 小对话并校验结果；未设置时该步输出 `SKIP chat-run-real-deepseek — DEEPSEEK_API_KEY not set; ...` 并在汇总中标注跳过，不计为通过。
-- 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入 `verification/results.json` 与 `verification/panel-screenshot.png`；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
-- `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载。
+- 真实 DeepSeek 调用是显式 opt-in：仅当 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY` 时，`mvp1-test.mjs` 才追加一次真实 DeepSeek 小对话并校验结果；否则该步输出 `SKIP chat-run-real-deepseek — ...`（未开启 opt-in 或缺少 key）并在汇总中标注跳过、不计为通过。默认 `npm test` 不访问外部 API。
+- 开发自检页：`VITE_AUTOCLOSE=1 npm run tauri dev`（或在应用 URL 加 `?verify=1`）运行三项检查（iframe 沙箱面板、截图读回、sidecar 连接），结果写入本地 `verification/results.json` 与 `verification/panel-screenshot.png`（`verification/` 已加入 `.gitignore`，本地生成、不进版本库）；`VITE_AUTOCLOSE=1` 时检查完成后自动关闭应用。
+- `bash-test.mjs` 覆盖 `bash` 工具（退出码、stderr、stdin EOF、cwd 边界、超时/取消杀进程组、输出截断、`uv run python` 解析、faux provider 工具调用进事件流）。测试不执行 `uv run --with`，不依赖网络下载；本机无 `uv` 时两项 uv/python 检查输出 `SKIP` 并计入汇总 skipped（不失败）。`bash-test`/`mvp1-test`/`knowledge-e2e` 的临时目录在 finally 统一清理（`BASH_KEEP=1`/`MVP1_KEEP=1`/`KNOWLEDGE_E2E_KEEP=1` 可保留调试）。
 - `thinking-test.mjs` 覆盖 `thinking_level` 的默认/允许值/非法值/持久化与加载回落，以及 faux 请求实际携带的思考等级（根会话、已有会话、新建会话、子代理继承、改配置后下一次运行生效）；`thinking-e2e-test.mjs` 用 headless Chromium 验证设置弹窗控件、保存持久化与下一次运行生效。
 - `panel-canvas-e2e-test.mjs` 用 headless Chromium 驱动构建后的前端与真实 sidecar：在面板空白背景左键拖拽平移（无边界、负坐标内容可见）、交互元素上点击/拖拽不误平移、滚轮以鼠标位置为锚缩放并钳制 10%–800%、`window.sparkel.canvas` helper、平移/缩放后 `panel_capture` 像素与当前视口一致、旧简单流式面板仍渲染。
 - `session-names-test.mjs` 覆盖会话标题来源与默认规则、RPC 改名校验与用户来源保护、首轮后自动命名（faux 命名调用、仅一次、失败/空静默规则与清理截断）、`chat_rename` 工具（主会话成功、子代理拒绝、空/超长校验、`agent` 来源不被覆盖）、旧数据缺 `title_source` 兼容与重启持久化、`chat.session.renamed` SSE；`session-names-e2e-test.mjs` 用 headless Chromium 验证「重命名」按钮、内联输入（预填/Enter 保存/Esc 取消/空与超长报错）、刷新与切会话保留、主题切换下可见与自动命名实时更新下拉。
-- 聊天 Markdown 渲染的 headless Chromium（mock sidecar）检查结果与截图见 `verification/markdown-results.json` 与 `verification/markdown-*.png`。
+- 聊天 Markdown 渲染的 headless Chromium（mock sidecar）检查结果与截图写入本地 `verification/markdown-results.json` 与 `verification/markdown-*.png`（`verification/` 已 `.gitignore`，不进版本库）。
 
 ## 发布构建
 
@@ -91,7 +92,7 @@ npm test
 npm run tauri build
 ```
 
-构建前会执行 `npm run build && node scripts/stage-sidecar.mjs`。`stage-sidecar.mjs` 将当前 Node 可执行文件拷贝为 Tauri `externalBin`（`src-tauri/binaries/sparkelstudy-node-<target-triple>`），并把 `server.mjs`、`sidecar/host`、`sidecar/pi-adapter`、`sidecar/skills` 及其生产依赖闭包放入 `src-tauri/sidecar-runtime`（打包为资源目录 `sidecar`）。release 版从可执行文件同目录的 `sparkelstudy-node` 与资源目录的 `sidecar/server.mjs` 启动 sidecar，不依赖系统 Node。产物位于 `src-tauri/target/release/bundle/`。
+构建前会执行 `npm run build && node scripts/stage-sidecar.mjs`。`stage-sidecar.mjs` 将当前 Node 可执行文件拷贝为 Tauri `externalBin`（`src-tauri/binaries/sparkelstudy-node-<target-triple>`），并把 `server.mjs`、`sidecar/external.mjs`、`sidecar/host`、`sidecar/pi-adapter`、`sidecar/skills` 及其生产依赖闭包放入 `src-tauri/sidecar-runtime`（打包为资源目录 `sidecar`），同时校验 staged 模块的相对 import 闭包（缺失即 staging 失败；`skill-test.mjs` 对 staged server 做启动冒烟）。release 版从可执行文件同目录的 `sparkelstudy-node` 与资源目录的 `sidecar/server.mjs` 启动 sidecar，不依赖系统 Node。产物位于 `src-tauri/target/release/bundle/`。
 
 ## 目录结构
 
@@ -99,6 +100,7 @@ npm run tauri build
 src/                      React 19 + Vite 前端（固定外壳、面板、聊天、文件/事件、设置、开发自检页）
 sidecar/
   server.mjs              sidecar 入口：HTTP RPC、SSE 事件流、token 鉴权
+  external.mjs            外部资源代理（白名单/私网校验/fetch）
   host/                   宿主服务：配置/密钥、工作区、资源锁、面板、摄入、事件、git、bash
   pi-adapter/             pi 适配层：唯一导入 pi 包的地方（provider、聊天会话、工具、子代理）
   skills/<name>/SKILL.md  内置只读技能（随 staging 打包；skill_list/skill_read 读取）

@@ -11,6 +11,9 @@ src-tauri/gen/
 src-tauri/binaries/
 src-tauri/sidecar-runtime/
 
+# local verification output (dev self-check screenshots/results)
+verification/
+
 # temp & logs
 .tmp*/
 *.log

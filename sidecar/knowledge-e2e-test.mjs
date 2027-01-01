@@ -25,7 +25,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitFor(predicate, timeoutMs = 10000, label = 'condition') {
+async function waitFor(predicate, timeoutMs = 15000, label = 'condition') {
   const deadline = Date.now() + timeoutMs;
   while (true) {
     const value = await predicate();
@@ -196,7 +196,7 @@ class CdpPage {
     return res.result?.value;
   }
 
-  async waitFor(expression, label = expression, timeoutMs = 8000) {
+  async waitFor(expression, label = expression, timeoutMs = 15000) {
     return waitFor(async () => {
       try {
         return await this.eval(expression);
@@ -296,9 +296,16 @@ async function launchChrome(profileDir) {
   };
 }
 
+async function nextPaint(page) {
+  await page.eval(
+    'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+  );
+}
+
 async function clickSelector(page, selectorExpr) {
+  await page.waitFor(`Boolean(${selectorExpr})`, `click target ${selectorExpr}`);
   const ok = await page.eval(
-    `(() => { const el = ${selectorExpr}; if (!el) return false; el.click(); return true; })()`,
+    `(() => { const el = ${selectorExpr}; if (!el) return false; el.scrollIntoView({ block: 'center', inline: 'center' }); el.click(); return true; })()`,
   );
   if (!ok) throw new Error(`click target not found: ${selectorExpr}`);
 }
@@ -345,21 +352,62 @@ async function setField(page, selectorExpr, value) {
 }
 
 async function centerOf(page, selectorExpr) {
-  const found = await page.eval(`(() => {
-    const el = ${selectorExpr};
-    if (!el) return false;
-    el.scrollIntoView({ block: 'center', inline: 'center' });
-    return true;
-  })()`);
-  if (!found) throw new Error(`element not found: ${selectorExpr}`);
-  await sleep(60);
-  const rect = await page.eval(`(() => {
-    const el = ${selectorExpr};
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
-  })()`);
-  if (!rect || rect.w <= 0 || rect.h <= 0) throw new Error(`element has no box: ${selectorExpr}`);
-  return rect;
+  let previous = null;
+  return await waitFor(async () => {
+    const found = await page.eval(`(() => {
+      const el = ${selectorExpr};
+      if (!el) return false;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      return true;
+    })()`);
+    if (!found) {
+      previous = null;
+      return null;
+    }
+    await nextPaint(page);
+    const rect = await page.eval(`(() => {
+      const el = ${selectorExpr};
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, vw: innerWidth, vh: innerHeight };
+    })()`);
+    if (
+      !rect ||
+      rect.w <= 0 ||
+      rect.h <= 0 ||
+      rect.x < 0 ||
+      rect.y < 0 ||
+      rect.x > rect.vw ||
+      rect.y > rect.vh
+    ) {
+      previous = null;
+      return null;
+    }
+    if (previous && previous.x === rect.x && previous.y === rect.y && previous.w === rect.w && previous.h === rect.h) {
+      return rect;
+    }
+    previous = rect;
+    return null;
+  }, 10000, `element stable bounding box: ${selectorExpr}`);
+}
+
+async function domState(page) {
+  try {
+    return await page.eval(`(() => ({
+      url: location.href,
+      activeTab: document.querySelector('.shell-page-tab[aria-selected="true"]')?.id ?? null,
+      subject: document.querySelector('select[aria-label="当前科目"]')?.value ?? null,
+      knowledgeItems: document.querySelectorAll('.knowledge-item').length,
+      knowledgeCount: document.querySelector('[data-testid="knowledge-count"]')?.textContent ?? null,
+      detailSelected: document.querySelector('[data-testid="knowledge-detail"]')?.getAttribute('data-selected-id') ?? null,
+      runLabel: document.querySelector('.shell-run-label')?.textContent ?? null,
+      viewSwitch: [...document.querySelectorAll('.knowledge-view-switch button')]
+        .map((b) => ({ text: b.textContent.trim(), selected: b.getAttribute('aria-selected') })),
+      text: (document.body?.innerText ?? '').slice(0, 700),
+    }))()`);
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 async function clickNode(page, key) {
@@ -411,43 +459,47 @@ async function main() {
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     throw new Error('dist/index.html missing: run npm run build first');
   }
+  if (!fs.existsSync(CHROME)) {
+    throw new Error(`headless Chromium not found at ${CHROME}; set CHROME_BIN`);
+  }
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sparkelstudy-knowledge-e2e-'));
-  const appdata = path.join(rootDir, 'appdata');
-  const ws = path.join(rootDir, 'ws');
-  for (const d of ['math/notes', 'bio', 'chem']) fs.mkdirSync(path.join(ws, d), { recursive: true });
-  fs.writeFileSync(path.join(ws, 'AGENTS.md'), '# AGENTS\nE2E\n', 'utf8');
-  fs.writeFileSync(path.join(ws, 'SOUL.md'), '# SOUL\nE2E\n', 'utf8');
-  fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\nE2E\n', 'utf8');
-  fs.writeFileSync(path.join(ws, 'math', 'KNOWLEDGE.jsonl'), `${MATH_LINES.join('\n')}\n`, 'utf8');
-  fs.writeFileSync(path.join(ws, 'math', 'notes', 'derivative.md'), '# 导数解释\nDETAIL_MARKER_导数是变化率\n', 'utf8');
-  fs.writeFileSync(
-    path.join(ws, 'math', 'derivative.html'),
-    '<!doctype html><html><body>PANEL_MARKER_导数展示</body></html>',
-    'utf8',
-  );
-  fs.writeFileSync(
-    path.join(ws, 'math', 'aaa.html'),
-    '<!doctype html><html><body>PANEL_OTHER_aaa</body></html>',
-    'utf8',
-  );
-  fs.writeFileSync(
-    path.join(ws, 'bio', 'KNOWLEDGE.jsonl'),
-    `${JSON.stringify({ id: 'b1', statement: '生物一', links: [{ to: 'b2', type: 'part_of' }] })}\n${JSON.stringify({ id: 'b2', statement: '生物二', links: [{ to: 'b1', type: 'related' }] })}\n`,
-    'utf8',
-  );
-  fs.writeFileSync(
-    path.join(ws, 'KNOWLEDGE.jsonl'),
-    `${JSON.stringify({ id: 'root1', statement: '根知识点', links: [{ to: 'missing-root' }], tags: ['根'] })}\n`,
-    'utf8',
-  );
-
-  const sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
-  const rpc = rpcClient(sidecar.port, sidecar.token);
+  let sidecar = null;
   let staticServer = null;
   let chrome = null;
   let page = null;
   let exitCode = 0;
   try {
+    const appdata = path.join(rootDir, 'appdata');
+    const ws = path.join(rootDir, 'ws');
+    for (const d of ['math/notes', 'bio', 'chem']) fs.mkdirSync(path.join(ws, d), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'AGENTS.md'), '# AGENTS\nE2E\n', 'utf8');
+    fs.writeFileSync(path.join(ws, 'SOUL.md'), '# SOUL\nE2E\n', 'utf8');
+    fs.writeFileSync(path.join(ws, 'preferences.md'), '# Preferences\nE2E\n', 'utf8');
+    fs.writeFileSync(path.join(ws, 'math', 'KNOWLEDGE.jsonl'), `${MATH_LINES.join('\n')}\n`, 'utf8');
+    fs.writeFileSync(path.join(ws, 'math', 'notes', 'derivative.md'), '# 导数解释\nDETAIL_MARKER_导数是变化率\n', 'utf8');
+    fs.writeFileSync(
+      path.join(ws, 'math', 'derivative.html'),
+      '<!doctype html><html><body>PANEL_MARKER_导数展示</body></html>',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(ws, 'math', 'aaa.html'),
+      '<!doctype html><html><body>PANEL_OTHER_aaa</body></html>',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(ws, 'bio', 'KNOWLEDGE.jsonl'),
+      `${JSON.stringify({ id: 'b1', statement: '生物一', links: [{ to: 'b2', type: 'part_of' }] })}\n${JSON.stringify({ id: 'b2', statement: '生物二', links: [{ to: 'b1', type: 'related' }] })}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(ws, 'KNOWLEDGE.jsonl'),
+      `${JSON.stringify({ id: 'root1', statement: '根知识点', links: [{ to: 'missing-root' }], tags: ['根'] })}\n`,
+      'utf8',
+    );
+
+    sidecar = await startSidecar({ SPARKEL_APPDATA: appdata });
+    const rpc = rpcClient(sidecar.port, sidecar.token);
     await rpc.ok('workspace.use', { path: ws, confirm: true });
     await rpc.ok('config.update', { provider: 'faux', model: 'faux-1' });
 
@@ -715,7 +767,8 @@ async function main() {
       'select k1 via backlink',
     );
     await clickSelector(page, `document.querySelector('.knowledge-item[data-knowledge-id="k1"] [data-link-to="ghost"]')`);
-    await sleep(120);
+    await nextPaint(page);
+    await nextPaint(page);
     const afterUnresolved = await page.eval(
       `document.querySelector('[data-testid="knowledge-detail"]')?.getAttribute('data-selected-id')`,
     );
@@ -1155,6 +1208,7 @@ async function main() {
   } catch (e) {
     failures.push(`unexpected: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     console.log(`FAIL unexpected — ${e instanceof Error ? e.message : String(e)}`);
+    if (page) console.log(`DOM state at failure: ${JSON.stringify(await domState(page))}`);
     exitCode = 1;
   } finally {
     if (chrome) await chrome.stop().catch(() => {});
@@ -1168,8 +1222,9 @@ async function main() {
         // already exited
       }
     }
-    await sidecar.stop().catch(() => {});
-    fs.rmSync(rootDir, { recursive: true, force: true });
+    if (sidecar) await sidecar.stop().catch(() => {});
+    if (process.env.KNOWLEDGE_E2E_KEEP === '1') console.log(`INFO kept knowledge-e2e temp dir: ${rootDir}`);
+    else fs.rmSync(rootDir, { recursive: true, force: true });
   }
   if (failures.length > 0) {
     console.log(`\n${failures.length} failure(s):`);

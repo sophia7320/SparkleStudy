@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Host } from './host/index.mjs';
 import { buildSystemPrompt } from './host/prompt.mjs';
@@ -32,6 +32,80 @@ function errorCode(fn) {
 
 async function toolCall(tool, args = {}) {
   return tool.execute(args, {}, {});
+}
+
+async function smokeStagedSidecar(stageDir, appdataDir) {
+  const child = spawn(process.execPath, [path.join(stageDir, 'server.mjs')], {
+    cwd: stageDir,
+    env: {
+      ...process.env,
+      SPARKEL_APPDATA: appdataDir,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  let err = '';
+  try {
+    const info = await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`staged server start timeout; stderr=${err.slice(0, 300)}`)),
+        10000,
+      );
+      child.stdout.on('data', (chunk) => {
+        out += chunk;
+        const port = /PORT=(\d+)/.exec(out);
+        const token = /TOKEN=([0-9a-fA-F]+)/.exec(out);
+        if (port && token) {
+          clearTimeout(timer);
+          resolve({ port: Number(port[1]), token: token[1] });
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        err += chunk;
+      });
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`staged server exited early code=${code}; stderr=${err.slice(0, 300)}`));
+      });
+      child.once('error', (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+    });
+    const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
+      headers: { authorization: `Bearer ${info.token}` },
+    });
+    const body = await res.json().catch(() => null);
+    return {
+      ok: res.status === 200 && body?.ok === true && body?.service === 'sparkelstudy-sidecar',
+      detail: `status=${res.status} service=${body?.service ?? 'none'}`,
+    };
+  } catch (e) {
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+  } finally {
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }, 1500);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  }
 }
 
 function toolErrorCode(result) {
@@ -178,22 +252,29 @@ async function main() {
       `empty=${listSkills(emptyDir).length} missing=${listSkills(missingDir).length} broken=${listSkills(brokenDir).length}`,
     );
 
-    // ---------- release staging includes skills ----------
+    // ---------- release staging includes skills and runtime closure ----------
     const stage = spawnSync(process.execPath, [path.join(projectRoot, 'scripts', 'stage-sidecar.mjs')], {
       cwd: projectRoot,
       encoding: 'utf8',
       timeout: 60000,
     });
-    const stagedSkill = path.join(projectRoot, 'src-tauri', 'sidecar-runtime', 'skills', 'sparkelstudy', 'SKILL.md');
-    const stagedModule = path.join(projectRoot, 'src-tauri', 'sidecar-runtime', 'host', 'skills.mjs');
+    const stageDir = path.join(projectRoot, 'src-tauri', 'sidecar-runtime');
+    const stagedSkill = path.join(stageDir, 'skills', 'sparkelstudy', 'SKILL.md');
+    const stagedModule = path.join(stageDir, 'host', 'skills.mjs');
+    const stagedExternal = path.join(stageDir, 'external.mjs');
     check(
       'staging-includes-skills',
       stage.status === 0 &&
         fs.existsSync(stagedSkill) &&
         fs.existsSync(stagedModule) &&
+        fs.existsSync(stagedExternal) &&
         fs.readFileSync(stagedSkill, 'utf8') === fs.readFileSync(path.join(skillsSource, 'sparkelstudy', 'SKILL.md'), 'utf8'),
-      `exit=${stage.status} stderr=${String(stage.stderr ?? '').trim().slice(0, 120)}`,
+      `exit=${stage.status} external=${fs.existsSync(stagedExternal)} stderr=${String(stage.stderr ?? '').trim().slice(0, 120)}`,
     );
+    const smoke = stage.status === 0
+      ? await smokeStagedSidecar(stageDir, path.join(tmpRoot, 'stage-appdata'))
+      : { ok: false, detail: 'stage-sidecar failed' };
+    check('staging-server-smoke', smoke.ok, smoke.detail);
 
     host.shutdown();
   } finally {

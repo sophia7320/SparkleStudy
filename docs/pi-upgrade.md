@@ -4,7 +4,7 @@
 
 - 精确锁版：`package.json` 的 `dependencies` 中 `@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`、`@earendil-works/pi-durable` 均为 `1.12.0`（无 `^`/`~`）。
 - 锁文件：`package-lock.json` 锁定三包及传递依赖（`@earendil-works/pi-codemode` 1.12.0、`@earendil-works/pi-schema` 1.12.0、`@earendil-works/pi-telemetry` 1.12.0、`@earendil-works/pi-images` 0.1.1、`@earendil-works/chord` 1.12.0）。
-- 打包闭包：`scripts/stage-sidecar.mjs` 以 `@earendil-works/pi-ai`、`@earendil-works/pi-durable`、`@earendil-works/pi-agent-core`、`@earendil-works/chord`、`pdfjs-dist` 为根，按 lockfile 复制依赖闭包到 `src-tauri/sidecar-runtime/`（该目录被 `.gitignore` 忽略，由 `tauri dev`/`tauri build` 重新生成）。
+- 打包闭包：`scripts/stage-sidecar.mjs` 以 `@earendil-works/pi-ai`、`@earendil-works/pi-durable`、`@earendil-works/pi-agent-core`、`@earendil-works/chord`、`pdfjs-dist` 为根，按 lockfile 复制依赖闭包到 `src-tauri/sidecar-runtime/`，并复制 `server.mjs`、`external.mjs`、`host/`、`pi-adapter/`、`skills/`、校验 staged `.mjs` 相对 import 闭包（该目录被 `.gitignore` 忽略，由 `tauri dev`/`tauri build` 重新生成）。
 - `@earendil-works/chord/context` 被适配层直接导入，但未在 `package.json` 声明为直接依赖；当前由 `pi-durable` 传递安装，`stage-sidecar.mjs` 显式作为根。升级时须确认该导入路径与版本仍可用。
 - `pi-durable` 为 Experimental 依赖，周更且可能包含 breaking change；仓库依赖保持手工升级与精确锁版，不自动跟随。
 
@@ -72,26 +72,26 @@
 - 子代理默认并发上限 `DEFAULT_MAX_CONCURRENT = 4`、默认嵌套深度 `DEFAULT_MAX_DEPTH = 3`、超过并发进入队列；`config.limits.max_subagents`/`max_depth` 可覆盖。子代理默认 `DEFAULT_MAX_STEPS = 50`；`config.json` 的 `limits.max_subagent_steps` 未被默认配置写入，显式写入正整数可覆盖 50，否则使用 50（设计 §7/§11 记载）；单次 `task` 可传 `max_steps` 覆盖并写入子会话 `maxTurns`。
 - `grants` 不严格校验父持有：启动时只校验 `lease_id` 活跃即转交 writer（`transferGrant` 压入 grant stack），不校验父是否为持有者；子代理直接写未持有租约路径返回 `E_CONFLICT`，可自行 `res_lock`；结束时未归还的授予租约回滚给父，取消/释放时释放。
 - 保存门禁：durable 每步 commit 只持久化会话/事件，不写工作区；唯一工作区写入入口是 `panel_save`/`fs_write`/`fs_edit`（及工具提交）；面板草稿仅在 sidecar 内存，sidecar 退出/崩溃丢失，必须显式保存。
-- 审批门：pi 无内建权限引擎；宿主工具中间件（路径边界、租约、上限）是唯一审批门，默认拒绝工作区外操作；高危确认（`fs_delete`、覆盖根文件）v1 默认不弹窗，依靠事件日志追溯（设计 §14）。
+- 审批门：pi 无内建权限引擎；宿主工具中间件（路径边界、租约、上限）是唯一审批门，默认拒绝工作区外操作；高危确认只覆盖 AI 工具 `fs_delete` 且 `confirm_high_risk` 默认 `true`（`SPARKEL_APPROVAL_TIMEOUT_MS` 默认 120s 无回应自动拒绝；run 取消/会话重置删除/sidecar 关闭同样拒绝；`bash`、`fs_write`、`fs_edit`、`git_commit` 不审批，见设计 §4/§11/§12）。
 - 上下文压缩：当前代码未调用 `Conversation.compact`，无自动压缩实现；`instructions` 每次 `chat.run` 由宿主重建并经 `configure` 下发。升级若引入自动压缩/裁剪，需回归长会话与恢复行为。
 - 凭据来源顺序：环境变量（`api_key_env` 或 provider 默认环境变量，经 `getAuth`）优先于 `secrets.json`；密钥不写入日志。
 - 存储与恢复：JSONL + `fsync: true`；启动调用 `harness.resume()`；durable 条目格式随版本可能变化，升级前需备份 appdata 的 `sessions/`、`chat-sessions.json`、`config.json`、`secrets.json`。
-- 测试默认使用 faux/mock provider；`mvp1-test.mjs` 仅在存在 `DEEPSEEK_API_KEY` 时追加真实 DeepSeek 对话，未设置时该步输出 `SKIP` 且不记为通过。
-- sidecar 运行时来自 `scripts/stage-sidecar.mjs` 按 lockfile 复制的依赖闭包；升级后必须重新 staging，旧 `src-tauri/sidecar-runtime/` 不会自动更新。
+- 测试默认使用 faux/mock provider，不依赖外部 API；`mvp1-test.mjs` 仅在显式 `MVP1_REAL_DEEPSEEK=1` 且存在 `DEEPSEEK_API_KEY` 时追加真实 DeepSeek 对话，否则输出 `SKIP` 且不记为通过；`bash-test.mjs` 缺 `uv` 时跳过两项并计入 skipped；端到端脚本需要 headless Chromium（默认 `/usr/bin/google-chrome-stable`，可用 `CHROME_BIN` 覆盖）。
+- sidecar 运行时来自 `scripts/stage-sidecar.mjs` 复制的源码（`server.mjs`、`external.mjs`、`host/`、`pi-adapter/`、`skills/`）与按 lockfile 复制的依赖闭包；升级后必须重新 staging，旧 `src-tauri/sidecar-runtime/` 不会自动更新。
 
 ## 升级步骤检查单
 
 1. 阅读上游 changelog/release notes（`pi-ai`、`pi-durable`、`pi-agent-core` 及传递的 `chord`/`pi-schema`/`pi-telemetry`/`pi-codemode` 等），列出 breaking change 与迁移说明；核对 `package.json`、`package-lock.json`、`scripts/stage-sidecar.mjs` 版本与 roots。
 2. 备份 appdata 的持久数据（`sessions/`、`chat-sessions.json`、`config.json`、`secrets.json`），保留旧 `package-lock.json` 以便回滚。
 3. 修改 `package.json` 中三包为精确目标版本（无 `^`/`~`，保持三包版本一致或按上游兼容要求），更新 `package-lock.json`（`npm install --save-exact` 或等价操作）；确认 `@earendil-works/chord` 仍可解析且 `stage-sidecar.mjs` roots 完整；执行 `npm ci` 验证干净安装。
-4. 运行 `npm test`（`build` + `poc1`…`poc5` + `mvp1`）；真实 provider 路径可选：设置 `DEEPSEEK_API_KEY` 后复跑 `mvp1-test.mjs` 并区分真实通过/SKIP。
+4. 运行 `npm test`：`npm run build` + 全部 `sidecar/*-test.mjs`（`poc1`…`poc5`、`mvp1`、`external`、`risk-confirm`、`knowledge`(+`e2e`)、`ref-read`、`bash`、`skill`、`thinking`(+`e2e`)、`panel-canvas-e2e`、`session-names`(+`e2e`)）。前置：Node ≥22.19、headless Chromium（默认 `/usr/bin/google-chrome-stable` 或 `CHROME_BIN`）；`uv` 可选（缺失时 `bash-test.mjs` 跳过两项 uv/python 检查并计入 skipped）；真实 provider 路径为显式 opt-in：`MVP1_REAL_DEEPSEEK=1 DEEPSEEK_API_KEY=... node sidecar/mvp1-test.mjs`，区分真实通过/SKIP。
 5. 重点验证项：
    - 会话重启恢复/中断重放：`mvp1-test.mjs` 的 `chat-restart-recovery`、`chat-sessions-restart-persistence`、`cancel`；`poc1-test.mjs` 的 `replayEventsFromEntries`；确认 `harness.resume()`、watch 初始视图、replay-safe 工具跳过、`task` 非 replay-safe 行为与取消后的状态。
    - 子代理并行/嵌套/取消级联：`poc4-test.mjs` 的 parallel two subagents、nested one level、`task_cancel`、父 run 取消级联、租约 grant/rollback/未授权拒绝、深度与并发上限；确认子事件仅为 `subagent.status`。
    - 面板图片工具结果：`poc3-test.mjs` 的 pi tool image content block、`tool.image` 事件、`panel_capture` 状态回退；`poc5-test.mjs` 的 `asset_read` 视觉开关与 `model_no_vision`。
-   - 压缩/审批：检查新版本对上下文窗口/压缩/裁剪、`Conversation.compact` 与 `instructions` 配置的影响（当前代码未调用 `Conversation.compact`、无自动压缩实现），长会话回归；确认工具中间件（路径边界/租约/上限）仍是唯一审批门、高危确认默认关闭。
+   - 压缩/审批：检查新版本对上下文窗口/压缩/裁剪、`Conversation.compact` 与 `instructions` 配置的影响（当前代码未调用 `Conversation.compact`、无自动压缩实现），长会话回归；确认工具中间件（路径边界/租约/上限）仍是唯一审批门、高危确认默认开启（仅 AI `fs_delete`，默认 120s 超时拒绝）。
    - sidecar token/port 启动：验证 sidecar 输出 `PORT=<n> TOKEN=<hex>`，无 token/错 token 被拒绝，SSE 与 `chat.run` 可用；`mvp1-test.mjs` 启动真实 sidecar 服务器。
-   - 打包闭包：`npm run build`；`scripts/stage-sidecar.mjs` 能按新 lockfile 生成完整 `src-tauri/sidecar-runtime/`；Tauri Rust/打包验证在 main 执行（不在 worktree 编 Rust）。
+   - 打包闭包：`npm run build`；`scripts/stage-sidecar.mjs` 能按新 lockfile 生成完整 `src-tauri/sidecar-runtime/`（含 `external.mjs` 且相对 import 闭包校验通过，`skill-test.mjs` 的 staged 启动冒烟通过）；Tauri Rust/打包验证在 main 执行（不在 worktree 编 Rust）。
 6. 更新文档：`docs/pi-upgrade.md` 的版本、API 使用面与限制；行为/接口变化同步 `docs/design.md` §8/§14；版本或风险变化同步 `README.md` 的已知限制。
 7. 检查 `git status` 干净，只提交文档/必要适配层代码；不提交 `node_modules` 符号链接或生成的 `src-tauri/sidecar-runtime/`。
 

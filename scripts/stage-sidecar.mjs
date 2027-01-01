@@ -26,8 +26,31 @@ fs.chmodSync(nodeBin, 0o755);
 // 2. Sidecar sources.
 fs.rmSync(stage, { recursive: true, force: true });
 fs.mkdirSync(stage, { recursive: true });
-for (const item of ['server.mjs', 'host', 'pi-adapter', 'skills']) {
+for (const item of ['server.mjs', 'external.mjs', 'host', 'pi-adapter', 'skills']) {
   fs.cpSync(path.join(root, 'sidecar', item), path.join(stage, item), { recursive: true });
+}
+
+// Validate the relative import closure of staged modules (fail fast on missed files).
+function stagedModules(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...stagedModules(full));
+    else if (entry.name.endsWith('.mjs')) out.push(full);
+  }
+  return out;
+}
+for (const file of stagedModules(stage)) {
+  const source = fs.readFileSync(file, 'utf8');
+  for (const match of source.matchAll(/(?:from\s+|import\s*\(\s*|import\s+)['"](\.[^'"]+)['"]/g)) {
+    const target = path.resolve(path.dirname(file), match[1]);
+    if (!target.startsWith(stage + path.sep)) {
+      throw new Error(`relative import escapes staged sidecar: ${match[1]} in ${path.relative(stage, file)}`);
+    }
+    if (!fs.existsSync(target)) {
+      throw new Error(`staged sidecar import missing: ${match[1]} in ${path.relative(stage, file)}`);
+    }
+  }
 }
 
 // 3. Production node_modules closure needed by the sidecar.
